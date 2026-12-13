@@ -149,7 +149,7 @@ if ($Target -eq 'all' -or $Target -eq 'finder') {
 
 if ($Target -eq 'all' -or $Target -eq 'monitor') {
     $monObjs = Compile-CppUnits @(
-        'monitor\perf_sampler.cpp', 'monitor\monitor_window.cpp', 'monitor\main_monitor.cpp'
+        'monitor\perf_sampler.cpp', 'monitor\monitor_window.cpp', 'monitor\main_monitor.cpp', 'run_dialog.cpp'
     ) 'monitor_objs'
 
     $monOutName = if (Get-Process -Name 'MacActivityMonitor' -ErrorAction SilentlyContinue) { 'MacActivityMonitor_new.exe' } else { 'MacActivityMonitor.exe' }

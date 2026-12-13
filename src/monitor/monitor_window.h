@@ -2,6 +2,7 @@
 
 #include "perf_sampler.h"
 #include "../mac_ui_theme.h"
+#include "../run_dialog.h"
 
 #include <commctrl.h>
 #include <d2d1.h>
@@ -58,6 +59,7 @@ private:
         TaskmgrFallback,
         ProcEndTask,
         ProcOpenLocation,
+        ProcNewTask,
         PerfNavCard,
         StartupToggle,
         StartupOpenLoc,
@@ -91,6 +93,7 @@ private:
     const ProcessRow* SelectedProcess() const;
     void EndSelectedProcess(bool tree);
     void OpenSelectedProcessLocation();
+    void OpenNewTask();
     void RestartSelectedProcessAdmin();
     void CopySelectedProcessPath();
     void ShowSelectedProcessProperties();
@@ -133,6 +136,8 @@ private:
     std::vector<StartupItem> m_startupItems;
     std::wstring m_statusBanner;
 
+    MacRunDialog m_runDialog;
+
     PerfSampler m_sampler;
 
     // Geometry rects (DIP)
@@ -143,6 +148,7 @@ private:
     D2D1_RECT_F m_taskmgrRect{};
     D2D1_RECT_F m_procEndRect{};
     D2D1_RECT_F m_procLocRect{};
+    D2D1_RECT_F m_procNewTaskRect{};
     D2D1_RECT_F m_startToggleRect{};
     D2D1_RECT_F m_startLocRect{};
     D2D1_RECT_F m_startRefreshRect{};

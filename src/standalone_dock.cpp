@@ -37,6 +37,7 @@ constexpr UINT_PTR kHideDelayTimerId = 102;
 constexpr UINT_PTR kRefreshDebounceTimerId = 103;
 constexpr UINT_PTR kTriggerHidePollId = 104;
 constexpr UINT WM_APP_DOCK_VSYNC = WM_APP + 201;
+constexpr UINT WM_APP_DOCK_RELOAD = WM_APP + 202;
 
 bool IsIslandPanelOpen() {
     HWND prev = nullptr;
@@ -333,11 +334,17 @@ bool StandaloneDock::Start() {
     RefreshWindows();
     m_dirtyLayout = false;
     UpdateTriggerWindow();
+    WhShim_SetDockReloadCallback([]() {
+        if (g_dockInstance && g_dockInstance->m_hwnd && IsWindow(g_dockInstance->m_hwnd)) {
+            PostMessageW(g_dockInstance->m_hwnd, WM_APP_DOCK_RELOAD, 0, 0);
+        }
+    });
     ShowWindow(m_hwnd, m_dockVisible ? SW_SHOWNA : SW_HIDE);
     return true;
 }
 
 void StandaloneDock::Stop() {
+    WhShim_SetDockReloadCallback(nullptr);
     if (m_hookObj) { UnhookWinEvent(m_hookObj); m_hookObj = nullptr; }
     if (m_hookFg) { UnhookWinEvent(m_hookFg); m_hookFg = nullptr; }
     if (m_hookMin) { UnhookWinEvent(m_hookMin); m_hookMin = nullptr; }
@@ -373,7 +380,11 @@ void StandaloneDock::Stop() {
 }
 
 void StandaloneDock::ReloadSettings() {
+    bool prevSquircle = m_cfg.squircleIcons;
     LoadSettings();
+    if (prevSquircle != m_cfg.squircleIcons && m_gfx) {
+        m_gfx->iconCache.clear();
+    }
     m_dockTargetVisible = !m_cfg.autoHide || m_mouseInside;
     if (m_dockTargetVisible) {
         m_dockVisible = true;
@@ -2313,6 +2324,9 @@ LRESULT CALLBACK StandaloneDock::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
             if (self->m_animating.load(std::memory_order_acquire)) {
                 self->StepAnimation();
             }
+            return 0;
+        case WM_APP_DOCK_RELOAD:
+            self->ReloadSettings();
             return 0;
         case WM_MOUSEMOVE:
             self->OnMouseMove(static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)));

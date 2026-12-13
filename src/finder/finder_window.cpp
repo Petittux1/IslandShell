@@ -69,6 +69,39 @@ std::wstring ToLower(std::wstring s) {
     return s;
 }
 
+bool LooksLikeNavigableInput(const std::wstring& raw) {
+    constexpr PCWSTR kWs = L" \t\r\n";
+    size_t first = raw.find_first_not_of(kWs);
+    if (first == std::wstring::npos) return false;
+    size_t last = raw.find_last_not_of(kWs);
+    std::wstring s = raw.substr(first, last - first + 1);
+    if (s.size() >= 2 && s.front() == L'"' && s.back() == L'"') {
+        s = s.substr(1, s.size() - 2);
+        first = s.find_first_not_of(kWs);
+        if (first == std::wstring::npos) return false;
+        last = s.find_last_not_of(kWs);
+        s = s.substr(first, last - first + 1);
+    }
+    if (s.empty()) return false;
+    size_t p1 = s.find(L'%');
+    if (p1 != std::wstring::npos && s.find(L'%', p1 + 1) != std::wstring::npos) {
+        return true;
+    }
+    if (s == L"~" || (s.size() >= 2 && s[0] == L'~' && (s[1] == L'\\' || s[1] == L'/'))) {
+        return true;
+    }
+    if (s.size() >= 6 && _wcsnicmp(s.c_str(), L"shell:", 6) == 0) {
+        return true;
+    }
+    if (s.size() >= 2 && s[0] == L'\\' && s[1] == L'\\') {
+        return true;
+    }
+    if (s.size() >= 2 && iswalpha(s[0]) && s[1] == L':') {
+        return true;
+    }
+    return false;
+}
+
 std::wstring TitleForPath(const std::wstring& path) {
     if (IsVirtualThisPc(path)) return L"\u6b64\u7535\u8111";  // 此电脑
     if (IsVirtualRecycleBin(path)) return L"\u56de\u6536\u7ad9";  // 回收站
@@ -210,7 +243,8 @@ bool MacFinderWindow::Create(const std::wstring& initialPath, const std::wstring
 
     CreateChildControls();
 
-    std::wstring startPath = initialPath.empty() ? std::wstring(kPathThisPc) : NormalizeDirectoryPath(initialPath);
+    std::wstring startPath = initialPath.empty() ? std::wstring(kPathThisPc) : ResolveNavigationPath(initialPath);
+    if (startPath.empty()) startPath = kPathThisPc;
     AddTab(startPath, true);
     if (!initialSelectName.empty()) {
         SelectItemByName(initialSelectName);
@@ -487,6 +521,9 @@ int MacFinderWindow::GetOrAddGridIconTile(int sysIconIdx) {
 LRESULT CALLBACK MacFinderWindow::AddressEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     auto* self = reinterpret_cast<MacFinderWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (!self) return DefWindowProcW(hwnd, msg, wParam, lParam);
+    if (msg == WM_CHAR && (wParam == L'\r' || wParam == 0x1B)) {
+        return 0;
+    }
     if (msg == WM_KEYDOWN) {
         if (wParam == VK_RETURN) {
             self->CommitAddressEdit();
@@ -505,6 +542,9 @@ LRESULT CALLBACK MacFinderWindow::AddressEditProc(HWND hwnd, UINT msg, WPARAM wP
 LRESULT CALLBACK MacFinderWindow::SearchEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     auto* self = reinterpret_cast<MacFinderWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (!self) return DefWindowProcW(hwnd, msg, wParam, lParam);
+    if (msg == WM_CHAR && (wParam == L'\r' || wParam == 0x1B)) {
+        return 0;
+    }
     if (msg == WM_KEYDOWN) {
         if (wParam == VK_ESCAPE) {
             SetWindowTextW(hwnd, L"");
@@ -517,6 +557,18 @@ LRESULT CALLBACK MacFinderWindow::SearchEditProc(HWND hwnd, UINT msg, WPARAM wPa
             return 0;
         }
         if (wParam == VK_RETURN) {
+            WCHAR buf[1024]{};
+            GetWindowTextW(hwnd, buf, ARRAYSIZE(buf));
+            if (LooksLikeNavigableInput(buf)) {
+                std::wstring target = ResolveNavigationPath(buf);
+                if (!target.empty() &&
+                    (IsVirtualThisPc(target) || IsVirtualRecycleBin(target) || IsRealDirectoryPath(target))) {
+                    KillTimer(self->m_hwnd, kSearchDebounceTimerId);
+                    self->NavigateCurrent(target, true);
+                    SetFocus(self->m_list);
+                    return 0;
+                }
+            }
             SetFocus(self->m_list);
             return 0;
         }
@@ -1260,12 +1312,13 @@ void MacFinderWindow::NavigateCurrent(const std::wstring& path, bool recordHisto
     if (!tab) return;
     CancelAddressEdit();
 
-    std::wstring norm = NormalizeDirectoryPath(path);
+    std::wstring norm = ResolveNavigationPath(path);
+    if (norm.empty()) return;
     if (!IsVirtualThisPc(norm) && !IsVirtualRecycleBin(norm) && !IsRealDirectoryPath(norm)) {
         SHELLEXECUTEINFOW sei{sizeof(sei)};
         sei.hwnd = m_hwnd;
         sei.lpVerb = L"open";
-        sei.lpFile = path.c_str();
+        sei.lpFile = norm.c_str();
         sei.nShow = SW_SHOWNORMAL;
         ShellExecuteExW(&sei);
         return;

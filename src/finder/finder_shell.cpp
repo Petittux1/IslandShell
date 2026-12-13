@@ -234,6 +234,65 @@ std::wstring NormalizeDirectoryPath(const std::wstring& path) {
     return clean;
 }
 
+std::wstring ResolveNavigationPath(const std::wstring& raw) {
+    auto trimWs = [](std::wstring& str) {
+        constexpr PCWSTR kWs = L" \t\r\n";
+        size_t first = str.find_first_not_of(kWs);
+        if (first == std::wstring::npos) {
+            str.clear();
+            return;
+        }
+        size_t last = str.find_last_not_of(kWs);
+        str = str.substr(first, last - first + 1);
+    };
+
+    std::wstring s = raw;
+    trimWs(s);
+    if (s.size() >= 2 && s.front() == L'"' && s.back() == L'"') {
+        s = s.substr(1, s.size() - 2);
+        trimWs(s);
+    }
+    if (s.empty()) return L"";
+    if (IsVirtualThisPc(s) || IsVirtualRecycleBin(s)) return s;
+
+    if (s.find(L'%') != std::wstring::npos) {
+        DWORD needed = ExpandEnvironmentStringsW(s.c_str(), nullptr, 0);
+        if (needed > 0) {
+            std::wstring exp(needed, L'\0');
+            DWORD written = ExpandEnvironmentStringsW(s.c_str(), exp.data(), needed);
+            if (written > 0 && written <= needed) {
+                exp.resize(written - 1);
+                s = std::move(exp);
+            }
+        }
+    }
+
+    if (s == L"~" || (s.size() >= 2 && s[0] == L'~' && (s[1] == L'\\' || s[1] == L'/'))) {
+        std::wstring home = KnownFolderPath(FOLDERID_Profile);
+        if (!home.empty()) {
+            s = home + s.substr(1);
+        }
+    }
+
+    if (s.size() >= 6 && _wcsnicmp(s.c_str(), L"shell:", 6) == 0) {
+        if (_wcsicmp(s.c_str(), L"shell:RecycleBinFolder") == 0) {
+            return kPathRecycleBin;
+        }
+        if (_wcsicmp(s.c_str(), L"shell:MyComputerFolder") == 0) {
+            return kPathThisPc;
+        }
+        UniquePidl pidl;
+        if (SUCCEEDED(SHParseDisplayName(s.c_str(), nullptr, pidl.OutParam(), 0, nullptr)) && pidl.Valid()) {
+            WCHAR buf[MAX_PATH * 2]{};
+            if (SHGetPathFromIDListW(pidl.Get(), buf) && buf[0]) {
+                s = buf;
+            }
+        }
+    }
+
+    return NormalizeDirectoryPath(s);
+}
+
 std::wstring GetParentNavigationPath(const std::wstring& path) {
     if (IsVirtualThisPc(path)) return kPathThisPc;
     if (IsVirtualRecycleBin(path)) return kPathThisPc;

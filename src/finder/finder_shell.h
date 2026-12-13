@@ -105,6 +105,7 @@ bool IsImageExt(const std::wstring& nameOrPath);
 std::vector<SidebarPlace> GetSidebarPlaces();
 std::wstring GetParentNavigationPath(const std::wstring& path);
 std::wstring NormalizeDirectoryPath(const std::wstring& path);
+std::wstring ResolveNavigationPath(const std::wstring& raw);
 
 bool EnumerateDirectory(const std::wstring& path, bool showHidden, std::vector<FinderItem>& out);
 bool EnumerateThisPc(std::vector<FinderItem>& itemsOut, std::vector<DriveInfo>& drivesOut);

@@ -4,6 +4,7 @@
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <winhttp.h>
+#include <atomic>
 #include <cwchar>
 #include <cstdio>
 #include <string>
@@ -24,6 +25,7 @@ constexpr PCWSTR kOldWhIconPacksDir =
 
 SRWLOCK g_logLock = SRWLOCK_INIT;
 bool g_logEnabled = false;
+std::atomic<void (*)()> g_dockReloadCb{nullptr};
 std::wstring g_appDataDir;
 std::wstring g_storageDir;
 std::wstring g_logPath;
@@ -527,4 +529,15 @@ void WhShim_FreeUrlContent(const WH_URL_CONTENT* content) {
     if (!content) return;
     auto* owned = reinterpret_cast<const UrlContentOwned*>(content);
     delete owned;
+}
+
+void WhShim_SetDockReloadCallback(void (*cb)()) {
+    g_dockReloadCb.store(cb, std::memory_order_release);
+}
+
+void WhShim_NotifyDockSettingsChanged() {
+    auto cb = g_dockReloadCb.load(std::memory_order_acquire);
+    if (cb) {
+        cb();
+    }
 }

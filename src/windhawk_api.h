@@ -62,6 +62,9 @@ PCWSTR WhShim_GetStringSetting(PCWSTR valueName, va_list args);
 void WhShim_FreeStringSetting(PCWSTR string);
 const WH_URL_CONTENT* WhShim_GetUrlContent(PCWSTR url, const WH_GET_URL_CONTENT_OPTIONS* options);
 void WhShim_FreeUrlContent(const WH_URL_CONTENT* content);
+int WhShim_GetSettingInt(PCWSTR name, int fallback);
+bool WhShim_SetSettingInt(PCWSTR name, int value);
+void WhShim_NotifyDockSettingsChanged();
 
 #ifdef WH_MOD
 

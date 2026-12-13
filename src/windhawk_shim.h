@@ -11,3 +11,5 @@ int WhShim_GetSettingInt(PCWSTR name, int fallback);
 bool WhShim_SetSettingInt(PCWSTR name, int value);
 void WhShim_GetSettingString(PCWSTR name, PWSTR buf, size_t bufChars, PCWSTR fallback);
 bool WhShim_SetSettingString(PCWSTR name, PCWSTR value);
+void WhShim_SetDockReloadCallback(void (*cb)());
+void WhShim_NotifyDockSettingsChanged();

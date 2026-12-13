@@ -105,6 +105,7 @@ void CopyTextToClipboard(HWND owner, const std::wstring& txt) {
 }  // namespace
 
 MacMonitorWindow::~MacMonitorWindow() {
+    m_runDialog.Shutdown();
     m_sampler.Stop();
     DiscardD2D();
     if (m_editFont) {
@@ -301,6 +302,7 @@ void MacMonitorWindow::ComputeGeometry(float winW, float winH) {
     const float fBot = winH - 8.0f;
     m_procEndRect = D2D1::RectF(winW - 104.0f, fTop, winW - 12.0f, fBot);
     m_procLocRect = D2D1::RectF(m_procEndRect.left - 104.0f, fTop, m_procEndRect.left - 8.0f, fBot);
+    m_procNewTaskRect = D2D1::RectF(m_procLocRect.left - 104.0f, fTop, m_procLocRect.left - 8.0f, fBot);
 
     m_startToggleRect = D2D1::RectF(winW - 116.0f, fTop, winW - 12.0f, fBot);
     m_startLocRect = D2D1::RectF(m_startToggleRect.left - 104.0f, fTop, m_startToggleRect.left - 8.0f, fBot);
@@ -563,9 +565,10 @@ void MacMonitorWindow::Render(HDC targetDc) {
             }
             brush->SetColor(macui::kTextSecondaryD2D());
             m_rt->DrawTextW(summary.c_str(), static_cast<UINT32>(summary.size()), m_fontUi12.Get(),
-                            D2D1::RectF(16.0f, winH - kFooterH, m_procLocRect.left - 12.0f, winH), brush.Get());
+                            D2D1::RectF(16.0f, winH - kFooterH, m_procNewTaskRect.left - 12.0f, winH), brush.Get());
 
             const ProcessRow* sel = SelectedProcess();
+            drawBtn(m_procNewTaskRect, L"\u8fd0\u884c\u65b0\u4efb\u52a1", HitKind::ProcNewTask, false, true);
             drawBtn(m_procLocRect, L"\u6253\u5f00\u4f4d\u7f6e", HitKind::ProcOpenLocation, false,
                     sel && !sel->exePath.empty());
             drawBtn(m_procEndRect, L"\u7ed3\u675f\u4efb\u52a1", HitKind::ProcEndTask, true,
@@ -1157,6 +1160,10 @@ void MacMonitorWindow::OpenSelectedProcessLocation() {
     }
 }
 
+void MacMonitorWindow::OpenNewTask() {
+    m_runDialog.Show();
+}
+
 void MacMonitorWindow::RestartSelectedProcessAdmin() {
     if (const ProcessRow* p = SelectedProcess()) {
         RestartProcessAsAdmin(p->exePath);
@@ -1236,6 +1243,7 @@ MacMonitorWindow::Hit MacMonitorWindow::HitTest(float dipX, float dipY) const {
     if (m_tab == MonitorTab::Processes) {
         if (PointInRect(m_procEndRect, dipX, dipY)) return {HitKind::ProcEndTask, 0};
         if (PointInRect(m_procLocRect, dipX, dipY)) return {HitKind::ProcOpenLocation, 0};
+        if (PointInRect(m_procNewTaskRect, dipX, dipY)) return {HitKind::ProcNewTask, 0};
     } else if (m_tab == MonitorTab::Startup) {
         if (PointInRect(m_startToggleRect, dipX, dipY)) return {HitKind::StartupToggle, 0};
         if (PointInRect(m_startLocRect, dipX, dipY)) return {HitKind::StartupOpenLoc, 0};
@@ -1255,6 +1263,10 @@ bool MacMonitorWindow::HandleAccelerator(const MSG& msg) {
     if (ctrl && vk == 'F' && m_tab == MonitorTab::Processes && m_searchEdit) {
         SetFocus(m_searchEdit);
         SendMessageW(m_searchEdit, EM_SETSEL, 0, -1);
+        return true;
+    }
+    if (ctrl && vk == 'N' && m_tab == MonitorTab::Processes) {
+        OpenNewTask();
         return true;
     }
     if (ctrl && vk == '1') { SwitchTab(MonitorTab::Processes); return true; }
@@ -1425,6 +1437,7 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                     break;
                 case HitKind::ProcEndTask: EndSelectedProcess(false); break;
                 case HitKind::ProcOpenLocation: OpenSelectedProcessLocation(); break;
+                case HitKind::ProcNewTask: OpenNewTask(); break;
                 case HitKind::PerfNavCard:
                     if (h.index >= 0 && h.index < static_cast<int>(m_perfCards.size())) {
                         m_perfCategory = m_perfCards[h.index].category;
