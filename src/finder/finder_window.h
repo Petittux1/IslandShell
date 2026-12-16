@@ -221,6 +221,7 @@ private:
     bool m_suppressSearchChange = false;
     bool m_trackingMouse = false;
     bool m_inContextMenu = false;
+    bool m_inDragOut = false;
     bool m_pendingDirRefresh = false;
     ChromeHit m_hoverHit{};
     float m_tlHoverAnim = 0.0f;

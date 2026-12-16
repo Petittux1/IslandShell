@@ -174,6 +174,131 @@ class DesktopDropSource final : public IDropSource {
     LONG m_ref = 1;
 };
 
+class HdropEnumFormatEtc final : public IEnumFORMATETC {
+   public:
+    explicit HdropEnumFormatEtc(ULONG index = 0) : m_index(index) {}
+    IFACEMETHODIMP QueryInterface(REFIID riid, void** ppvObject) override {
+        if (!ppvObject) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IEnumFORMATETC) {
+            *ppvObject = static_cast<IEnumFORMATETC*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppvObject = nullptr;
+        return E_NOINTERFACE;
+    }
+    IFACEMETHODIMP_(ULONG) AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&m_ref)); }
+    IFACEMETHODIMP_(ULONG) Release() override {
+        ULONG refs = static_cast<ULONG>(InterlockedDecrement(&m_ref));
+        if (refs == 0) delete this;
+        return refs;
+    }
+    IFACEMETHODIMP Next(ULONG celt, FORMATETC* rgelt, ULONG* pceltFetched) override {
+        if (!rgelt) return E_POINTER;
+        if (pceltFetched) *pceltFetched = 0;
+        if (celt == 0) return S_OK;
+        if (m_index > 0) return S_FALSE;
+        rgelt[0] = FORMATETC{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+        m_index = 1;
+        if (pceltFetched) *pceltFetched = 1;
+        return (celt == 1) ? S_OK : S_FALSE;
+    }
+    IFACEMETHODIMP Skip(ULONG celt) override {
+        m_index = (celt > 0) ? 1u : m_index;
+        return (celt > 1) ? S_FALSE : S_OK;
+    }
+    IFACEMETHODIMP Reset() override {
+        m_index = 0;
+        return S_OK;
+    }
+    IFACEMETHODIMP Clone(IEnumFORMATETC** ppenum) override {
+        if (!ppenum) return E_POINTER;
+        *ppenum = new HdropEnumFormatEtc(m_index);
+        return S_OK;
+    }
+
+   private:
+    LONG m_ref = 1;
+    ULONG m_index = 0;
+};
+
+class HdropDataObject final : public IDataObject {
+   public:
+    explicit HdropDataObject(std::vector<std::wstring> paths) : m_paths(std::move(paths)) {}
+
+    IFACEMETHODIMP QueryInterface(REFIID riid, void** ppvObject) override {
+        if (!ppvObject) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IDataObject) {
+            *ppvObject = static_cast<IDataObject*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppvObject = nullptr;
+        return E_NOINTERFACE;
+    }
+    IFACEMETHODIMP_(ULONG) AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&m_ref)); }
+    IFACEMETHODIMP_(ULONG) Release() override {
+        ULONG refs = static_cast<ULONG>(InterlockedDecrement(&m_ref));
+        if (refs == 0) delete this;
+        return refs;
+    }
+    IFACEMETHODIMP GetData(FORMATETC* pfe, STGMEDIUM* pmed) override {
+        if (!pfe || !pmed) return E_POINTER;
+        ZeroMemory(pmed, sizeof(*pmed));
+        if (pfe->cfFormat != CF_HDROP || (pfe->tymed & TYMED_HGLOBAL) == 0) {
+            return DV_E_FORMATETC;
+        }
+        size_t chars = 1;
+        for (const auto& p : m_paths) chars += p.size() + 1;
+        SIZE_T bytes = sizeof(DROPFILES) + chars * sizeof(wchar_t);
+        HGLOBAL hg = GlobalAlloc(GHND | GMEM_SHARE, bytes);
+        if (!hg) return E_OUTOFMEMORY;
+        auto* df = static_cast<DROPFILES*>(GlobalLock(hg));
+        if (!df) {
+            GlobalFree(hg);
+            return E_OUTOFMEMORY;
+        }
+        df->pFiles = sizeof(DROPFILES);
+        df->fWide = TRUE;
+        auto* dst = reinterpret_cast<wchar_t*>(reinterpret_cast<BYTE*>(df) + sizeof(DROPFILES));
+        for (const auto& p : m_paths) {
+            wmemcpy(dst, p.c_str(), p.size() + 1);
+            dst += p.size() + 1;
+        }
+        *dst = L'\0';
+        GlobalUnlock(hg);
+        pmed->tymed = TYMED_HGLOBAL;
+        pmed->hGlobal = hg;
+        pmed->pUnkForRelease = nullptr;
+        return S_OK;
+    }
+    IFACEMETHODIMP GetDataHere(FORMATETC*, STGMEDIUM*) override { return E_NOTIMPL; }
+    IFACEMETHODIMP QueryGetData(FORMATETC* pfe) override {
+        return (pfe && pfe->cfFormat == CF_HDROP && (pfe->tymed & TYMED_HGLOBAL) != 0)
+            ? S_OK
+            : DV_E_FORMATETC;
+    }
+    IFACEMETHODIMP GetCanonicalFormatEtc(FORMATETC*, FORMATETC* pfeOut) override {
+        if (pfeOut) ZeroMemory(pfeOut, sizeof(*pfeOut));
+        return DATA_S_SAMEFORMATETC;
+    }
+    IFACEMETHODIMP SetData(FORMATETC*, STGMEDIUM*, BOOL) override { return E_NOTIMPL; }
+    IFACEMETHODIMP EnumFormatEtc(DWORD dwDirection, IEnumFORMATETC** ppenum) override {
+        if (!ppenum) return E_POINTER;
+        *ppenum = nullptr;
+        if (dwDirection != DATADIR_GET) return E_NOTIMPL;
+        *ppenum = new HdropEnumFormatEtc();
+        return S_OK;
+    }
+    IFACEMETHODIMP DAdvise(FORMATETC*, DWORD, IAdviseSink*, DWORD*) override { return OLE_E_ADVISENOTSUPPORTED; }
+    IFACEMETHODIMP DUnadvise(DWORD) override { return OLE_E_ADVISENOTSUPPORTED; }
+    IFACEMETHODIMP EnumDAdvise(IEnumSTATDATA**) override { return OLE_E_ADVISENOTSUPPORTED; }
+
+   private:
+    LONG m_ref = 1;
+    std::vector<std::wstring> m_paths;
+};
+
 bool HasCFHdrop(IDataObject* dataObj) {
     if (!dataObj) return false;
     FORMATETC fe{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
@@ -389,7 +514,7 @@ bool DesktopIcons::Attach(HWND parentWallpaperWnd, float dpiScale) {
     }
     ListView_SetIconSpacing(m_list, m_cellW, m_cellH);
 
-    DragAcceptFiles(m_parent, TRUE);
+    DragAcceptFiles(m_parent, FALSE);
     m_dropTarget = new DesktopDropTarget(this, m_list);
     if (SUCCEEDED(RegisterDragDrop(m_list, m_dropTarget))) {
         m_dropTargetRegistered = true;
@@ -398,6 +523,20 @@ bool DesktopIcons::Attach(HWND parentWallpaperWnd, float dpiScale) {
         m_dropTarget->Release();
         m_dropTarget = nullptr;
         m_dropTargetRegistered = false;
+    }
+
+    m_parentDropTarget = new DesktopDropTarget(this, m_list);
+    if (SUCCEEDED(RegisterDragDrop(m_parent, m_parentDropTarget))) {
+        m_parentDropTargetRegistered = true;
+    } else {
+        m_parentDropTarget->DetachOwner();
+        m_parentDropTarget->Release();
+        m_parentDropTarget = nullptr;
+        m_parentDropTargetRegistered = false;
+    }
+
+    if (!m_dropTargetRegistered && !m_parentDropTargetRegistered) {
+        DragAcceptFiles(m_parent, TRUE);
         DragAcceptFiles(m_list, TRUE);
     }
 
@@ -429,6 +568,17 @@ void DesktopIcons::Detach() {
     if (m_dropTarget) {
         m_dropTarget->Release();
         m_dropTarget = nullptr;
+    }
+    if (m_parentDropTarget) {
+        m_parentDropTarget->DetachOwner();
+    }
+    if (m_parentDropTargetRegistered && m_parent) {
+        RevokeDragDrop(m_parent);
+        m_parentDropTargetRegistered = false;
+    }
+    if (m_parentDropTarget) {
+        m_parentDropTarget->Release();
+        m_parentDropTarget = nullptr;
     }
     if (m_list) {
         SavePositions();
@@ -1393,83 +1543,80 @@ void DesktopIcons::ApplyInternalDrop(POINT dropPt) {
     InvalidateRect(m_list, nullptr, TRUE);
 }
 
-void DesktopIcons::StartOleOrLocalDrag() {
-    int lead = m_pendingDragLead;
-    POINT startPt = m_pendingDragStartClient;
-    m_pendingDragLead = -1;
-
+void DesktopIcons::StartOleOrLocalDrag(int leadIndex, POINT startListClientPt) {
     if (!m_list || !m_parent || m_dragging || m_oleDragActive) return;
-    if (lead < 0 || lead >= static_cast<int>(m_items.size())) return;
-    if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) return;
+    if (leadIndex < 0 || leadIndex >= static_cast<int>(m_items.size())) return;
 
     m_dragIndices.clear();
     int idx = -1;
     while ((idx = ListView_GetNextItem(m_list, idx, LVNI_SELECTED)) != -1) {
         m_dragIndices.push_back(idx);
     }
-    if (std::find(m_dragIndices.begin(), m_dragIndices.end(), lead) == m_dragIndices.end()) {
-        m_dragIndices.push_back(lead);
+    if (std::find(m_dragIndices.begin(), m_dragIndices.end(), leadIndex) == m_dragIndices.end()) {
+        m_dragIndices.push_back(leadIndex);
     }
     if (m_dragIndices.empty()) return;
-    m_dragStartClient = startPt;
+    m_dragStartClient = startListClientPt;
 
-    std::wstring parentDir;
-    std::vector<std::wstring> dragPaths;
+    std::wstring commonParentDir;
+    bool sameParentDir = true;
+    std::vector<std::wstring> allPaths;
     for (int i : m_dragIndices) {
         if (i < 0 || i >= static_cast<int>(m_items.size()) || m_items[i].isRecycleBin) continue;
+        if (m_items[i].fullPath.empty()) continue;
+        allPaths.push_back(m_items[i].fullPath);
         std::wstring pdir = NormalizeFSPath(ParentDirOf(m_items[i].fullPath));
-        if (pdir.empty()) continue;
-        if (parentDir.empty()) {
-            parentDir = pdir;
-        }
-        if (_wcsicmp(pdir.c_str(), parentDir.c_str()) == 0) {
-            dragPaths.push_back(m_items[i].fullPath);
+        if (pdir.empty()) {
+            sameParentDir = false;
+        } else if (commonParentDir.empty()) {
+            commonParentDir = pdir;
+        } else if (_wcsicmp(pdir.c_str(), commonParentDir.c_str()) != 0) {
+            sameParentDir = false;
         }
     }
 
     // Virtual-only items (e.g. Recycle Bin alone): use local drag.
-    if (dragPaths.empty() || parentDir.empty()) {
-        BeginDrag(lead, startPt);
-        return;
-    }
-
-    UniquePidl parentPidl;
-    if (FAILED(SHParseDisplayName(parentDir.c_str(), nullptr, parentPidl.OutParam(), 0, nullptr)) ||
-        !parentPidl.Valid()) {
-        BeginDrag(lead, startPt);
-        return;
-    }
-
-    std::vector<UniquePidl> ownedAbs;
-    std::vector<PCUITEMID_CHILD> childPidls;
-    for (const auto& p : dragPaths) {
-        UniquePidl abs;
-        if (FAILED(SHParseDisplayName(p.c_str(), nullptr, abs.OutParam(), 0, nullptr)) || !abs.Valid()) {
-            continue;
-        }
-        PCUITEMID_CHILD child = ILFindLastID(abs.Get());
-        if (!child) continue;
-        childPidls.push_back(child);
-        ownedAbs.push_back(std::move(abs));
-    }
-    if (childPidls.empty()) {
-        BeginDrag(lead, startPt);
+    if (allPaths.empty()) {
+        BeginDrag(leadIndex, startListClientPt);
         return;
     }
 
     ComPtr<IDataObject> dataObject;
-    if (FAILED(SHCreateDataObject(parentPidl.Get(), static_cast<UINT>(childPidls.size()),
-                                  childPidls.data(), nullptr, IID_PPV_ARGS(&dataObject))) ||
-        !dataObject) {
-        BeginDrag(lead, startPt);
-        return;
+    if (sameParentDir && !commonParentDir.empty()) {
+        UniquePidl parentPidl;
+        if (SUCCEEDED(SHParseDisplayName(commonParentDir.c_str(), nullptr, parentPidl.OutParam(), 0, nullptr)) &&
+            parentPidl.Valid()) {
+            std::vector<UniquePidl> ownedAbs;
+            std::vector<PCUITEMID_CHILD> childPidls;
+            for (const auto& p : allPaths) {
+                UniquePidl abs;
+                if (FAILED(SHParseDisplayName(p.c_str(), nullptr, abs.OutParam(), 0, nullptr)) || !abs.Valid()) {
+                    continue;
+                }
+                PCUITEMID_CHILD child = ILFindLastID(abs.Get());
+                if (!child) continue;
+                childPidls.push_back(child);
+                ownedAbs.push_back(std::move(abs));
+            }
+            if (!childPidls.empty()) {
+                SHCreateDataObject(parentPidl.Get(), static_cast<UINT>(childPidls.size()),
+                                   childPidls.data(), nullptr, IID_PPV_ARGS(&dataObject));
+            }
+        }
+    }
+    if (!dataObject) {
+        dataObject.Attach(new HdropDataObject(allPaths));
     }
 
     ComPtr<IDragSourceHelper> dragSrcHelper;
     if (SUCCEEDED(CoCreateInstance(CLSID_DragDropHelper, nullptr, CLSCTX_INPROC_SERVER,
                                    IID_PPV_ARGS(&dragSrcHelper))) && dragSrcHelper) {
-        POINT dragOrigin = startPt;
+        POINT dragOrigin = startListClientPt;
         dragSrcHelper->InitializeFromWindow(m_list, &dragOrigin, dataObject.Get());
+    }
+
+    if (GetCapture() == m_list || GetCapture() == m_parent) {
+        ReleaseCapture();
     }
 
     ComPtr<DesktopDropSource> dropSource(new DesktopDropSource());
@@ -1568,12 +1715,17 @@ bool DesktopIcons::HandleExternalDrop(IDataObject* dataObj, POINT dropScreenPt, 
 
     if (m_userDesktop.empty()) return false;
     const bool wantMove = (effect & DROPEFFECT_MOVE) != 0;
+    const bool ctrlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     const std::wstring desktopNorm = NormalizeFSPath(m_userDesktop);
+    const std::wstring publicNorm = NormalizeFSPath(m_publicDesktop);
 
     std::vector<std::wstring> filtered;
     for (const auto& p : paths) {
         std::wstring parentNorm = NormalizeFSPath(ParentDirOf(p));
-        if (wantMove && _wcsicmp(parentNorm.c_str(), desktopNorm.c_str()) == 0) {
+        const bool alreadyOnDesktop =
+            (!desktopNorm.empty() && _wcsicmp(parentNorm.c_str(), desktopNorm.c_str()) == 0) ||
+            (!publicNorm.empty() && _wcsicmp(parentNorm.c_str(), publicNorm.c_str()) == 0);
+        if (alreadyOnDesktop && (!ctrlDown || m_oleDragActive)) {
             continue;
         }
         filtered.push_back(p);
@@ -1827,11 +1979,6 @@ bool DesktopIcons::HandleParentMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARA
             if (outResult) *outResult = 0;
             return true;
 
-        case WM_APP_DESKTOP_START_DRAG:
-            StartOleOrLocalDrag();
-            if (outResult) *outResult = 0;
-            return true;
-
         case WM_TIMER:
             if (wParam == kRefreshDebounceTimerId) {
                 KillTimer(m_parent, kRefreshDebounceTimerId);
@@ -1849,7 +1996,14 @@ bool DesktopIcons::HandleParentMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARA
 
         case WM_DROPFILES: {
             HDROP hDrop = reinterpret_cast<HDROP>(wParam);
+            if (m_oleDragActive || m_dragging) {
+                if (hDrop) DragFinish(hDrop);
+                if (outResult) *outResult = 0;
+                return true;
+            }
             if (!m_userDesktop.empty() && hDrop) {
+                const std::wstring desktopNorm = NormalizeFSPath(m_userDesktop);
+                const std::wstring publicNorm = NormalizeFSPath(m_publicDesktop);
                 UINT count = DragQueryFileW(hDrop, 0xFFFFFFFF, nullptr, 0);
                 std::wstring multi;
                 for (UINT i = 0; i < count; i++) {
@@ -1857,6 +2011,13 @@ bool DesktopIcons::HandleParentMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARA
                     if (len > 0) {
                         std::wstring p(len, L'\0');
                         DragQueryFileW(hDrop, i, p.data(), len + 1);
+                        std::wstring pdir = NormalizeFSPath(ParentDirOf(p));
+                        const bool alreadyOnDesktop =
+                            (!desktopNorm.empty() && _wcsicmp(pdir.c_str(), desktopNorm.c_str()) == 0) ||
+                            (!publicNorm.empty() && _wcsicmp(pdir.c_str(), publicNorm.c_str()) == 0);
+                        if (alreadyOnDesktop) {
+                            continue;
+                        }
                         multi += p;
                         multi.push_back(L'\0');
                     }
@@ -1960,7 +2121,7 @@ bool DesktopIcons::HandleParentMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARA
                 }
 
                 case NM_KILLFOCUS: {
-                    if (!m_contextMenuOpen && !ListView_GetEditControl(m_list)) {
+                    if (!m_contextMenuOpen && !m_oleDragActive && !m_dragging && !ListView_GetEditControl(m_list)) {
                         ListView_SetItemState(m_list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
                         InvalidateRect(m_list, nullptr, FALSE);
                     }
@@ -1975,9 +2136,7 @@ bool DesktopIcons::HandleParentMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARA
 
                 case LVN_BEGINDRAG: {
                     auto* nmlv = reinterpret_cast<NMLISTVIEW*>(lParam);
-                    m_pendingDragLead = nmlv->iItem;
-                    m_pendingDragStartClient = nmlv->ptAction;
-                    PostMessageW(m_parent, WM_APP_DESKTOP_START_DRAG, 0, 0);
+                    StartOleOrLocalDrag(nmlv->iItem, nmlv->ptAction);
                     if (outResult) *outResult = 0;
                     return true;
                 }

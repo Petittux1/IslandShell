@@ -478,8 +478,10 @@ LRESULT CALLBACK MacFinderWindow::ListWheelSubclassProc(
         return 0;
     }
     if (msg == WM_DROPFILES && self) {
-        POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-        self->HandleFileDrop(reinterpret_cast<HDROP>(wParam), pt, true);
+        HDROP hDrop = reinterpret_cast<HDROP>(wParam);
+        POINT pt{};
+        DragQueryPoint(hDrop, &pt);
+        self->HandleFileDrop(hDrop, pt, true);
         return 0;
     }
     if (msg == WM_NCDESTROY) {
@@ -2022,11 +2024,27 @@ void MacFinderWindow::HandleFileDrop(HDROP hDrop, POINT clientPt, bool fromList)
     if (hDrop) DragFinish(hDrop);
     if (paths.empty() || target.empty()) return;
 
-    // Skip sources already in the target and sources that would land inside themselves.
+    const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    const std::wstring currentDir = NormalizeDirectoryPath(tab->currentPath);
+    if (m_inDragOut && !currentDir.empty() && _wcsicmp(target.c_str(), currentDir.c_str()) == 0) {
+        return;
+    }
+    const bool sameDrive = !target.empty() &&
+        towupper(paths[0][0]) == towupper(target[0]);
+    // Windows drag-drop default: move inside one volume, copy across volumes.
+    const bool move = shift || (!ctrl && sameDrive);
+
+    // Skip sources already in the target, same-folder moves, and sources that would land inside themselves.
     std::vector<std::wstring> filtered;
     for (const auto& p : paths) {
         std::wstring src = NormalizeDirectoryPath(p);
         if (src.empty() || _wcsicmp(src.c_str(), target.c_str()) == 0) continue;
+        std::wstring srcParent = finder::GetParentNavigationPath(src);
+        if (move && !srcParent.empty() &&
+            _wcsicmp(NormalizeDirectoryPath(srcParent).c_str(), target.c_str()) == 0) {
+            continue;
+        }
         std::wstring prefix = src;
         if (!prefix.empty() && prefix.back() != L'\\') prefix.push_back(L'\\');
         if (_wcsicmp(target.substr(0, prefix.size()).c_str(), prefix.c_str()) == 0) continue;
@@ -2034,14 +2052,6 @@ void MacFinderWindow::HandleFileDrop(HDROP hDrop, POINT clientPt, bool fromList)
     }
     if (filtered.empty()) return;
 
-    const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-    const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-    const bool sameDrive = !target.empty() &&
-        towupper(filtered[0][0]) == towupper(target[0]);
-    // Windows drag-drop default: move inside one volume, copy across volumes.
-    const bool move = shift || (!ctrl && sameDrive);
-
-    const std::wstring currentDir = NormalizeDirectoryPath(tab->currentPath);
     if (CopyFilesToFolder(m_hwnd, filtered, target, move) &&
         _wcsicmp(target.c_str(), currentDir.c_str()) == 0) {
         RefreshCurrent();
@@ -2555,8 +2565,10 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
         case WM_DROPFILES: {
-            POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-            HandleFileDrop(reinterpret_cast<HDROP>(wParam), pt, false);
+            HDROP hDrop = reinterpret_cast<HDROP>(wParam);
+            POINT pt{};
+            DragQueryPoint(hDrop, &pt);
+            HandleFileDrop(hDrop, pt, false);
             return 0;
         }
         case WM_DEVICECHANGE:
@@ -2596,10 +2608,35 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 case NM_DBLCLK:
                     OpenSelection();
                     return 0;
-                case LVN_BEGINDRAG:
-                    // Defer: the list view must finish its own drag-start handling first.
-                    PostMessageW(m_hwnd, WM_APP_START_DRAG_OUT, 0, 0);
+                case LVN_BEGINDRAG: {
+                    auto* nmlv = reinterpret_cast<NMLISTVIEW*>(lParam);
+                    if (!m_inDragOut) {
+                        auto paths = GetSelectedPaths();
+                        if (paths.empty() && nmlv && nmlv->iItem >= 0) {
+                            if (const FinderTab* tab = ActiveTab()) {
+                                int row = nmlv->iItem;
+                                if (row < static_cast<int>(tab->visibleIndices.size())) {
+                                    const auto& it = tab->items[tab->visibleIndices[row]];
+                                    if (!it.fullPath.empty() && !it.isRecycleItem) {
+                                        paths.push_back(it.fullPath);
+                                    }
+                                }
+                            }
+                        }
+                        if (!paths.empty()) {
+                            if (GetCapture() == m_list || GetCapture() == m_hwnd) {
+                                ReleaseCapture();
+                            }
+                            m_inDragOut = true;
+                            bool dropped = StartFileDragAndDrop(m_hwnd, paths);
+                            m_inDragOut = false;
+                            if (dropped) {
+                                RefreshCurrent();
+                            }
+                        }
+                    }
                     return 0;
+                }
                 case LVN_ITEMCHANGED:
                     if (!m_inContextMenu && (GetAsyncKeyState(VK_RBUTTON) & 0x8000) == 0) {
                         UpdatePreviewForSelection(false);

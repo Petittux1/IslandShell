@@ -10,7 +10,6 @@
 #include <vector>
 
 constexpr UINT WM_APP_DESKTOP_REFRESH = WM_APP + 225;
-constexpr UINT WM_APP_DESKTOP_START_DRAG = WM_APP + 226;
 
 struct IDataObject;
 class DesktopDropTarget;
@@ -78,7 +77,7 @@ class DesktopIcons {
     void BeginDrag(int leadIndex, POINT startListClientPt);
     void UpdateDrag();
     void FinishDrag(bool cancel);
-    void StartOleOrLocalDrag();
+    void StartOleOrLocalDrag(int leadIndex, POINT startListClientPt);
     void ApplyInternalDrop(POINT dropListClientPt);
     bool HandleExternalDrop(IDataObject* dataObj, POINT dropScreenPt, DWORD effect);
     void SetDropHighlight(int index);
@@ -109,12 +108,12 @@ class DesktopIcons {
     ULONGLONG m_lastRClickTick = 0;
     HIMAGELIST m_dragImage = nullptr;
     POINT m_dragStartClient{};
-    int m_pendingDragLead = -1;
-    POINT m_pendingDragStartClient{};
     int m_dropHighlightIdx = -1;
     std::vector<int> m_dragIndices;
     DesktopDropTarget* m_dropTarget = nullptr;
     bool m_dropTargetRegistered = false;
+    DesktopDropTarget* m_parentDropTarget = nullptr;
+    bool m_parentDropTargetRegistered = false;
 
     std::atomic<bool> m_watchStop{false};
     HANDLE m_watchStopEvent = nullptr;
