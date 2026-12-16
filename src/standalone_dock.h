@@ -9,6 +9,7 @@
 #include <vector>
 
 struct ID2D1Bitmap;
+struct IWICBitmapSource;
 
 class StandaloneDock {
    public:
@@ -29,6 +30,7 @@ class StandaloneDock {
         std::wstring args;
         std::wstring iconPath;
         int iconIndex = 0;
+        std::wstring matchExe;
     };
 
     struct DockItem {
@@ -38,6 +40,8 @@ class StandaloneDock {
         std::wstring args;
         std::wstring iconPath;
         int iconIndex = 0;
+        std::wstring matchExe;
+        std::wstring aumid;
         bool isStartButton = false;
         bool isPinned = false;
         bool isActive = false;
@@ -76,6 +80,7 @@ class StandaloneDock {
     void LoadSettings();
     void LoadOrImportPins();
     void SavePins();
+    bool HealPin(DockPin& pin);
     void RefreshWindows();
     void RebuildItems();
     void ResizeWindowEnvelope();
@@ -95,8 +100,12 @@ class StandaloneDock {
     bool EnsureSwapChain(int width, int height);
 
     ID2D1Bitmap* GetItemBitmap(const DockItem& item);
-    HICON ExtractItemHicon(const DockItem& item, int pxSize);
+    HICON ExtractItemHicon(const DockItem& item, int pxSize, bool* outIsFallback = nullptr);
+    ID2D1Bitmap* CreateBitmapFromWicSource(IWICBitmapSource* source);
     ID2D1Bitmap* CreateBitmapFromHicon(HICON hIcon);
+    ID2D1Bitmap* CreateBitmapFromHbitmap(HBITMAP hBmp);
+    HBITMAP ExtractUwpHbitmap(const std::wstring& aumid, int pxSize);
+    std::wstring GetUwpDisplayName(const std::wstring& aumid);
 
     HMONITOR TargetMonitor() const;
     bool IsFullscreenOnMonitor(HMONITOR mon) const;

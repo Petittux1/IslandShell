@@ -66,6 +66,19 @@ int WhShim_GetSettingInt(PCWSTR name, int fallback);
 bool WhShim_SetSettingInt(PCWSTR name, int value);
 void WhShim_NotifyDockSettingsChanged();
 
+typedef struct tagWH_FILE_SEARCH_HIT {
+    WCHAR name[260];
+    WCHAR path[520];
+    WCHAR folder[128];
+    BOOL isDir;
+} WH_FILE_SEARCH_HIT;
+
+size_t WhShim_SearchFiles(PCWSTR query,
+                          const volatile LONG* cancelGen,
+                          LONG expectedGen,
+                          WH_FILE_SEARCH_HIT* outHits,
+                          size_t maxHits);
+
 #ifdef WH_MOD
 
 #define Wh_Log(message, ...) \

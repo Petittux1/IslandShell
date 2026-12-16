@@ -3,6 +3,7 @@
 #include "windhawk_shim.h"
 
 #include <commoncontrols.h>
+#include <ole2.h>
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <shellapi.h>
@@ -101,7 +102,133 @@ std::wstring ResolveShortcutTarget(const std::wstring& lnkPath) {
     return L"";
 }
 
+std::wstring NormalizeFSPath(std::wstring p) {
+    for (auto& ch : p) {
+        if (ch == L'/') ch = L'\\';
+    }
+    while (p.size() > 3 && p.back() == L'\\') {
+        p.pop_back();
+    }
+    return p;
+}
+
+std::wstring FileNameOf(const std::wstring& path) {
+    size_t pos = path.find_last_of(L"\\/");
+    return (pos == std::wstring::npos) ? path : path.substr(pos + 1);
+}
+
+struct UniquePidl {
+    PIDLIST_ABSOLUTE ptr = nullptr;
+    UniquePidl() = default;
+    ~UniquePidl() {
+        if (ptr) CoTaskMemFree(ptr);
+    }
+    UniquePidl(const UniquePidl&) = delete;
+    UniquePidl& operator=(const UniquePidl&) = delete;
+    UniquePidl(UniquePidl&& other) noexcept : ptr(other.ptr) { other.ptr = nullptr; }
+    UniquePidl& operator=(UniquePidl&& other) noexcept {
+        if (this != &other) {
+            if (ptr) CoTaskMemFree(ptr);
+            ptr = other.ptr;
+            other.ptr = nullptr;
+        }
+        return *this;
+    }
+    PIDLIST_ABSOLUTE* OutParam() {
+        if (ptr) {
+            CoTaskMemFree(ptr);
+            ptr = nullptr;
+        }
+        return &ptr;
+    }
+    PIDLIST_ABSOLUTE Get() const { return ptr; }
+    bool Valid() const { return ptr != nullptr; }
+};
+
+class DesktopDropSource final : public IDropSource {
+   public:
+    IFACEMETHODIMP QueryInterface(REFIID riid, void** ppvObject) override {
+        if (!ppvObject) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IDropSource) {
+            *ppvObject = static_cast<IDropSource*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppvObject = nullptr;
+        return E_NOINTERFACE;
+    }
+    IFACEMETHODIMP_(ULONG) AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&m_ref)); }
+    IFACEMETHODIMP_(ULONG) Release() override {
+        ULONG refs = static_cast<ULONG>(InterlockedDecrement(&m_ref));
+        if (refs == 0) delete this;
+        return refs;
+    }
+    IFACEMETHODIMP QueryContinueDrag(BOOL escapePressed, DWORD keyState) override {
+        if (escapePressed) return DRAGDROP_S_CANCEL;
+        if ((keyState & MK_LBUTTON) == 0) return DRAGDROP_S_DROP;
+        return S_OK;
+    }
+    IFACEMETHODIMP GiveFeedback(DWORD) override { return DRAGDROP_S_USEDEFAULTCURSORS; }
+
+   private:
+    LONG m_ref = 1;
+};
+
+bool HasCFHdrop(IDataObject* dataObj) {
+    if (!dataObj) return false;
+    FORMATETC fe{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    return dataObj->QueryGetData(&fe) == S_OK;
+}
+
+std::wstring PeekFirstDropPath(IDataObject* dataObj) {
+    if (!dataObj) return L"";
+    FORMATETC fe{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM stg{};
+    if (FAILED(dataObj->GetData(&fe, &stg))) return L"";
+    std::wstring res;
+    if (stg.tymed == TYMED_HGLOBAL && stg.hGlobal) {
+        if (HDROP drop = static_cast<HDROP>(GlobalLock(stg.hGlobal))) {
+            if (DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0) > 0) {
+                UINT len = DragQueryFileW(drop, 0, nullptr, 0);
+                if (len > 0) {
+                    res.assign(len, L'\0');
+                    DragQueryFileW(drop, 0, res.data(), len + 1);
+                }
+            }
+            GlobalUnlock(stg.hGlobal);
+        }
+    }
+    ReleaseStgMedium(&stg);
+    return res;
+}
+
 }  // namespace
+
+class DesktopDropTarget final : public IDropTarget {
+   public:
+    DesktopDropTarget(DesktopIcons* owner, HWND list);
+    ~DesktopDropTarget() = default;
+
+    void DetachOwner();
+
+    IFACEMETHODIMP QueryInterface(REFIID riid, void** ppvObject) override;
+    IFACEMETHODIMP_(ULONG) AddRef() override;
+    IFACEMETHODIMP_(ULONG) Release() override;
+    IFACEMETHODIMP DragEnter(IDataObject* pDataObj, DWORD grfKeyState, POINTL pt, DWORD* pdwEffect) override;
+    IFACEMETHODIMP DragOver(DWORD grfKeyState, POINTL pt, DWORD* pdwEffect) override;
+    IFACEMETHODIMP DragLeave() override;
+    IFACEMETHODIMP Drop(IDataObject* pDataObj, DWORD grfKeyState, POINTL pt, DWORD* pdwEffect) override;
+
+   private:
+    void ComputeEffect(IDataObject* pDataObj, DWORD grfKeyState, POINTL pt, DWORD* pdwEffect);
+
+    LONG m_ref = 1;
+    DesktopIcons* m_owner = nullptr;
+    HWND m_list = nullptr;
+    ComPtr<IDropTargetHelper> m_dropHelper;
+    bool m_canAcceptExternal = false;
+    std::wstring m_firstExtPath;
+};
 
 DesktopIcons::~DesktopIcons() {
     Detach();
@@ -263,7 +390,16 @@ bool DesktopIcons::Attach(HWND parentWallpaperWnd, float dpiScale) {
     ListView_SetIconSpacing(m_list, m_cellW, m_cellH);
 
     DragAcceptFiles(m_parent, TRUE);
-    DragAcceptFiles(m_list, TRUE);
+    m_dropTarget = new DesktopDropTarget(this, m_list);
+    if (SUCCEEDED(RegisterDragDrop(m_list, m_dropTarget))) {
+        m_dropTargetRegistered = true;
+    } else {
+        m_dropTarget->DetachOwner();
+        m_dropTarget->Release();
+        m_dropTarget = nullptr;
+        m_dropTargetRegistered = false;
+        DragAcceptFiles(m_list, TRUE);
+    }
 
     Refresh();
     if (!m_iconsHidden) {
@@ -274,6 +410,7 @@ bool DesktopIcons::Attach(HWND parentWallpaperWnd, float dpiScale) {
 }
 
 void DesktopIcons::Detach() {
+    SetDropHighlight(-1);
     if (m_dragging) {
         FinishDrag(true);
     }
@@ -281,6 +418,17 @@ void DesktopIcons::Detach() {
     if (m_parent) {
         KillTimer(m_parent, kRefreshDebounceTimerId);
         KillTimer(m_parent, kSavePositionsTimerId);
+    }
+    if (m_dropTarget) {
+        m_dropTarget->DetachOwner();
+    }
+    if (m_dropTargetRegistered && m_list) {
+        RevokeDragDrop(m_list);
+        m_dropTargetRegistered = false;
+    }
+    if (m_dropTarget) {
+        m_dropTarget->Release();
+        m_dropTarget = nullptr;
     }
     if (m_list) {
         SavePositions();
@@ -554,10 +702,13 @@ void DesktopIcons::OpenItem(const DesktopItem& item) {
         return;
     }
     if (item.isFolder) {
-        LaunchFinderOrExplorer(m_parent, item.fullPath.c_str());
+        std::wstring quoted = L"\"" + item.fullPath + L"\"";
+        LaunchFinderOrExplorer(m_parent, quoted.c_str());
         return;
     }
     SHELLEXECUTEINFOW sei{sizeof(sei)};
+    sei.fMask = SEE_MASK_HMONITOR;
+    sei.hMonitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
     sei.hwnd = m_parent;
     sei.lpVerb = L"open";
     sei.lpFile = item.fullPath.c_str();
@@ -1065,6 +1216,17 @@ void DesktopIcons::UpdateDrag() {
     }
 }
 
+void DesktopIcons::SetDropHighlight(int index) {
+    if (!m_list || index == m_dropHighlightIdx) return;
+    if (m_dropHighlightIdx >= 0) {
+        ListView_SetItemState(m_list, m_dropHighlightIdx, 0, LVIS_DROPHILITED);
+    }
+    m_dropHighlightIdx = index;
+    if (m_dropHighlightIdx >= 0) {
+        ListView_SetItemState(m_list, m_dropHighlightIdx, LVIS_DROPHILITED, LVIS_DROPHILITED);
+    }
+}
+
 void DesktopIcons::FinishDrag(bool cancel) {
     if (!m_dragging) return;
     m_dragging = false;
@@ -1088,6 +1250,14 @@ void DesktopIcons::FinishDrag(bool cancel) {
     GetCursorPos(&dropScreen);
     POINT dropPt = dropScreen;
     ScreenToClient(m_list, &dropPt);
+    ApplyInternalDrop(dropPt);
+}
+
+void DesktopIcons::ApplyInternalDrop(POINT dropPt) {
+    if (!m_list || m_dragIndices.empty()) {
+        m_dragIndices.clear();
+        return;
+    }
 
     // Drop onto Recycle Bin or a Folder icon
     LVHITTESTINFO ht{};
@@ -1097,8 +1267,25 @@ void DesktopIcons::FinishDrag(bool cancel) {
         std::find(m_dragIndices.begin(), m_dragIndices.end(), targetIdx) == m_dragIndices.end()) {
         const DesktopItem& target = m_items[targetIdx];
         if (target.isRecycleBin) {
+            std::wstring multi;
+            for (int i : m_dragIndices) {
+                if (i >= 0 && i < static_cast<int>(m_items.size()) && !m_items[i].isRecycleBin) {
+                    multi += m_items[i].fullPath;
+                    multi.push_back(L'\0');
+                }
+            }
             m_dragIndices.clear();
-            DeleteSelectedItems((GetKeyState(VK_SHIFT) & 0x8000) != 0);
+            if (!multi.empty()) {
+                multi.push_back(L'\0');
+                SHFILEOPSTRUCTW op{};
+                op.hwnd = m_parent;
+                op.wFunc = FO_DELETE;
+                op.pFrom = multi.c_str();
+                op.fFlags = (GetKeyState(VK_SHIFT) & 0x8000) ? 0 : FOF_ALLOWUNDO;
+                if (SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted) {
+                    Refresh();
+                }
+            }
             return;
         }
         if (target.isFolder) {
@@ -1206,6 +1393,405 @@ void DesktopIcons::FinishDrag(bool cancel) {
     InvalidateRect(m_list, nullptr, TRUE);
 }
 
+void DesktopIcons::StartOleOrLocalDrag() {
+    int lead = m_pendingDragLead;
+    POINT startPt = m_pendingDragStartClient;
+    m_pendingDragLead = -1;
+
+    if (!m_list || !m_parent || m_dragging || m_oleDragActive) return;
+    if (lead < 0 || lead >= static_cast<int>(m_items.size())) return;
+    if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) return;
+
+    m_dragIndices.clear();
+    int idx = -1;
+    while ((idx = ListView_GetNextItem(m_list, idx, LVNI_SELECTED)) != -1) {
+        m_dragIndices.push_back(idx);
+    }
+    if (std::find(m_dragIndices.begin(), m_dragIndices.end(), lead) == m_dragIndices.end()) {
+        m_dragIndices.push_back(lead);
+    }
+    if (m_dragIndices.empty()) return;
+    m_dragStartClient = startPt;
+
+    std::wstring parentDir;
+    std::vector<std::wstring> dragPaths;
+    for (int i : m_dragIndices) {
+        if (i < 0 || i >= static_cast<int>(m_items.size()) || m_items[i].isRecycleBin) continue;
+        std::wstring pdir = NormalizeFSPath(ParentDirOf(m_items[i].fullPath));
+        if (pdir.empty()) continue;
+        if (parentDir.empty()) {
+            parentDir = pdir;
+        }
+        if (_wcsicmp(pdir.c_str(), parentDir.c_str()) == 0) {
+            dragPaths.push_back(m_items[i].fullPath);
+        }
+    }
+
+    // Virtual-only items (e.g. Recycle Bin alone): use local drag.
+    if (dragPaths.empty() || parentDir.empty()) {
+        BeginDrag(lead, startPt);
+        return;
+    }
+
+    UniquePidl parentPidl;
+    if (FAILED(SHParseDisplayName(parentDir.c_str(), nullptr, parentPidl.OutParam(), 0, nullptr)) ||
+        !parentPidl.Valid()) {
+        BeginDrag(lead, startPt);
+        return;
+    }
+
+    std::vector<UniquePidl> ownedAbs;
+    std::vector<PCUITEMID_CHILD> childPidls;
+    for (const auto& p : dragPaths) {
+        UniquePidl abs;
+        if (FAILED(SHParseDisplayName(p.c_str(), nullptr, abs.OutParam(), 0, nullptr)) || !abs.Valid()) {
+            continue;
+        }
+        PCUITEMID_CHILD child = ILFindLastID(abs.Get());
+        if (!child) continue;
+        childPidls.push_back(child);
+        ownedAbs.push_back(std::move(abs));
+    }
+    if (childPidls.empty()) {
+        BeginDrag(lead, startPt);
+        return;
+    }
+
+    ComPtr<IDataObject> dataObject;
+    if (FAILED(SHCreateDataObject(parentPidl.Get(), static_cast<UINT>(childPidls.size()),
+                                  childPidls.data(), nullptr, IID_PPV_ARGS(&dataObject))) ||
+        !dataObject) {
+        BeginDrag(lead, startPt);
+        return;
+    }
+
+    ComPtr<IDragSourceHelper> dragSrcHelper;
+    if (SUCCEEDED(CoCreateInstance(CLSID_DragDropHelper, nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_PPV_ARGS(&dragSrcHelper))) && dragSrcHelper) {
+        POINT dragOrigin = startPt;
+        dragSrcHelper->InitializeFromWindow(m_list, &dragOrigin, dataObject.Get());
+    }
+
+    ComPtr<DesktopDropSource> dropSource(new DesktopDropSource());
+    DWORD effect = DROPEFFECT_NONE;
+    m_oleDragActive = true;
+    m_internalDropHandled = false;
+    HRESULT hr = DoDragDrop(dataObject.Get(), dropSource.Get(),
+                            DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &effect);
+    m_oleDragActive = false;
+    SetDropHighlight(-1);
+    m_dragIndices.clear();
+
+    if (!m_internalDropHandled && SUCCEEDED(hr) && effect != DROPEFFECT_NONE) {
+        Refresh();
+    }
+}
+
+bool DesktopIcons::HandleExternalDrop(IDataObject* dataObj, POINT dropScreenPt, DWORD effect) {
+    if (!dataObj || !m_list) return false;
+    FORMATETC fe{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM stg{};
+    if (FAILED(dataObj->GetData(&fe, &stg))) return false;
+
+    std::vector<std::wstring> paths;
+    if (stg.tymed == TYMED_HGLOBAL && stg.hGlobal) {
+        if (HDROP drop = static_cast<HDROP>(GlobalLock(stg.hGlobal))) {
+            UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+            for (UINT i = 0; i < count; i++) {
+                UINT len = DragQueryFileW(drop, i, nullptr, 0);
+                if (len > 0) {
+                    std::wstring p(len, L'\0');
+                    DragQueryFileW(drop, i, p.data(), len + 1);
+                    paths.push_back(std::move(p));
+                }
+            }
+            GlobalUnlock(stg.hGlobal);
+        }
+    }
+    ReleaseStgMedium(&stg);
+    if (paths.empty()) return false;
+
+    POINT dropPt = dropScreenPt;
+    ScreenToClient(m_list, &dropPt);
+    LVHITTESTINFO ht{};
+    ht.pt = dropPt;
+    int targetIdx = ListView_HitTest(m_list, &ht);
+
+    if (targetIdx >= 0 && targetIdx < static_cast<int>(m_items.size())) {
+        const DesktopItem& target = m_items[targetIdx];
+        if (target.isRecycleBin) {
+            std::wstring multi;
+            for (const auto& p : paths) {
+                multi += p;
+                multi.push_back(L'\0');
+            }
+            multi.push_back(L'\0');
+            SHFILEOPSTRUCTW op{};
+            op.hwnd = m_parent;
+            op.wFunc = FO_DELETE;
+            op.pFrom = multi.c_str();
+            op.fFlags = (GetKeyState(VK_SHIFT) & 0x8000) ? 0 : FOF_ALLOWUNDO;
+            if (SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted) {
+                Refresh();
+                return true;
+            }
+            return false;
+        }
+        if (target.isFolder) {
+            std::wstring targetNorm = NormalizeFSPath(target.fullPath);
+            std::wstring multi;
+            for (const auto& p : paths) {
+                std::wstring srcNorm = NormalizeFSPath(p);
+                if (srcNorm.empty() || _wcsicmp(srcNorm.c_str(), targetNorm.c_str()) == 0) continue;
+                std::wstring prefix = srcNorm;
+                if (prefix.back() != L'\\') prefix.push_back(L'\\');
+                if (_wcsicmp(targetNorm.substr(0, prefix.size()).c_str(), prefix.c_str()) == 0) continue;
+                multi += p;
+                multi.push_back(L'\0');
+            }
+            if (multi.empty()) return false;
+            multi.push_back(L'\0');
+            std::wstring dst = target.fullPath + L'\0' + L'\0';
+            SHFILEOPSTRUCTW op{};
+            op.hwnd = m_parent;
+            op.wFunc = (effect & DROPEFFECT_MOVE) ? FO_MOVE : FO_COPY;
+            op.pFrom = multi.c_str();
+            op.pTo = dst.c_str();
+            op.fFlags = FOF_RENAMEONCOLLISION;
+            if (SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted) {
+                Refresh();
+                return true;
+            }
+            return false;
+        }
+    }
+
+    if (m_userDesktop.empty()) return false;
+    const bool wantMove = (effect & DROPEFFECT_MOVE) != 0;
+    const std::wstring desktopNorm = NormalizeFSPath(m_userDesktop);
+
+    std::vector<std::wstring> filtered;
+    for (const auto& p : paths) {
+        std::wstring parentNorm = NormalizeFSPath(ParentDirOf(p));
+        if (wantMove && _wcsicmp(parentNorm.c_str(), desktopNorm.c_str()) == 0) {
+            continue;
+        }
+        filtered.push_back(p);
+    }
+    if (filtered.empty()) return false;
+
+    std::wstring multi;
+    for (const auto& p : filtered) {
+        multi += p;
+        multi.push_back(L'\0');
+    }
+    multi.push_back(L'\0');
+
+    RECT rc{};
+    GetClientRect(m_list, &rc);
+    int listW = std::max(m_cellW, static_cast<int>(rc.right - rc.left));
+    int listH = std::max(m_cellH, static_cast<int>(rc.bottom - rc.top));
+    int padX = static_cast<int>(std::lround(6.0f * m_dpiScale));
+    int padY = static_cast<int>(std::lround(4.0f * m_dpiScale));
+    int maxX = std::max(padX, listW - m_cellW);
+    int maxY = std::max(padY, listH - m_cellH);
+
+    int cascade = 0;
+    for (const auto& p : filtered) {
+        std::wstring fname = FileNameOf(p);
+        if (!fname.empty()) {
+            std::wstring destKey = ToLower(m_userDesktop + L"\\" + fname);
+            int nx = std::clamp<int>(dropPt.x - m_cellW / 2 + cascade * 20, padX, maxX);
+            int ny = std::clamp<int>(dropPt.y - m_cellH / 2 + cascade * 20, padY, maxY);
+            m_savedPos[destKey] = POINT{nx, ny};
+            cascade++;
+        }
+    }
+    SavePositions();
+
+    std::wstring dst = m_userDesktop + L'\0' + L'\0';
+    SHFILEOPSTRUCTW op{};
+    op.hwnd = m_parent;
+    op.wFunc = wantMove ? FO_MOVE : FO_COPY;
+    op.pFrom = multi.c_str();
+    op.pTo = dst.c_str();
+    op.fFlags = FOF_RENAMEONCOLLISION;
+    if (SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted) {
+        Refresh();
+        return true;
+    }
+    return false;
+}
+
+DesktopDropTarget::DesktopDropTarget(DesktopIcons* owner, HWND list)
+    : m_owner(owner), m_list(list) {
+    CoCreateInstance(CLSID_DragDropHelper, nullptr, CLSCTX_INPROC_SERVER,
+                     IID_PPV_ARGS(&m_dropHelper));
+}
+
+void DesktopDropTarget::DetachOwner() {
+    m_owner = nullptr;
+    m_list = nullptr;
+}
+
+IFACEMETHODIMP DesktopDropTarget::QueryInterface(REFIID riid, void** ppvObject) {
+    if (!ppvObject) return E_POINTER;
+    if (riid == IID_IUnknown || riid == IID_IDropTarget) {
+        *ppvObject = static_cast<IDropTarget*>(this);
+        AddRef();
+        return S_OK;
+    }
+    *ppvObject = nullptr;
+    return E_NOINTERFACE;
+}
+
+IFACEMETHODIMP_(ULONG) DesktopDropTarget::AddRef() {
+    return static_cast<ULONG>(InterlockedIncrement(&m_ref));
+}
+
+IFACEMETHODIMP_(ULONG) DesktopDropTarget::Release() {
+    ULONG refs = static_cast<ULONG>(InterlockedDecrement(&m_ref));
+    if (refs == 0) delete this;
+    return refs;
+}
+
+void DesktopDropTarget::ComputeEffect(IDataObject* pDataObj, DWORD grfKeyState, POINTL pt, DWORD* pdwEffect) {
+    if (!pdwEffect) return;
+    if (!m_owner || !m_list) {
+        *pdwEffect = DROPEFFECT_NONE;
+        return;
+    }
+
+    POINT clientPt{pt.x, pt.y};
+    ScreenToClient(m_list, &clientPt);
+    LVHITTESTINFO ht{};
+    ht.pt = clientPt;
+    int hit = ListView_HitTest(m_list, &ht);
+
+    bool overRecycle = false;
+    bool overFolder = false;
+    std::wstring folderPath;
+    if (hit >= 0 && hit < static_cast<int>(m_owner->m_items.size())) {
+        const DesktopItem& target = m_owner->m_items[hit];
+        bool selfDragged = m_owner->m_oleDragActive &&
+            (std::find(m_owner->m_dragIndices.begin(), m_owner->m_dragIndices.end(), hit) !=
+             m_owner->m_dragIndices.end());
+        if (!selfDragged) {
+            overRecycle = target.isRecycleBin;
+            overFolder = !target.isRecycleBin && target.isFolder;
+            if (overFolder) folderPath = target.fullPath;
+        }
+    }
+
+    if (m_owner->m_oleDragActive) {
+        m_owner->SetDropHighlight((overRecycle || overFolder) ? hit : -1);
+        DWORD allowed = *pdwEffect;
+        *pdwEffect = (allowed & DROPEFFECT_MOVE) ? DROPEFFECT_MOVE : (allowed & DROPEFFECT_COPY);
+        return;
+    }
+
+    if (!m_canAcceptExternal) {
+        m_owner->SetDropHighlight(-1);
+        *pdwEffect = DROPEFFECT_NONE;
+        return;
+    }
+
+    m_owner->SetDropHighlight((overRecycle || overFolder) ? hit : -1);
+    DWORD allowed = *pdwEffect;
+    DWORD wanted = DROPEFFECT_COPY;
+    if (overRecycle) {
+        wanted = DROPEFFECT_MOVE;
+    } else if (grfKeyState & MK_CONTROL) {
+        wanted = DROPEFFECT_COPY;
+    } else if (grfKeyState & MK_SHIFT) {
+        wanted = DROPEFFECT_MOVE;
+    } else {
+        const std::wstring& dst = overFolder ? folderPath : m_owner->m_userDesktop;
+        if (m_firstExtPath.size() >= 2 && m_firstExtPath[1] == L':' &&
+            dst.size() >= 2 && dst[1] == L':' &&
+            std::towupper(m_firstExtPath[0]) == std::towupper(dst[0])) {
+            wanted = DROPEFFECT_MOVE;
+        } else {
+            wanted = DROPEFFECT_COPY;
+        }
+    }
+
+    if ((allowed & wanted) != 0) {
+        *pdwEffect = wanted;
+    } else if ((allowed & DROPEFFECT_COPY) != 0) {
+        *pdwEffect = DROPEFFECT_COPY;
+    } else if ((allowed & DROPEFFECT_MOVE) != 0) {
+        *pdwEffect = DROPEFFECT_MOVE;
+    } else {
+        *pdwEffect = DROPEFFECT_NONE;
+    }
+}
+
+IFACEMETHODIMP DesktopDropTarget::DragEnter(IDataObject* pDataObj, DWORD grfKeyState, POINTL pt, DWORD* pdwEffect) {
+    m_canAcceptExternal = HasCFHdrop(pDataObj);
+    m_firstExtPath = (!m_owner || m_owner->m_oleDragActive || !m_canAcceptExternal)
+        ? std::wstring()
+        : PeekFirstDropPath(pDataObj);
+    ComputeEffect(pDataObj, grfKeyState, pt, pdwEffect);
+    if (m_dropHelper && m_list) {
+        POINT spt{pt.x, pt.y};
+        m_dropHelper->DragEnter(m_list, pDataObj, &spt, pdwEffect ? *pdwEffect : DROPEFFECT_NONE);
+    }
+    return S_OK;
+}
+
+IFACEMETHODIMP DesktopDropTarget::DragOver(DWORD grfKeyState, POINTL pt, DWORD* pdwEffect) {
+    ComputeEffect(nullptr, grfKeyState, pt, pdwEffect);
+    if (m_dropHelper) {
+        POINT spt{pt.x, pt.y};
+        m_dropHelper->DragOver(&spt, pdwEffect ? *pdwEffect : DROPEFFECT_NONE);
+    }
+    return S_OK;
+}
+
+IFACEMETHODIMP DesktopDropTarget::DragLeave() {
+    if (m_owner) {
+        m_owner->SetDropHighlight(-1);
+    }
+    if (m_dropHelper) {
+        m_dropHelper->DragLeave();
+    }
+    m_canAcceptExternal = false;
+    m_firstExtPath.clear();
+    return S_OK;
+}
+
+IFACEMETHODIMP DesktopDropTarget::Drop(IDataObject* pDataObj, DWORD grfKeyState, POINTL pt, DWORD* pdwEffect) {
+    ComputeEffect(pDataObj, grfKeyState, pt, pdwEffect);
+    POINT spt{pt.x, pt.y};
+    if (m_dropHelper) {
+        m_dropHelper->Drop(pDataObj, &spt, pdwEffect ? *pdwEffect : DROPEFFECT_NONE);
+    }
+    if (m_owner) {
+        m_owner->SetDropHighlight(-1);
+        if (m_owner->m_oleDragActive && m_list) {
+            POINT clientPt = spt;
+            ScreenToClient(m_list, &clientPt);
+            m_owner->ApplyInternalDrop(clientPt);
+            m_owner->m_internalDropHandled = true;
+            if (pdwEffect) *pdwEffect = DROPEFFECT_NONE;
+            m_canAcceptExternal = false;
+            m_firstExtPath.clear();
+            return S_OK;
+        }
+        if (m_canAcceptExternal && pdwEffect && *pdwEffect != DROPEFFECT_NONE) {
+            if (!m_owner->HandleExternalDrop(pDataObj, spt, *pdwEffect)) {
+                *pdwEffect = DROPEFFECT_NONE;
+            }
+        } else if (pdwEffect) {
+            *pdwEffect = DROPEFFECT_NONE;
+        }
+    }
+    m_canAcceptExternal = false;
+    m_firstExtPath.clear();
+    return S_OK;
+}
+
 bool DesktopIcons::HandleParentMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam, LRESULT* outResult) {
     if (!m_parent || hWnd != m_parent) return false;
 
@@ -1238,6 +1824,11 @@ bool DesktopIcons::HandleParentMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARA
     switch (msg) {
         case WM_APP_DESKTOP_REFRESH:
             SetTimer(m_parent, kRefreshDebounceTimerId, 250, nullptr);
+            if (outResult) *outResult = 0;
+            return true;
+
+        case WM_APP_DESKTOP_START_DRAG:
+            StartOleOrLocalDrag();
             if (outResult) *outResult = 0;
             return true;
 
@@ -1384,7 +1975,9 @@ bool DesktopIcons::HandleParentMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARA
 
                 case LVN_BEGINDRAG: {
                     auto* nmlv = reinterpret_cast<NMLISTVIEW*>(lParam);
-                    BeginDrag(nmlv->iItem, nmlv->ptAction);
+                    m_pendingDragLead = nmlv->iItem;
+                    m_pendingDragStartClient = nmlv->ptAction;
+                    PostMessageW(m_parent, WM_APP_DESKTOP_START_DRAG, 0, 0);
                     if (outResult) *outResult = 0;
                     return true;
                 }

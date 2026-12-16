@@ -25,6 +25,7 @@ class ShellHost {
     void RestoreStockTaskbars();
     bool StartShellWindows();
     void CreateTrayProxyWindow();
+    void UpdateTrayProxyPosition();
     void BroadcastTaskbarCreated();
     void RegisterShellHotkeys();
     void UnregisterShellHotkeys();

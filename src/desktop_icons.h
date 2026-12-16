@@ -10,6 +10,10 @@
 #include <vector>
 
 constexpr UINT WM_APP_DESKTOP_REFRESH = WM_APP + 225;
+constexpr UINT WM_APP_DESKTOP_START_DRAG = WM_APP + 226;
+
+struct IDataObject;
+class DesktopDropTarget;
 
 struct DesktopItem {
     std::wstring displayName;
@@ -21,6 +25,7 @@ struct DesktopItem {
 };
 
 class DesktopIcons {
+    friend class DesktopDropTarget;
    public:
     DesktopIcons() = default;
     ~DesktopIcons();
@@ -73,6 +78,10 @@ class DesktopIcons {
     void BeginDrag(int leadIndex, POINT startListClientPt);
     void UpdateDrag();
     void FinishDrag(bool cancel);
+    void StartOleOrLocalDrag();
+    void ApplyInternalDrop(POINT dropListClientPt);
+    bool HandleExternalDrop(IDataObject* dataObj, POINT dropScreenPt, DWORD effect);
+    void SetDropHighlight(int index);
 
     void StartWatcher();
     void StopWatcher();
@@ -94,11 +103,18 @@ class DesktopIcons {
     std::wstring m_publicDesktop;
 
     bool m_dragging = false;
+    bool m_oleDragActive = false;
+    bool m_internalDropHandled = false;
     bool m_contextMenuOpen = false;
     ULONGLONG m_lastRClickTick = 0;
     HIMAGELIST m_dragImage = nullptr;
     POINT m_dragStartClient{};
+    int m_pendingDragLead = -1;
+    POINT m_pendingDragStartClient{};
+    int m_dropHighlightIdx = -1;
     std::vector<int> m_dragIndices;
+    DesktopDropTarget* m_dropTarget = nullptr;
+    bool m_dropTargetRegistered = false;
 
     std::atomic<bool> m_watchStop{false};
     HANDLE m_watchStopEvent = nullptr;

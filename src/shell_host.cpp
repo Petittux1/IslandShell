@@ -379,14 +379,24 @@ void ShellHost::RestoreStockTaskbars() {
     m_hiddenTaskbars.clear();
 }
 
+void ShellHost::UpdateTrayProxyPosition() {
+    if (!m_trayWnd || !IsWindow(m_trayWnd)) return;
+    HMONITOR prim = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{sizeof(mi)};
+    if (prim && GetMonitorInfoW(prim, &mi)) {
+        int x = mi.rcMonitor.left;
+        int y = mi.rcMonitor.bottom - 1;
+        int w = std::max<int>(1, mi.rcMonitor.right - mi.rcMonitor.left);
+        SetWindowPos(m_trayWnd, HWND_TOPMOST, x, y, w, 1, SWP_NOACTIVATE);
+    }
+}
+
 void ShellHost::BroadcastTaskbarCreated() {
     if (m_taskbarBroadcastDone) return;
     m_taskbarBroadcastDone = true;
+    UpdateTrayProxyPosition();
     if (m_trayWnd) {
         KillTimer(m_trayWnd, kTrayBroadcastTimerId);
-        // Ensure our Shell_TrayWnd stays top of Z-order so FindWindowW("Shell_TrayWnd") hits us first
-        SetWindowPos(m_trayWnd, HWND_TOPMOST, -32000, -32000, 0, 0,
-                     SWP_NOSIZE | SWP_NOACTIVATE);
     }
     if (m_msgTaskbarCreated) {
         PostMessageW(HWND_BROADCAST, m_msgTaskbarCreated, 0, 0);
@@ -407,15 +417,25 @@ void ShellHost::CreateTrayProxyWindow() {
     tnc.lpszClassName = L"TrayNotifyWnd";
     RegisterClassExW(&tnc);
 
+    int tx = 0, ty = 0, tw = 1;
+    if (HMONITOR prim = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY)) {
+        MONITORINFO mi{sizeof(mi)};
+        if (GetMonitorInfoW(prim, &mi)) {
+            tx = mi.rcMonitor.left;
+            ty = mi.rcMonitor.bottom - 1;
+            tw = std::max<int>(1, mi.rcMonitor.right - mi.rcMonitor.left);
+        }
+    }
+
     m_trayWnd = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
         L"Shell_TrayWnd", L"", WS_POPUP,
-        -32000, -32000, 1, 1, nullptr, nullptr, hInst, this);
+        tx, ty, tw, 1, nullptr, nullptr, hInst, this);
     if (m_trayWnd) {
         m_trayNotifyWnd = CreateWindowExW(
             0, L"TrayNotifyWnd", L"", WS_CHILD,
             0, 0, 1, 1, m_trayWnd, nullptr, hInst, nullptr);
-        SetWindowPos(m_trayWnd, HWND_TOPMOST, -32000, -32000, 0, 0, SWP_NOACTIVATE);
+        UpdateTrayProxyPosition();
         ChangeWindowMessageFilterEx(m_trayWnd, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
         if (m_msgSendTrayIcons) {
             ChangeWindowMessageFilterEx(m_trayWnd, m_msgSendTrayIcons, MSGFLT_ALLOW, nullptr);
@@ -470,6 +490,7 @@ void ShellHost::SyncWallpaperWindows() {
             }
         }
         if (same) {
+            UpdateTrayProxyPosition();
             return;
         }
     }
@@ -518,6 +539,7 @@ void ShellHost::SyncWallpaperWindows() {
         m_primaryWallpaperWnd = target;
         m_desktopIcons.Attach(target, targetDpi);
     }
+    UpdateTrayProxyPosition();
 }
 
 bool ShellHost::StartShellWindows() {

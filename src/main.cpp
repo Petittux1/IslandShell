@@ -1,6 +1,6 @@
 #include <windows.h>
 #include <commctrl.h>
-#include <objbase.h>
+#include <ole2.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <atomic>
@@ -231,7 +231,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         return 0;
     }
 
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    OleInitialize(nullptr);
     WhShim_Init(enableLog);
     WhShim_MigrateFromWindhawkIfNeeded();
 
@@ -280,7 +280,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     if (hCtrl) DestroyWindow(hCtrl);
     WhShim_Shutdown();
-    CoUninitialize();
+    OleUninitialize();
     CloseHandle(hMutex);
     // Avoid MinGW static libc++abi/libunwind teardown crash in scan_eh_tab on clean exit
     TerminateProcess(GetCurrentProcess(), 0);

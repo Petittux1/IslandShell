@@ -1,4 +1,5 @@
 #include <string>
+#include <string_view>
 #include <vector>
 #include <memory>
 #include <unordered_map>
@@ -101,6 +102,325 @@ std::wstring StripExeExt(const std::wstring& name) {
     return name;
 }
 
+bool EndsWithNoCase(const std::wstring& s, PCWSTR suffix) {
+    size_t slen = s.size();
+    size_t suflen = suffix ? wcslen(suffix) : 0;
+    if (suflen == 0 || slen < suflen) return false;
+    return _wcsicmp(s.c_str() + slen - suflen, suffix) == 0;
+}
+
+bool StartsWithNoCase(const std::wstring& s, std::wstring_view prefix) {
+    size_t slen = s.size();
+    size_t pfxlen = prefix.size();
+    if (pfxlen == 0 || slen < pfxlen) return false;
+    return _wcsnicmp(s.c_str(), prefix.data(), pfxlen) == 0;
+}
+
+bool FileExistsW(const std::wstring& path) {
+    return !path.empty() && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+bool HasEmbeddedIcon(const std::wstring& path) {
+    if (!FileExistsW(path)) return false;
+    if (EndsWithNoCase(path, L".ico")) return true;
+    return ExtractIconExW(path.c_str(), -1, nullptr, nullptr, 0) > 0;
+}
+
+std::wstring ExpandEnvW(const std::wstring& s) {
+    if (s.find(L'%') == std::wstring::npos) return s;
+    DWORD needed = ExpandEnvironmentStringsW(s.c_str(), nullptr, 0);
+    if (needed == 0) return s;
+    std::wstring out(needed, L'\0');
+    DWORD n = ExpandEnvironmentStringsW(s.c_str(), out.data(), needed);
+    if (n > 0 && n <= needed) {
+        out.resize(n - 1);
+        return out;
+    }
+    return s;
+}
+
+std::wstring ParentDir(const std::wstring& path) {
+    if (path.empty()) return {};
+    size_t end = path.size();
+    while (end > 0 && (path[end - 1] == L'\\' || path[end - 1] == L'/')) {
+        end--;
+    }
+    if (end == 0) return {};
+    size_t pos = path.find_last_of(L"\\/", end - 1);
+    return pos == std::wstring::npos ? std::wstring{} : path.substr(0, pos);
+}
+
+std::wstring StripVersionPrefix(std::wstring s) {
+    s = ToLower(std::move(s));
+    for (PCWSTR pfx : {L"version-", L"release-", L"app-", L"ver-"}) {
+        size_t len = wcslen(pfx);
+        if (s.size() > len && s.compare(0, len, pfx) == 0) {
+            return s.substr(len);
+        }
+    }
+    if (s.size() > 1 && s[0] == L'v' && s[1] >= L'0' && s[1] <= L'9') {
+        return s.substr(1);
+    }
+    return s;
+}
+
+bool LooksLikeVersionFolder(const std::wstring& folderName) {
+    std::wstring s = StripVersionPrefix(folderName);
+    if (s.empty() || s[0] < L'0' || s[0] > L'9') return false;
+    bool hasDot = false;
+    for (WCHAR ch : s) {
+        if (ch == L'.') {
+            hasDot = true;
+        } else if (!((ch >= L'0' && ch <= L'9') || ch == L'_' || ch == L'-')) {
+            return false;
+        }
+    }
+    return hasDot;
+}
+
+std::vector<int> ParseVersionTuple(const std::wstring& folderName) {
+    std::wstring s = StripVersionPrefix(folderName);
+    std::vector<int> parts;
+    int cur = 0;
+    bool inNum = false;
+    for (WCHAR ch : s) {
+        if (ch >= L'0' && ch <= L'9') {
+            cur = cur * 10 + (ch - L'0');
+            inNum = true;
+        } else {
+            if (inNum) {
+                parts.push_back(cur);
+                cur = 0;
+                inNum = false;
+            }
+        }
+    }
+    if (inNum) parts.push_back(cur);
+    return parts;
+}
+
+int CompareVersionTuples(const std::vector<int>& a, const std::vector<int>& b) {
+    size_t n = std::max(a.size(), b.size());
+    for (size_t i = 0; i < n; i++) {
+        int va = i < a.size() ? a[i] : 0;
+        int vb = i < b.size() ? b[i] : 0;
+        if (va != vb) return va < vb ? -1 : 1;
+    }
+    return 0;
+}
+
+std::wstring ResolveVersionedExecutable(const std::wstring& missingPath, bool preferGrandparentStub) {
+    std::wstring fileName = FileNameFromPath(missingPath);
+    std::wstring verDir = ParentDir(missingPath);
+    std::wstring verName = FileNameFromPath(verDir);
+    std::wstring grandParent = ParentDir(verDir);
+    if (fileName.empty() || grandParent.empty() || !LooksLikeVersionFolder(verName)) {
+        return {};
+    }
+    if (preferGrandparentStub) {
+        std::wstring stub = grandParent + L"\\" + fileName;
+        if (FileExistsW(stub)) {
+            return stub;
+        }
+    }
+
+    WIN32_FIND_DATAW fd{};
+    HANDLE hFind = FindFirstFileW((grandParent + L"\\*").c_str(), &fd);
+    if (hFind == INVALID_HANDLE_VALUE) {
+        return {};
+    }
+    std::wstring bestPath;
+    std::vector<int> bestVer;
+    FILETIME bestWriteTime{};
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+        if (!LooksLikeVersionFolder(fd.cFileName)) continue;
+
+        std::wstring cand = grandParent + L"\\" + fd.cFileName + L"\\" + fileName;
+        if (!FileExistsW(cand)) continue;
+
+        std::vector<int> ver = ParseVersionTuple(fd.cFileName);
+        int cmp = bestPath.empty() ? 1 : CompareVersionTuples(ver, bestVer);
+        if (cmp > 0 || (cmp == 0 && CompareFileTime(&fd.ftLastWriteTime, &bestWriteTime) > 0)) {
+            bestPath = std::move(cand);
+            bestVer = std::move(ver);
+            bestWriteTime = fd.ftLastWriteTime;
+        }
+    } while (FindNextFileW(hFind, &fd));
+    FindClose(hFind);
+    return bestPath;
+}
+
+std::wstring ExtractProcessStartExe(const std::wstring& args) {
+    if (args.empty()) return {};
+    std::wstring low = ToLower(args);
+    size_t pos = low.find(L"--processstart");
+    if (pos == std::wstring::npos) return {};
+    size_t i = pos + wcslen(L"--processstart");
+    while (i < args.size() && (args[i] == L' ' || args[i] == L'\t' || args[i] == L'=')) {
+        i++;
+    }
+    if (i >= args.size()) return {};
+    std::wstring token;
+    if (args[i] == L'"') {
+        i++;
+        size_t endQ = args.find(L'"', i);
+        token = (endQ == std::wstring::npos) ? args.substr(i) : args.substr(i, endQ - i);
+    } else {
+        size_t endS = args.find_first_of(L" \t", i);
+        token = (endS == std::wstring::npos) ? args.substr(i) : args.substr(i, endS - i);
+    }
+    return FileNameFromPath(token);
+}
+
+bool IsGenericLauncherExe(const std::wstring& lowerExeName) {
+    return lowerExeName == L"update.exe" ||
+           lowerExeName == L"ksolaunch.exe" ||
+           lowerExeName == L"launcher.exe" ||
+           lowerExeName == L"applauncher.exe";
+}
+
+std::wstring AppScopeDir(const std::wstring& path) {
+    if (path.empty() || StartsWithNoCase(path, L"shell:")) return {};
+    std::wstring dir = ParentDir(path);
+    if (dir.empty()) return {};
+    if (LooksLikeVersionFolder(FileNameFromPath(dir))) {
+        std::wstring parent = ParentDir(dir);
+        if (!parent.empty()) dir = std::move(parent);
+    }
+    std::wstring low = ToLower(dir);
+    if (low.size() <= 3) return {};
+    if (low.back() != L'\\') low.push_back(L'\\');
+    if (low == L"c:\\windows\\" || low == L"c:\\windows\\system32\\" ||
+        low == L"c:\\program files\\" || low == L"c:\\program files (x86)\\") {
+        return {};
+    }
+    return low;
+}
+
+struct ResolvedShortcut {
+    std::wstring name;
+    std::wstring target;
+    std::wstring args;
+    std::wstring iconPath;
+    int iconIndex = 0;
+};
+
+bool FindMatchingShortcut(const std::wstring& matchName,
+                          const std::wstring& matchExeOrPath,
+                          ResolvedShortcut& out) {
+    const std::wstring wantExe = ToLower(FileNameFromPath(matchExeOrPath));
+    const std::wstring wantName = ToLower(matchName);
+    if (wantExe.empty() && wantName.empty()) return false;
+
+    ComPtr<IShellLinkW> sl;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&sl))) || !sl) {
+        return false;
+    }
+    ComPtr<IPersistFile> pf;
+    if (FAILED(sl.As(&pf)) || !pf) return false;
+
+    struct SearchRoot {
+        std::wstring dir;
+        int maxDepth;
+    };
+    std::vector<SearchRoot> roots;
+    auto addKnownRoot = [&](REFKNOWNFOLDERID id, int maxDepth) {
+        PWSTR p = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &p)) && p) {
+            roots.push_back({p, maxDepth});
+            CoTaskMemFree(p);
+        }
+    };
+    addKnownRoot(FOLDERID_Programs, 2);
+    addKnownRoot(FOLDERID_CommonPrograms, 2);
+    addKnownRoot(FOLDERID_Desktop, 0);
+    addKnownRoot(FOLDERID_PublicDesktop, 0);
+
+    int bestScore = 0;
+    ResolvedShortcut best;
+
+    auto scanDir = [&](auto&& self, const std::wstring& dir, int depth) -> void {
+        WIN32_FIND_DATAW fd{};
+        HANDLE hFind = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+        if (hFind == INVALID_HANDLE_VALUE) return;
+        do {
+            if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+            std::wstring full = dir + L"\\" + fd.cFileName;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                if (depth > 0) {
+                    self(self, full, depth - 1);
+                }
+                continue;
+            }
+            if (!EndsWithNoCase(fd.cFileName, L".lnk")) continue;
+            if (FAILED(pf->Load(full.c_str(), STGM_READ))) continue;
+
+            WCHAR rawTarget[MAX_PATH * 2]{};
+            WCHAR rawArgs[1024]{};
+            WCHAR rawIcon[MAX_PATH * 2]{};
+            int iconIdx = 0;
+            sl->GetPath(rawTarget, ARRAYSIZE(rawTarget), nullptr, SLGP_RAWPATH);
+            sl->GetArguments(rawArgs, ARRAYSIZE(rawArgs));
+            sl->GetIconLocation(rawIcon, ARRAYSIZE(rawIcon), &iconIdx);
+
+            std::wstring target = ExpandEnvW(rawTarget);
+            if (!FileExistsW(target)) continue;
+            std::wstring args = rawArgs;
+            std::wstring iconPath = ExpandEnvW(rawIcon);
+            if (iconPath.empty() || !FileExistsW(iconPath)) {
+                iconPath = target;
+                iconIdx = 0;
+            }
+
+            std::wstring lnkStem = ToLower(StripExeExt(fd.cFileName));
+            std::wstring targetExe = ToLower(FileNameFromPath(target));
+            std::wstring procStartExe = ToLower(FileNameFromPath(ExtractProcessStartExe(args)));
+            std::wstring iconExe = EndsWithNoCase(iconPath, L".exe")
+                                       ? ToLower(FileNameFromPath(iconPath))
+                                       : std::wstring{};
+
+            int score = 0;
+            if (!wantExe.empty()) {
+                if (targetExe == wantExe) {
+                    const bool inVer = LooksLikeVersionFolder(FileNameFromPath(ParentDir(target)));
+                    score = std::max(score, inVer ? 85 : 100);
+                }
+                if (!procStartExe.empty() && procStartExe == wantExe) {
+                    score = std::max(score, 95);
+                }
+                if (!iconExe.empty() && iconExe == wantExe) {
+                    score = std::max(score, 90);
+                }
+            }
+            if (!wantName.empty() && lnkStem == wantName) {
+                score = std::max(score, 60);
+            }
+
+            if (score > bestScore) {
+                bestScore = score;
+                best.name = StripExeExt(fd.cFileName);
+                best.target = std::move(target);
+                best.args = std::move(args);
+                best.iconPath = std::move(iconPath);
+                best.iconIndex = iconIdx;
+            }
+        } while (FindNextFileW(hFind, &fd));
+        FindClose(hFind);
+    };
+
+    for (const auto& r : roots) {
+        scanDir(scanDir, r.dir, r.maxDepth);
+    }
+    if (bestScore > 0) {
+        out = std::move(best);
+        return true;
+    }
+    return false;
+}
+
 std::wstring GetAppDataFolder() {
     PWSTR p = nullptr;
     std::wstring dir;
@@ -143,6 +463,50 @@ std::wstring GetWindowAppUserModelId(HWND hwnd) {
     }
     PropVariantClear(&pv);
     return res;
+}
+
+std::wstring GetProcessAumid(DWORD pid) {
+    if (!pid) return {};
+    using GetAppUserModelIdFn = LONG(WINAPI*)(HANDLE, UINT32*, PWSTR);
+    static GetAppUserModelIdFn fnGetAumid = reinterpret_cast<GetAppUserModelIdFn>(
+        GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetApplicationUserModelId"));
+    if (!fnGetAumid) return {};
+    HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!hProc) return {};
+    WCHAR buf[256]{};
+    UINT32 len = ARRAYSIZE(buf);
+    std::wstring res;
+    if (fnGetAumid(hProc, &len, buf) == ERROR_SUCCESS && buf[0]) {
+        res = buf;
+    }
+    CloseHandle(hProc);
+    return res;
+}
+
+std::wstring GetUwpWindowAumid(HWND hwnd, DWORD hostPid) {
+    std::wstring aumid = GetWindowAppUserModelId(hwnd);
+    if (!aumid.empty()) return aumid;
+    aumid = GetProcessAumid(hostPid);
+    if (!aumid.empty()) return aumid;
+
+    struct ChildCtx {
+        DWORD hostPid;
+        std::wstring aumid;
+    } ctx{hostPid, {}};
+    EnumChildWindows(hwnd, [](HWND child, LPARAM lp) -> BOOL {
+        auto* c = reinterpret_cast<ChildCtx*>(lp);
+        DWORD childPid = 0;
+        GetWindowThreadProcessId(child, &childPid);
+        if (childPid != 0 && childPid != c->hostPid) {
+            std::wstring res = GetProcessAumid(childPid);
+            if (!res.empty()) {
+                c->aumid = std::move(res);
+                return FALSE;
+            }
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&ctx));
+    return ctx.aumid;
 }
 
 std::wstring JsonEscape(const std::wstring& s) {
@@ -261,7 +625,13 @@ struct StandaloneDock::ComResources {
     HMONITOR dxgiOutputMonitor = nullptr;
     int swapW = 0;
     int swapH = 0;
-    std::unordered_map<std::wstring, ComPtr<ID2D1Bitmap>> iconCache;
+    struct CachedIcon {
+        ComPtr<ID2D1Bitmap> bmp;
+        bool isFallback = false;
+        bool hadWindow = false;
+    };
+    std::unordered_map<std::wstring, CachedIcon> iconCache;
+    std::unordered_map<std::wstring, std::wstring> uwpNameCache;
 };
 
 StandaloneDock::StandaloneDock() = default;
@@ -452,6 +822,7 @@ void StandaloneDock::LoadOrImportPins() {
                         ParseJsonStringField(obj, L"args", pin.args);
                         ParseJsonStringField(obj, L"iconPath", pin.iconPath);
                         ParseJsonIntField(obj, L"iconIndex", pin.iconIndex);
+                        ParseJsonStringField(obj, L"matchExe", pin.matchExe);
                         if (!pin.target.empty()) {
                             m_pins.push_back(std::move(pin));
                         }
@@ -462,6 +833,15 @@ void StandaloneDock::LoadOrImportPins() {
         }
         CloseHandle(hFile);
         if (!m_pins.empty()) {
+            bool anyHealed = false;
+            for (auto& pin : m_pins) {
+                if (HealPin(pin)) {
+                    anyHealed = true;
+                }
+            }
+            if (anyHealed) {
+                SavePins();
+            }
             return;
         }
     }
@@ -526,7 +906,11 @@ void StandaloneDock::SavePins() {
                  L"\", \"target\": \"" + JsonEscape(p.target) +
                  L"\", \"args\": \"" + JsonEscape(p.args) +
                  L"\", \"iconPath\": \"" + JsonEscape(p.iconPath) +
-                 L"\", \"iconIndex\": " + std::to_wstring(p.iconIndex) + L"}";
+                 L"\", \"iconIndex\": " + std::to_wstring(p.iconIndex);
+        if (!p.matchExe.empty()) {
+            wjson += L", \"matchExe\": \"" + JsonEscape(p.matchExe) + L"\"";
+        }
+        wjson += L"}";
         wjson += (i + 1 < m_pins.size()) ? L",\n" : L"\n";
     }
     wjson += L"]\n";
@@ -544,6 +928,92 @@ void StandaloneDock::SavePins() {
     }
 }
 
+bool StandaloneDock::HealPin(DockPin& pin) {
+    if (StartsWithNoCase(pin.target, L"shell:")) {
+        return false;
+    }
+    bool changed = false;
+    const std::wstring oldTarget = pin.target;
+    const std::wstring oldTargetLow = ToLower(oldTarget);
+    const std::wstring oldIconPath = pin.iconPath;
+
+    if (!pin.target.empty() && !FileExistsW(pin.target)) {
+        std::wstring healed = ResolveVersionedExecutable(pin.target, true);
+        if (!healed.empty()) {
+            pin.target = healed;
+            if (pin.iconPath.empty() || ToLower(pin.iconPath) == oldTargetLow || !FileExistsW(pin.iconPath)) {
+                pin.iconPath = healed;
+                pin.iconIndex = 0;
+            }
+            changed = true;
+        } else {
+            ResolvedShortcut sc;
+            const std::wstring lookup = pin.matchExe.empty() ? pin.target : pin.matchExe;
+            if (FindMatchingShortcut(pin.name, lookup, sc) && FileExistsW(sc.target)) {
+                const std::wstring oldExe = FileNameFromPath(oldTarget);
+                pin.target = sc.target;
+                pin.args = sc.args;
+                pin.iconPath = sc.iconPath.empty() ? sc.target : sc.iconPath;
+                pin.iconIndex = sc.iconIndex;
+                if (pin.matchExe.empty()) {
+                    const std::wstring newExeLow = ToLower(FileNameFromPath(pin.target));
+                    if (EndsWithNoCase(pin.iconPath, L".exe") &&
+                        ToLower(FileNameFromPath(pin.iconPath)) != newExeLow) {
+                        pin.matchExe = FileNameFromPath(pin.iconPath);
+                    } else if (!oldExe.empty() && ToLower(oldExe) != newExeLow) {
+                        pin.matchExe = oldExe;
+                    }
+                }
+                changed = true;
+            }
+        }
+    }
+
+    const bool iconMissing = pin.iconPath.empty() || !FileExistsW(pin.iconPath);
+    const bool iconlessExe = !iconMissing && EndsWithNoCase(pin.iconPath, L".exe") && !HasEmbeddedIcon(pin.iconPath);
+    if (iconMissing || iconlessExe) {
+        std::wstring resolvedIcon;
+        int resolvedIdx = 0;
+
+        if (iconMissing && !pin.iconPath.empty()) {
+            resolvedIcon = ResolveVersionedExecutable(pin.iconPath, true);
+        }
+        if (resolvedIcon.empty()) {
+            ResolvedShortcut sc;
+            if (FindMatchingShortcut(pin.name, pin.target, sc) &&
+                FileExistsW(sc.iconPath) && HasEmbeddedIcon(sc.iconPath)) {
+                resolvedIcon = sc.iconPath;
+                resolvedIdx = sc.iconIndex;
+                if (EndsWithNoCase(resolvedIcon, L".exe") &&
+                    ToLower(FileNameFromPath(resolvedIcon)) != ToLower(FileNameFromPath(pin.target))) {
+                    pin.matchExe = FileNameFromPath(resolvedIcon);
+                }
+            }
+        }
+        if (resolvedIcon.empty() && !oldIconPath.empty()) {
+            std::wstring dir = ParentDir(oldIconPath);
+            if (!dir.empty()) {
+                std::wstring icoCand = dir + L"\\app.ico";
+                if (FileExistsW(icoCand)) {
+                    resolvedIcon = std::move(icoCand);
+                    resolvedIdx = 0;
+                }
+            }
+        }
+        if (resolvedIcon.empty() && FileExistsW(pin.target) && HasEmbeddedIcon(pin.target)) {
+            resolvedIcon = pin.target;
+            resolvedIdx = 0;
+        }
+        if (!resolvedIcon.empty() &&
+            (ToLower(resolvedIcon) != ToLower(pin.iconPath) || resolvedIdx != pin.iconIndex)) {
+            pin.iconPath = std::move(resolvedIcon);
+            pin.iconIndex = resolvedIdx;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 void StandaloneDock::RefreshWindows() {
     RebuildItems();
     UpdateGeometryAndRender(true);
@@ -556,6 +1026,7 @@ void StandaloneDock::RebuildItems() {
             HWND hwnd;
             std::wstring key;
             std::wstring exePath;
+            std::wstring aumid;
             std::wstring title;
         };
         std::vector<WinEntry> list;
@@ -573,16 +1044,17 @@ void StandaloneDock::RebuildItems() {
             return TRUE;
         }
         std::wstring key = ToLower(exe);
-        // Handle UWP ApplicationFrameHost by AppUserModelID or title
+        std::wstring aumid;
+        // Handle UWP ApplicationFrameHost by AppUserModelID (window, host process, or hosted child window)
         if (ToLower(FileNameFromPath(exe)) == L"applicationframehost.exe") {
-            std::wstring aumid = GetWindowAppUserModelId(hwnd);
+            aumid = GetUwpWindowAumid(hwnd, pid);
             if (!aumid.empty()) {
                 key = L"uwp:" + ToLower(aumid);
             }
         }
         WCHAR titleBuf[256]{};
         GetWindowTextW(hwnd, titleBuf, ARRAYSIZE(titleBuf));
-        c->list.push_back({hwnd, std::move(key), std::move(exe), titleBuf});
+        c->list.push_back({hwnd, std::move(key), std::move(exe), std::move(aumid), titleBuf});
         return TRUE;
     }, reinterpret_cast<LPARAM>(&ctx));
 
@@ -612,29 +1084,144 @@ void StandaloneDock::RebuildItems() {
         m_items.push_back(std::move(startItem));
     }
 
-    std::vector<bool> winMatched(ctx.list.size(), false);
-    for (const auto& pin : m_pins) {
-        DockItem di;
-        di.key = ToLower(pin.target);
-        di.name = pin.name;
-        di.target = pin.target;
-        di.args = pin.args;
-        di.iconPath = pin.iconPath.empty() ? pin.target : pin.iconPath;
-        di.iconIndex = pin.iconIndex;
-        di.isPinned = true;
+    struct PinMatchState {
+        std::wstring pinKey;
+        std::wstring pinAumid;
+        std::wstring pinFile;
+        bool isExplorerPin = false;
+        bool genericLauncher = false;
+        std::wstring explicitMatchFull;
+        std::wstring explicitMatch;
+        std::wstring procStartMatch;
+        std::wstring iconExeMatch;
+        std::wstring targetScope;
+        std::wstring iconScope;
+        std::vector<HWND> matchedWindows;
+        std::wstring matchedExePath;
+        bool runningAtDifferentPath = false;
+    };
 
-        std::wstring pinFile = ToLower(FileNameFromPath(pin.target));
-        const bool isExplorerPin = (pinFile == L"explorer.exe");
+    std::vector<PinMatchState> pinStates(m_pins.size());
+    for (size_t p = 0; p < m_pins.size(); p++) {
+        const auto& pin = m_pins[p];
+        auto& st = pinStates[p];
+        if (StartsWithNoCase(pin.target, L"shell:AppsFolder\\")) {
+            st.pinAumid = pin.target.substr(wcslen(L"shell:AppsFolder\\"));
+            st.pinKey = L"uwp:" + ToLower(st.pinAumid);
+        } else {
+            st.pinKey = ToLower(pin.target);
+        }
+        st.pinFile = ToLower(FileNameFromPath(pin.target));
+        st.isExplorerPin = (st.pinFile == L"explorer.exe");
+        st.genericLauncher = IsGenericLauncherExe(st.pinFile);
+        st.explicitMatchFull = ToLower(pin.matchExe);
+        st.explicitMatch = ToLower(FileNameFromPath(pin.matchExe));
+        st.procStartMatch = ToLower(FileNameFromPath(ExtractProcessStartExe(pin.args)));
+        st.iconExeMatch = (!pin.iconPath.empty() && EndsWithNoCase(pin.iconPath, L".exe"))
+                              ? ToLower(FileNameFromPath(pin.iconPath))
+                              : std::wstring{};
+        st.targetScope = AppScopeDir(pin.target);
+        st.iconScope = AppScopeDir(pin.iconPath);
+    }
+
+    std::vector<bool> winMatched(ctx.list.size(), false);
+    // Pass 1: exact key match & directory-scoped match (prevents cross-app stealing)
+    for (size_t p = 0; p < m_pins.size(); p++) {
+        auto& st = pinStates[p];
         for (size_t i = 0; i < ctx.list.size(); i++) {
             if (winMatched[i]) continue;
             std::wstring winFile = ToLower(FileNameFromPath(ctx.list[i].exePath));
-            if (ctx.list[i].key == di.key ||
-                winFile == pinFile ||
-                (isExplorerPin && winFile == L"macfinder.exe")) {
-                di.windows.push_back(ctx.list[i].hwnd);
+            const bool byExact = (ctx.list[i].key == st.pinKey);
+            const bool byExplicit = !st.explicitMatch.empty() &&
+                                    (ctx.list[i].key == st.explicitMatchFull || winFile == st.explicitMatch);
+            const bool byProcStart = !st.procStartMatch.empty() && winFile == st.procStartMatch;
+            const bool byIconExe = !st.iconExeMatch.empty() && st.iconExeMatch != st.pinFile &&
+                                   winFile == st.iconExeMatch;
+            const bool byPinFile = !st.genericLauncher && !st.pinFile.empty() && winFile == st.pinFile;
+
+            const bool inTargetScope = !st.targetScope.empty() &&
+                                       StartsWithNoCase(ctx.list[i].exePath, st.targetScope) &&
+                                       (byExplicit || byProcStart || byPinFile);
+            const bool inIconScope = !st.iconScope.empty() &&
+                                     StartsWithNoCase(ctx.list[i].exePath, st.iconScope) &&
+                                     (st.iconScope != st.targetScope || byExplicit || byIconExe || byPinFile);
+
+            if (byExact || inTargetScope || inIconScope) {
+                st.matchedWindows.push_back(ctx.list[i].hwnd);
                 winMatched[i] = true;
+                if (st.matchedExePath.empty()) {
+                    st.matchedExePath = ctx.list[i].exePath;
+                }
             }
         }
+    }
+
+    // Pass 2: filename-based fallback match
+    for (size_t p = 0; p < m_pins.size(); p++) {
+        auto& st = pinStates[p];
+        for (size_t i = 0; i < ctx.list.size(); i++) {
+            if (winMatched[i]) continue;
+            std::wstring winFile = ToLower(FileNameFromPath(ctx.list[i].exePath));
+            const bool byExplicit = !st.explicitMatch.empty() &&
+                                    (ctx.list[i].key == st.explicitMatchFull || winFile == st.explicitMatch);
+            const bool byProcStart = !st.procStartMatch.empty() && winFile == st.procStartMatch;
+            const bool byIconExe = !st.iconExeMatch.empty() && st.iconExeMatch != st.pinFile &&
+                                   winFile == st.iconExeMatch;
+            const bool byPinFile = !st.genericLauncher && !st.pinFile.empty() && winFile == st.pinFile;
+            const bool byExplorer = st.isExplorerPin && winFile == L"macfinder.exe";
+
+            if (byExplicit || byProcStart || byIconExe || byPinFile || byExplorer) {
+                st.matchedWindows.push_back(ctx.list[i].hwnd);
+                winMatched[i] = true;
+                if (st.matchedExePath.empty()) {
+                    st.matchedExePath = ctx.list[i].exePath;
+                }
+                if (byPinFile && ctx.list[i].key != st.pinKey) {
+                    st.runningAtDifferentPath = true;
+                }
+            }
+        }
+    }
+
+    bool anyHealed = false;
+    for (size_t p = 0; p < m_pins.size(); p++) {
+        auto& pin = m_pins[p];
+        auto& st = pinStates[p];
+
+        if (st.runningAtDifferentPath && !StartsWithNoCase(pin.target, L"shell:") && !FileExistsW(pin.target)) {
+            std::wstring oldPinKey = st.pinKey;
+            bool healed = HealPin(pin);
+            if (!healed && !st.matchedExePath.empty() && FileExistsW(st.matchedExePath)) {
+                pin.target = st.matchedExePath;
+                if (pin.iconPath.empty() || !FileExistsW(pin.iconPath)) {
+                    pin.iconPath = st.matchedExePath;
+                    pin.iconIndex = 0;
+                }
+                healed = true;
+            }
+            if (healed) {
+                anyHealed = true;
+                if (m_gfx) {
+                    m_gfx->iconCache.erase(oldPinKey);
+                    m_gfx->iconCache.erase(ToLower(pin.target));
+                }
+                st.pinKey = ToLower(pin.target);
+            }
+        }
+
+        DockItem di;
+        di.key = st.pinKey;
+        di.name = pin.name;
+        di.target = pin.target;
+        di.args = pin.args;
+        di.iconPath = StartsWithNoCase(pin.target, L"shell:")
+                          ? std::wstring{}
+                          : (pin.iconPath.empty() ? pin.target : pin.iconPath);
+        di.iconIndex = pin.iconIndex;
+        di.matchExe = pin.matchExe;
+        di.aumid = st.pinAumid;
+        di.isPinned = true;
+        di.windows = std::move(st.matchedWindows);
         di.isActive = !di.windows.empty();
         if (auto it = prevAnim.find(di.key); it != prevAnim.end()) {
             di.currentScale = it->second.scale;
@@ -642,6 +1229,9 @@ void StandaloneDock::RebuildItems() {
             di.slideOffsetX = it->second.slide;
         }
         m_items.push_back(std::move(di));
+    }
+    if (anyHealed) {
+        SavePins();
     }
 
     // Group unmatched running windows and preserve custom unpinned order
@@ -654,9 +1244,19 @@ void StandaloneDock::RebuildItems() {
         if (it == runningIdx.end()) {
             DockItem di;
             di.key = w.key;
-            di.name = StripExeExt(FileNameFromPath(w.exePath));
-            di.target = w.exePath;
-            di.iconPath = w.exePath;
+            if (!w.aumid.empty()) {
+                di.aumid = w.aumid;
+                di.target = L"shell:AppsFolder\\" + w.aumid;
+                di.iconPath.clear();
+                std::wstring disp = GetUwpDisplayName(w.aumid);
+                di.name = !disp.empty()
+                              ? std::move(disp)
+                              : (!w.title.empty() ? w.title : StripExeExt(FileNameFromPath(w.exePath)));
+            } else {
+                di.name = StripExeExt(FileNameFromPath(w.exePath));
+                di.target = w.exePath;
+                di.iconPath = w.exePath;
+            }
             di.isPinned = false;
             di.isActive = true;
             di.windows.push_back(w.hwnd);
@@ -805,6 +1405,7 @@ void StandaloneDock::DiscardDeviceResources() {
     m_gfx->sepBrush.Reset();
     m_gfx->tileBrush.Reset();
     m_gfx->iconCache.clear();
+    m_gfx->uwpNameCache.clear();
     m_gfx->targetBitmap.Reset();
     m_gfx->swapChain.Reset();
     m_gfx->dcompVisual.Reset();
@@ -868,17 +1469,21 @@ bool StandaloneDock::EnsureSwapChain(int width, int height) {
     return true;
 }
 
-HICON StandaloneDock::ExtractItemHicon(const DockItem& item, int pxSize) {
+HICON StandaloneDock::ExtractItemHicon(const DockItem& item, int pxSize, bool* outIsFallback) {
+    if (outIsFallback) *outIsFallback = false;
     int reqPx = m_cfg.squircleIcons ? 256 : pxSize;
-    if (!item.iconPath.empty()) {
+
+    auto extractFromPath = [&](const std::wstring& path, int iconIdx) -> HICON {
+        if (!FileExistsW(path)) return nullptr;
+        if (EndsWithNoCase(path, L".exe") && !HasEmbeddedIcon(path)) return nullptr;
         HICON hIcon = nullptr;
         UINT id = 0;
-        if (PrivateExtractIconsW(item.iconPath.c_str(), item.iconIndex, reqPx, reqPx,
+        if (PrivateExtractIconsW(path.c_str(), iconIdx, reqPx, reqPx,
                                  &hIcon, &id, 1, LR_LOADFROMFILE) > 0 && hIcon) {
             return hIcon;
         }
         SHFILEINFOW sfi{};
-        if (SHGetFileInfoW(item.iconPath.c_str(), 0, &sfi, sizeof(sfi), SHGFI_SYSICONINDEX)) {
+        if (SHGetFileInfoW(path.c_str(), 0, &sfi, sizeof(sfi), SHGFI_SYSICONINDEX)) {
             ComPtr<IImageList> sysIl;
             if (SUCCEEDED(SHGetImageList(0x4 /*SHIL_JUMBO*/, IID_PPV_ARGS(&sysIl))) && sysIl) {
                 if (SUCCEEDED(sysIl->GetIcon(sfi.iIcon, ILD_TRANSPARENT, &hIcon)) && hIcon) {
@@ -892,9 +1497,19 @@ HICON StandaloneDock::ExtractItemHicon(const DockItem& item, int pxSize) {
                 }
             }
         }
-        if (SHGetFileInfoW(item.iconPath.c_str(), 0, &sfi, sizeof(sfi),
+        if (SHGetFileInfoW(path.c_str(), 0, &sfi, sizeof(sfi),
                            SHGFI_ICON | SHGFI_LARGEICON) && sfi.hIcon) {
             return sfi.hIcon;
+        }
+        return nullptr;
+    };
+
+    if (HICON h = extractFromPath(item.iconPath, item.iconIndex)) {
+        return h;
+    }
+    if (!item.target.empty() && ToLower(item.target) != ToLower(item.iconPath)) {
+        if (HICON h = extractFromPath(item.target, 0)) {
+            return h;
         }
     }
     for (HWND w : item.windows) {
@@ -903,6 +1518,7 @@ HICON StandaloneDock::ExtractItemHicon(const DockItem& item, int pxSize) {
         if (!h) h = reinterpret_cast<HICON>(SendMessageW(w, WM_GETICON, ICON_SMALL2, 0));
         if (h) return CopyIcon(h);
     }
+    if (outIsFallback) *outIsFallback = true;
     return LoadIconW(nullptr, IDI_APPLICATION);
 }
 
@@ -910,9 +1526,121 @@ ID2D1Bitmap* StandaloneDock::CreateBitmapFromHicon(HICON hIcon) {
     if (!hIcon || !m_gfx || !m_gfx->wic || !m_gfx->d2dCtx) return nullptr;
     ComPtr<IWICBitmap> wicBmp;
     if (FAILED(m_gfx->wic->CreateBitmapFromHICON(hIcon, &wicBmp))) return nullptr;
+    return CreateBitmapFromWicSource(wicBmp.Get());
+}
+
+ID2D1Bitmap* StandaloneDock::CreateBitmapFromHbitmap(HBITMAP hBmp) {
+    if (!hBmp || !m_gfx || !m_gfx->wic || !m_gfx->d2dCtx) return nullptr;
+    WICBitmapAlphaChannelOption alphaOpt = WICBitmapIgnoreAlpha;
+    BITMAP bm{};
+    if (GetObjectW(hBmp, sizeof(bm), &bm) && bm.bmBitsPixel == 32) {
+        if (bm.bmBits) {
+            const BYTE* px = static_cast<const BYTE*>(bm.bmBits);
+            const size_t total = static_cast<size_t>(std::abs(bm.bmHeight)) * bm.bmWidth;
+            for (size_t i = 0; i < total; i++) {
+                if (px[i * 4 + 3] != 0) {
+                    alphaOpt = WICBitmapUsePremultipliedAlpha;
+                    break;
+                }
+            }
+        } else {
+            // HBITMAP from IShellItemImageFactory may be DDB without bmBits; inspect pixels via GetDIBits
+            BITMAPINFO bmi{};
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = bm.bmWidth;
+            bmi.bmiHeader.biHeight = -std::abs(bm.bmHeight);
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+            std::vector<BYTE> px(static_cast<size_t>(bm.bmWidth) * std::abs(bm.bmHeight) * 4);
+            HDC hdc = GetDC(nullptr);
+            int got = GetDIBits(hdc, hBmp, 0, static_cast<UINT>(std::abs(bm.bmHeight)),
+                                px.data(), &bmi, DIB_RGB_COLORS);
+            ReleaseDC(nullptr, hdc);
+            if (got > 0) {
+                const size_t total = static_cast<size_t>(bm.bmWidth) * std::abs(bm.bmHeight);
+                for (size_t i = 0; i < total; i++) {
+                    if (px[i * 4 + 3] != 0) {
+                        alphaOpt = WICBitmapUsePremultipliedAlpha;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    ComPtr<IWICBitmap> wicBmp;
+    if (FAILED(m_gfx->wic->CreateBitmapFromHBITMAP(hBmp, nullptr, alphaOpt, &wicBmp))) return nullptr;
+    return CreateBitmapFromWicSource(wicBmp.Get());
+}
+
+std::wstring StandaloneDock::GetUwpDisplayName(const std::wstring& aumid) {
+    if (aumid.empty()) return {};
+    std::wstring low = ToLower(aumid);
+    if (m_gfx) {
+        auto it = m_gfx->uwpNameCache.find(low);
+        if (it != m_gfx->uwpNameCache.end()) return it->second;
+    }
+    auto queryName = [](const std::wstring& id) -> std::wstring {
+        ComPtr<IShellItem> si;
+        if (FAILED(SHCreateItemInKnownFolder(FOLDERID_AppsFolder, 0, id.c_str(),
+                                             IID_PPV_ARGS(&si))) || !si) {
+            return {};
+        }
+        PWSTR name = nullptr;
+        std::wstring out;
+        if (SUCCEEDED(si->GetDisplayName(SIGDN_NORMALDISPLAY, &name)) && name) {
+            out = name;
+            CoTaskMemFree(name);
+        }
+        return out;
+    };
+    std::wstring res = queryName(aumid);
+    if (res.empty()) {
+        size_t bang = aumid.find(L'!');
+        if (bang != std::wstring::npos) {
+            std::wstring pkgApp = aumid.substr(0, bang) + L"!App";
+            if (_wcsicmp(pkgApp.c_str(), aumid.c_str()) != 0) {
+                res = queryName(pkgApp);
+            }
+        }
+    }
+    if (m_gfx && !res.empty()) {
+        m_gfx->uwpNameCache[low] = res;
+    }
+    return res;
+}
+
+HBITMAP StandaloneDock::ExtractUwpHbitmap(const std::wstring& aumid, int pxSize) {
+    if (aumid.empty()) return nullptr;
+    auto queryBmp = [&](const std::wstring& id) -> HBITMAP {
+        ComPtr<IShellItemImageFactory> factory;
+        if (FAILED(SHCreateItemInKnownFolder(FOLDERID_AppsFolder, 0, id.c_str(),
+                                             IID_PPV_ARGS(&factory))) || !factory) {
+            return nullptr;
+        }
+        HBITMAP hBmp = nullptr;
+        if (FAILED(factory->GetImage(SIZE{pxSize, pxSize},
+                                     SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &hBmp))) {
+            return nullptr;
+        }
+        return hBmp;
+    };
+    if (HBITMAP h = queryBmp(aumid)) return h;
+    size_t bang = aumid.find(L'!');
+    if (bang != std::wstring::npos) {
+        std::wstring pkgApp = aumid.substr(0, bang) + L"!App";
+        if (_wcsicmp(pkgApp.c_str(), aumid.c_str()) != 0) {
+            if (HBITMAP h = queryBmp(pkgApp)) return h;
+        }
+    }
+    return nullptr;
+}
+
+ID2D1Bitmap* StandaloneDock::CreateBitmapFromWicSource(IWICBitmapSource* source) {
+    if (!source || !m_gfx || !m_gfx->wic || !m_gfx->d2dCtx) return nullptr;
     ComPtr<IWICFormatConverter> conv;
     if (FAILED(m_gfx->wic->CreateFormatConverter(&conv))) return nullptr;
-    if (FAILED(conv->Initialize(wicBmp.Get(), GUID_WICPixelFormat32bppPBGRA,
+    if (FAILED(conv->Initialize(source, GUID_WICPixelFormat32bppPBGRA,
                                 WICBitmapDitherTypeNone, nullptr, 0.0,
                                 WICBitmapPaletteTypeMedianCut))) {
         return nullptr;
@@ -1193,20 +1921,34 @@ ID2D1Bitmap* StandaloneDock::CreateBitmapFromHicon(HICON hIcon) {
 
 ID2D1Bitmap* StandaloneDock::GetItemBitmap(const DockItem& item) {
     if (!m_gfx) return nullptr;
+    const bool hasWindows = !item.windows.empty();
     auto it = m_gfx->iconCache.find(item.key);
     if (it != m_gfx->iconCache.end()) {
-        return it->second.Get();
+        if (!it->second.isFallback || (!hasWindows && !it->second.hadWindow)) {
+            return it->second.bmp.Get();
+        }
     }
     int px = static_cast<int>(std::ceil(m_cfg.iconSize * m_cfg.magnification * m_dpiScale));
     px = std::clamp(px, 48, 128);
-    HICON hIcon = ExtractItemHicon(item, px);
+    int reqPx = m_cfg.squircleIcons ? 256 : px;
+    bool isFallback = false;
     ComPtr<ID2D1Bitmap> bmp;
-    if (hIcon) {
-        bmp.Attach(CreateBitmapFromHicon(hIcon));
-        DestroyIcon(hIcon);
+
+    if (!item.aumid.empty()) {
+        if (HBITMAP hBmp = ExtractUwpHbitmap(item.aumid, reqPx)) {
+            bmp.Attach(CreateBitmapFromHbitmap(hBmp));
+            DeleteObject(hBmp);
+        }
+    }
+    if (!bmp) {
+        HICON hIcon = ExtractItemHicon(item, px, &isFallback);
+        if (hIcon) {
+            bmp.Attach(CreateBitmapFromHicon(hIcon));
+            DestroyIcon(hIcon);
+        }
     }
     if (bmp) {
-        m_gfx->iconCache[item.key] = bmp;
+        m_gfx->iconCache[item.key] = {bmp, isFallback, hasWindows};
     }
     return bmp.Get();
 }
@@ -2058,6 +2800,7 @@ void StandaloneDock::CommitDragOrder() {
             pin.args = item.args;
             pin.iconPath = item.iconPath;
             pin.iconIndex = item.iconIndex;
+            pin.matchExe = item.matchExe;
             newPins.push_back(std::move(pin));
         } else {
             newRunning.push_back(item.key);
@@ -2128,16 +2871,44 @@ void StandaloneDock::LaunchTarget(const std::wstring& target, const std::wstring
         StartAnimTimer();
     }
     std::wstring effectiveTarget = target;
-    if (!asAdmin && args.empty() && ToLower(FileNameFromPath(target)) == L"explorer.exe") {
+    std::wstring effectiveArgs = args;
+    const bool isExplorerStub = (!asAdmin && effectiveArgs.empty() &&
+                                 ToLower(FileNameFromPath(effectiveTarget)) == L"explorer.exe");
+    bool healedNow = false;
+    if (isExplorerStub) {
         std::wstring finder = ResolveSiblingMacFinder();
         if (!finder.empty()) effectiveTarget = std::move(finder);
+    } else if (!FileExistsW(effectiveTarget) && itemIdx >= 0 &&
+               itemIdx < static_cast<int>(m_items.size()) && m_items[itemIdx].isPinned) {
+        const std::wstring oldKey = m_items[itemIdx].key;
+        for (auto& pin : m_pins) {
+            if (ToLower(pin.target) == oldKey) {
+                if (HealPin(pin) && FileExistsW(pin.target)) {
+                    effectiveTarget = pin.target;
+                    effectiveArgs = pin.args;
+                    healedNow = true;
+                    SavePins();
+                    if (m_gfx) {
+                        m_gfx->iconCache.erase(oldKey);
+                        m_gfx->iconCache.erase(ToLower(pin.target));
+                    }
+                }
+                break;
+            }
+        }
     }
     SHELLEXECUTEINFOW sei{sizeof(sei)};
+    sei.fMask = SEE_MASK_HMONITOR;
+    sei.hMonitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
     sei.lpVerb = asAdmin ? L"runas" : L"open";
     sei.lpFile = effectiveTarget.c_str();
-    sei.lpParameters = args.empty() ? nullptr : args.c_str();
+    sei.lpParameters = effectiveArgs.empty() ? nullptr : effectiveArgs.c_str();
     sei.nShow = SW_SHOWNORMAL;
     ShellExecuteExW(&sei);
+    if (healedNow) {
+        RebuildItems();
+        UpdateGeometryAndRender(true);
+    }
 }
 
 void StandaloneDock::OnClick(int x, int y, bool middleButton) {
@@ -2223,13 +2994,49 @@ void StandaloneDock::OnRightClick(int x, int y) {
             if (idx >= 0 && idx < static_cast<int>(m_items.size())) {
                 const auto& item = m_items[idx];
                 if (item.isPinned) {
-                    std::erase_if(m_pins, [&](const DockPin& p) { return ToLower(p.target) == item.key; });
+                    std::erase_if(m_pins, [&](const DockPin& p) {
+                        if (ToLower(p.target) == item.key) return true;
+                        if (!item.aumid.empty() && StartsWithNoCase(p.target, L"shell:AppsFolder\\")) {
+                            return ToLower(p.target.substr(wcslen(L"shell:AppsFolder\\"))) == ToLower(item.aumid);
+                        }
+                        return false;
+                    });
                 } else {
                     DockPin p;
                     p.name = item.name;
                     p.target = item.target;
                     p.args = item.args;
                     p.iconPath = item.iconPath;
+                    p.iconIndex = item.iconIndex;
+
+                    if (!StartsWithNoCase(item.target, L"shell:")) {
+                        ResolvedShortcut sc;
+                        if (FindMatchingShortcut(item.name, item.target, sc) && FileExistsW(sc.target)) {
+                            const std::wstring itemExe = FileNameFromPath(item.target);
+                            if (ToLower(FileNameFromPath(sc.target)) != ToLower(itemExe)) {
+                                p.matchExe = itemExe;
+                            }
+                            if (!sc.name.empty()) p.name = sc.name;
+                            p.target = sc.target;
+                            p.args = sc.args;
+                            p.iconPath = sc.iconPath.empty() ? sc.target : sc.iconPath;
+                            p.iconIndex = sc.iconIndex;
+                        } else if (LooksLikeVersionFolder(FileNameFromPath(ParentDir(item.target)))) {
+                            std::wstring stub = ParentDir(ParentDir(item.target)) + L"\\" + FileNameFromPath(item.target);
+                            if (FileExistsW(stub)) {
+                                p.target = stub;
+                                p.iconPath = stub;
+                                p.iconIndex = 0;
+                            }
+                        }
+                    } else {
+                        p.iconPath.clear();
+                    }
+
+                    if (m_gfx) {
+                        m_gfx->iconCache.erase(item.key);
+                        m_gfx->iconCache.erase(ToLower(p.target));
+                    }
                     m_pins.push_back(std::move(p));
                 }
                 SavePins();
