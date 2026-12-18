@@ -63,6 +63,7 @@ class DesktopIcons {
     void BeginRenameSelected();
     void CopySelectedToClipboard(bool cut);
     void PasteFromClipboard();
+    void PasteShortcutsFromClipboard();
     bool ClipboardHasFiles() const;
     void CopyPathToClipboard(const std::vector<int>& indices);
     void ShowItemContextMenu(const std::vector<int>& indices, POINT screenPt);

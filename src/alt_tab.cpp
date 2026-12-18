@@ -407,6 +407,7 @@ void AltTabSwitcher::Commit(bool cancel) {
         if (IsIconic(target)) {
             ShowWindowAsync(target, SW_RESTORE);
         }
+        SwitchToThisWindow(target, TRUE);
         SetForegroundWindow(target);
     }
 }

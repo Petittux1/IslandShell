@@ -65,6 +65,21 @@ void WhShim_FreeUrlContent(const WH_URL_CONTENT* content);
 int WhShim_GetSettingInt(PCWSTR name, int fallback);
 bool WhShim_SetSettingInt(PCWSTR name, int value);
 void WhShim_NotifyDockSettingsChanged();
+int WhShim_GetUiLang();
+void WhShim_BroadcastLanguageChanged();
+
+typedef struct tagWH_SETTING_SEARCH_HIT {
+    WCHAR title[128];
+    WCHAR subtitle[96];
+    WCHAR target[260];
+    WCHAR args[128];
+    WCHAR glyph;
+} WH_SETTING_SEARCH_HIT;
+
+size_t WhShim_SearchSettings(PCWSTR query,
+                             int uiLang,
+                             WH_SETTING_SEARCH_HIT* outHits,
+                             size_t maxHits);
 
 typedef struct tagWH_FILE_SEARCH_HIT {
     WCHAR name[260];

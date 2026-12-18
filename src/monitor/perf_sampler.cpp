@@ -13,6 +13,7 @@
 #include <wrl/client.h>
 
 #include "perf_sampler.h"
+#include "../mac_i18n.h"
 
 #include <algorithm>
 #include <chrono>
@@ -584,7 +585,10 @@ void PerfSampler::WorkerLoop() {
                     row.pid = pid;
                     row.parentPid = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(spi->InheritedFromUniqueProcessId));
                     if (pid == 0) {
-                        row.name = L"\u7cfb\u7edf\u7a7a\u95f2\u8fdb\u7a0b";  // 系统空闲进程
+                        row.name = maci18n::T(
+                            L"System Idle Process",
+                            L"Processus inactif du syst\u00e8me",
+                            L"\u7cfb\u7edf\u7a7a\u95f2\u8fdb\u7a0b");
                     } else if (spi->ImageName.Buffer && spi->ImageName.Length > 0) {
                         row.name.assign(spi->ImageName.Buffer, spi->ImageName.Length / sizeof(WCHAR));
                     } else {
@@ -700,13 +704,19 @@ void PerfSampler::WorkerLoop() {
 }
 
 std::vector<StartupItem> EnumerateStartupItems() {
+    const maci18n::UiLang lang = maci18n::GetUiLang();
     std::vector<StartupItem> out;
     PCWSTR runKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-    EnumStartupRegistryKey(HKEY_CURRENT_USER, runKey, L"Run", 0, L"\u5f53\u524d\u7528\u6237 (HKCU)", out);
-    EnumStartupRegistryKey(HKEY_LOCAL_MACHINE, runKey, L"Run", KEY_WOW64_64KEY, L"\u6240\u6709\u7528\u6237 (HKLM)", out);
-    EnumStartupRegistryKey(HKEY_LOCAL_MACHINE, runKey, L"Run32", KEY_WOW64_32KEY, L"\u6240\u6709\u7528\u6237 32\u4f4d", out);
-    EnumStartupDir(FOLDERID_Startup, HKEY_CURRENT_USER, L"\u7528\u6237\u542f\u52a8\u6587\u4ef6\u5939", out);
-    EnumStartupDir(FOLDERID_CommonStartup, HKEY_LOCAL_MACHINE, L"\u516c\u5171\u542f\u52a8\u6587\u4ef6\u5939", out);
+    EnumStartupRegistryKey(HKEY_CURRENT_USER, runKey, L"Run", 0,
+                           maci18n::Pick(lang, L"Current User (HKCU)", L"Utilisateur actuel (HKCU)", L"\u5f53\u524d\u7528\u6237 (HKCU)"), out);
+    EnumStartupRegistryKey(HKEY_LOCAL_MACHINE, runKey, L"Run", KEY_WOW64_64KEY,
+                           maci18n::Pick(lang, L"All Users (HKLM)", L"Tous les utilisateurs (HKLM)", L"\u6240\u6709\u7528\u6237 (HKLM)"), out);
+    EnumStartupRegistryKey(HKEY_LOCAL_MACHINE, runKey, L"Run32", KEY_WOW64_32KEY,
+                           maci18n::Pick(lang, L"All Users 32-bit", L"Tous les utilisateurs 32 bits", L"\u6240\u6709\u7528\u6237 32\u4f4d"), out);
+    EnumStartupDir(FOLDERID_Startup, HKEY_CURRENT_USER,
+                   maci18n::Pick(lang, L"User Startup Folder", L"Dossier D\u00e9marrage utilisateur", L"\u7528\u6237\u542f\u52a8\u6587\u4ef6\u5939"), out);
+    EnumStartupDir(FOLDERID_CommonStartup, HKEY_LOCAL_MACHINE,
+                   maci18n::Pick(lang, L"Common Startup Folder", L"Dossier D\u00e9marrage commun", L"\u516c\u5171\u542f\u52a8\u6587\u4ef6\u5939"), out);
     return out;
 }
 

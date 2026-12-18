@@ -1,4 +1,5 @@
 #include "run_dialog.h"
+#include "mac_i18n.h"
 
 #include <d2d1.h>
 #include <dwrite.h>
@@ -21,34 +22,36 @@ constexpr PCWSTR kRunWndClass = L"MacIslandDock_RunDialog";
 
 struct KnownRunCmd {
     PCWSTR cmd;
-    PCWSTR desc;
+    PCWSTR descEn;
+    PCWSTR descFr;
+    PCWSTR descZh;
 };
 
 constexpr KnownRunCmd kKnownCommands[] = {
-    {L"cmd", L"\u547d\u4ee4\u63d0\u793a\u7b26 (Command Prompt)"},
-    {L"powershell", L"Windows PowerShell"},
-    {L"wt", L"Windows \u7ec8\u7aef"},
-    {L"regedit", L"\u6ce8\u518c\u8868\u7f16\u8f91\u5668"},
-    {L"taskmgr", L"\u4efb\u52a1\u7ba1\u7406\u5668"},
-    {L"control", L"\u63a7\u5236\u9762\u677f"},
-    {L"services.msc", L"\u7cfb\u7edf\u670d\u52a1"},
-    {L"devmgmt.msc", L"\u8bbe\u5907\u7ba1\u7406\u5668"},
-    {L"msconfig", L"\u7cfb\u7edf\u914d\u7f6e\u4e0e\u542f\u52a8"},
-    {L"diskmgmt.msc", L"\u78c1\u76d8\u7ba1\u7406"},
-    {L"compmgmt.msc", L"\u8ba1\u7b97\u673a\u7ba1\u7406"},
-    {L"eventvwr.msc", L"\u4e8b\u4ef6\u67e5\u770b\u5668"},
-    {L"gpedit.msc", L"\u672c\u5730\u7ec4\u7b56\u7565\u7f16\u8f91\u5668"},
-    {L"taskschd.msc", L"\u4efb\u52a1\u8ba1\u5212\u7a0b\u5e8f"},
-    {L"ms-settings:", L"Windows \u7cfb\u7edf\u8bbe\u7f6e"},
-    {L"finder", L"MacFinder \u6587\u4ef6\u7ba1\u7406\u5668"},
-    {L"monitor", L"MacActivityMonitor \u6d3b\u52a8\u76d1\u89c6\u5668"},
-    {L"explorer", L"\u6587\u4ef6\u8d44\u6e90\u7ba1\u7406\u5668"},
-    {L"notepad", L"\u8bb0\u4e8b\u672c"},
-    {L"calc", L"\u8ba1\u7b97\u5668"},
-    {L"mspaint", L"\u753b\u56fe"},
-    {L"appwiz.cpl", L"\u7a0b\u5e8f\u548c\u529f\u80fd"},
-    {L"ncpa.cpl", L"\u7f51\u7edc\u8fde\u63a5"},
-    {L"mmsys.cpl", L"\u58f0\u97f3\u8bbe\u7f6e"},
+    {L"cmd", L"Command Prompt", L"Invite de commandes", L"\u547d\u4ee4\u63d0\u793a\u7b26 (Command Prompt)"},
+    {L"powershell", L"Windows PowerShell", L"Windows PowerShell", L"Windows PowerShell"},
+    {L"wt", L"Windows Terminal", L"Terminal Windows", L"Windows \u7ec8\u7aef"},
+    {L"regedit", L"Registry Editor", L"\u00c9diteur du Registre", L"\u6ce8\u518c\u8868\u7f16\u8f91\u5668"},
+    {L"taskmgr", L"Task Manager", L"Gestionnaire des t\u00e2ches", L"\u4efb\u52a1\u7ba1\u7406\u5668"},
+    {L"control", L"Control Panel", L"Panneau de configuration", L"\u63a7\u5236\u9762\u677f"},
+    {L"services.msc", L"Windows Services", L"Services Windows", L"\u7cfb\u7edf\u670d\u52a1"},
+    {L"devmgmt.msc", L"Device Manager", L"Gestionnaire de p\u00e9riph\u00e9riques", L"\u8bbe\u5907\u7ba1\u7406\u5668"},
+    {L"msconfig", L"System Configuration", L"Configuration du syst\u00e8me", L"\u7cfb\u7edf\u914d\u7f6e\u4e0e\u542f\u52a8"},
+    {L"diskmgmt.msc", L"Disk Management", L"Gestion des disques", L"\u78c1\u76d8\u7ba1\u7406"},
+    {L"compmgmt.msc", L"Computer Management", L"Gestion de l'ordinateur", L"\u8ba1\u7b97\u673a\u7ba1\u7406"},
+    {L"eventvwr.msc", L"Event Viewer", L"Observateur d'\u00e9v\u00e9nements", L"\u4e8b\u4ef6\u67e5\u770b\u5668"},
+    {L"gpedit.msc", L"Group Policy Editor", L"\u00c9diteur de strat\u00e9gie de groupe", L"\u672c\u5730\u7ec4\u7b56\u7565\u7f16\u8f91\u5668"},
+    {L"taskschd.msc", L"Task Scheduler", L"Planificateur de t\u00e2ches", L"\u4efb\u52a1\u8ba1\u5212\u7a0b\u5e8f"},
+    {L"ms-settings:", L"Windows Settings", L"Param\u00e8tres Windows", L"Windows \u7cfb\u7edf\u8bbe\u7f6e"},
+    {L"finder", L"MacFinder File Manager", L"MacFinder (Fichiers)", L"MacFinder \u6587\u4ef6\u7ba1\u7406\u5668"},
+    {L"monitor", L"MacActivityMonitor", L"MacActivityMonitor (Moniteur)", L"MacActivityMonitor \u6d3b\u52a8\u76d1\u89c6\u5668"},
+    {L"explorer", L"Windows Explorer", L"Explorateur Windows", L"\u6587\u4ef6\u8d44\u6e90\u7ba1\u7406\u5668"},
+    {L"notepad", L"Notepad", L"Bloc-notes", L"\u8bb0\u4e8b\u672c"},
+    {L"calc", L"Calculator", L"Calculatrice", L"\u8ba1\u7b97\u5668"},
+    {L"mspaint", L"Paint", L"Paint", L"\u753b\u56fe"},
+    {L"appwiz.cpl", L"Programs and Features", L"Programmes et fonctionnalit\u00e9s", L"\u7a0b\u5e8f\u548c\u529f\u80fd"},
+    {L"ncpa.cpl", L"Network Connections", L"Connexions r\u00e9seau", L"\u7f51\u7edc\u8fde\u63a5"},
+    {L"mmsys.cpl", L"Sound Settings", L"Param\u00e8tres de son", L"\u58f0\u97f3\u8bbe\u7f6e"},
 };
 
 std::wstring ToLower(std::wstring s) {
@@ -191,6 +194,7 @@ void MacRunDialog::RememberCommand(const std::wstring& line) {
 
 void MacRunDialog::RebuildSuggestions() {
     m_suggestions.clear();
+    const maci18n::UiLang lang = maci18n::GetUiLang();
     std::wstring q = Trim(m_text);
     std::wstring qLow = ToLower(q);
 
@@ -213,8 +217,9 @@ void MacRunDialog::RebuildSuggestions() {
                     bool isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
                     m_suggestions.push_back(RunSuggestion{
                         typedPrefixDir + fn + (isDir ? L"\\" : L""),
-                        isDir ? L"\u6587\u4ef6\u5939" : L"\u6587\u4ef6",
-                        L"\u8def\u5f84"});
+                        isDir ? maci18n::Pick(lang, L"Folder", L"Dossier", L"\u6587\u4ef6\u5939")
+                              : maci18n::Pick(lang, L"File", L"Fichier", L"\u6587\u4ef6"),
+                        maci18n::Pick(lang, L"Path", L"Chemin", L"\u8def\u5f84")});
                     if (m_suggestions.size() >= 6) break;
                 } while (FindNextFileW(hf, &fd));
                 FindClose(hf);
@@ -230,7 +235,10 @@ void MacRunDialog::RebuildSuggestions() {
             return _wcsicmp(s.command.c_str(), h.c_str()) == 0;
         });
         if (!dup) {
-            m_suggestions.push_back(RunSuggestion{h, L"\u6700\u8fd1\u8fd0\u884c\u7684\u547d\u4ee4", L"\u5386\u53f2"});
+            m_suggestions.push_back(RunSuggestion{
+                h,
+                maci18n::Pick(lang, L"Recent command", L"Commande r\u00e9cente", L"\u6700\u8fd1\u8fd0\u884c\u7684\u547d\u4ee4"),
+                maci18n::Pick(lang, L"History", L"Historique", L"\u5386\u53f2")});
         }
     }
 
@@ -239,14 +247,19 @@ void MacRunDialog::RebuildSuggestions() {
         if (m_suggestions.size() >= 6) break;
         if (!qLow.empty() &&
             !ContainsCaseInsensitive(k.cmd, qLow) &&
-            !ContainsCaseInsensitive(k.desc, qLow)) {
+            !ContainsCaseInsensitive(k.descEn, qLow) &&
+            !ContainsCaseInsensitive(k.descFr, qLow) &&
+            !ContainsCaseInsensitive(k.descZh, qLow)) {
             continue;
         }
         bool dup = std::any_of(m_suggestions.begin(), m_suggestions.end(), [&](const RunSuggestion& s) {
             return _wcsicmp(s.command.c_str(), k.cmd) == 0;
         });
         if (!dup) {
-            m_suggestions.push_back(RunSuggestion{k.cmd, k.desc, L"\u7cfb\u7edf"});
+            m_suggestions.push_back(RunSuggestion{
+                k.cmd,
+                maci18n::Pick(lang, k.descEn, k.descFr, k.descZh),
+                maci18n::Pick(lang, L"System", L"Syst\u00e8me", L"\u7cfb\u7edf")});
         }
     }
 
@@ -270,13 +283,14 @@ bool MacRunDialog::EnsureWindow() {
 
     m_hwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
-        kRunWndClass, L"\u8fd0\u884c", WS_POPUP,
+        kRunWndClass, maci18n::T(L"Run", L"Ex\u00e9cuter", L"\u8fd0\u884c"), WS_POPUP,
         0, 0, 100, 100, nullptr, nullptr, hInst, this);
     return m_hwnd != nullptr;
 }
 
 void MacRunDialog::Show() {
     if (!EnsureWindow()) return;
+    SetWindowTextW(m_hwnd, maci18n::T(L"Run", L"Ex\u00e9cuter", L"\u8fd0\u884c"));
     LoadHistory();
 
     POINT cur{};
@@ -568,9 +582,10 @@ void MacRunDialog::Render() {
             if (m_runAsAdmin && accent) {
                 rt->DrawRoundedRectangle(adminPill, accent.Get(), 1.0f);
             }
+            const maci18n::UiLang lang = maci18n::GetUiLang();
             if (fmtSmall && adminFg) {
                 fmtSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                PCWSTR badgeTxt = L"\u7ba1\u7406\u5458";
+                PCWSTR badgeTxt = maci18n::Pick(lang, L"Admin", L"Admin", L"\u7ba1\u7406\u5458");
                 rt->DrawText(badgeTxt, static_cast<UINT32>(wcslen(badgeTxt)), fmtSmall.Get(),
                              D2D1::RectF(m_adminRect.left, m_adminRect.top, m_adminRect.right, m_adminRect.bottom),
                              adminFg.Get());
@@ -581,7 +596,11 @@ void MacRunDialog::Render() {
             D2D1_RECT_F inputRc = D2D1::RectF(50.0f, 8.0f, m_adminRect.left - 12.0f, 48.0f);
             if (m_text.empty()) {
                 if (fmtInput && dim) {
-                    PCWSTR ph = L"\u8fd0\u884c\u547d\u4ee4\u3001\u7a0b\u5e8f\u8def\u5f84\u6216\u7cfb\u7edf\u8bbe\u7f6e\u2026";
+                    PCWSTR ph = maci18n::Pick(
+                        lang,
+                        L"Run a command, app path, or setting\u2026",
+                        L"Ex\u00e9cuter une commande, un chemin ou un param\u00e8tre\u2026",
+                        L"\u8fd0\u884c\u547d\u4ee4\u3001\u7a0b\u5e8f\u8def\u5f84\u6216\u7cfb\u7edf\u8bbe\u7f6e\u2026");
                     rt->DrawText(ph, static_cast<UINT32>(wcslen(ph)), fmtInput.Get(), inputRc, dim.Get());
                 }
                 if (m_caretOn && accent) {
@@ -661,7 +680,11 @@ void MacRunDialog::Render() {
                 rt->FillRectangle(D2D1::RectF(14.0f, dipH - 28.0f, dipW - 14.0f, dipH - 27.0f), border.Get());
             }
             if (fmtSmall && dim) {
-                PCWSTR foot = L"Enter \u8fd0\u884c  \u00b7  Ctrl+Shift+Enter \u7ba1\u7406\u5458\u8fd0\u884c  \u00b7  Tab \u8865\u5168  \u00b7  Esc \u5173\u95ed";
+                PCWSTR foot = maci18n::Pick(
+                    lang,
+                    L"Enter Run  \u00b7  Ctrl+Shift+Enter Run as Admin  \u00b7  Tab Complete  \u00b7  Esc Close",
+                    L"Entr\u00e9e Ex\u00e9cuter  \u00b7  Ctrl+Maj+Entr\u00e9e Admin  \u00b7  Tab Compl\u00e9ter  \u00b7  \u00c9chap Fermer",
+                    L"Enter \u8fd0\u884c  \u00b7  Ctrl+Shift+Enter \u7ba1\u7406\u5458\u8fd0\u884c  \u00b7  Tab \u8865\u5168  \u00b7  Esc \u5173\u95ed");
                 rt->DrawText(foot, static_cast<UINT32>(wcslen(foot)), fmtSmall.Get(),
                              D2D1::RectF(18.0f, dipH - 27.0f, dipW - 18.0f, dipH - 2.0f), dim.Get());
             }

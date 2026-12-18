@@ -8,6 +8,7 @@
 
 #include "standalone_dock.h"
 #include "mac_glass_menu.h"
+#include "mac_i18n.h"
 #include "windhawk_shim.h"
 #include "island_core.h"
 
@@ -1074,7 +1075,10 @@ void StandaloneDock::RebuildItems() {
     if (m_cfg.replaceStartButton) {
         DockItem startItem;
         startItem.key = L"__start__";
-        startItem.name = L"Apps / Launcher";
+        startItem.name = maci18n::T(
+            L"Apps / Launcher",
+            L"Applications / Lanceur",
+            L"\u5e94\u7528\u542f\u52a8\u5668");
         startItem.isStartButton = true;
         startItem.isPinned = true;
         if (auto it = prevAnim.find(startItem.key); it != prevAnim.end()) {
@@ -2924,20 +2928,28 @@ void StandaloneDock::OnClick(int x, int y, bool middleButton) {
         LaunchTarget(item.target, item.args, idx);
         return;
     }
+    auto activateTarget = [](HWND target) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(target, &pid);
+        AllowSetForegroundWindow(pid ? pid : ASFW_ANY);
+        if (IsIconic(target)) {
+            ShowWindowAsync(target, SW_RESTORE);
+        }
+        SwitchToThisWindow(target, TRUE);
+        SetForegroundWindow(target);
+    };
     if (item.windows.size() == 1) {
         HWND target = item.windows[0];
         if (GetForegroundWindow() == target && !IsIconic(target)) {
-            ShowWindow(target, SW_MINIMIZE);
+            ShowWindowAsync(target, SW_MINIMIZE);
         } else {
-            if (IsIconic(target)) ShowWindow(target, SW_RESTORE);
-            SetForegroundWindow(target);
+            activateTarget(target);
         }
         return;
     }
     item.cycleIndex = (item.cycleIndex + 1) % item.windows.size();
     HWND target = item.windows[item.cycleIndex];
-    if (IsIconic(target)) ShowWindow(target, SW_RESTORE);
-    SetForegroundWindow(target);
+    activateTarget(target);
 }
 
 void StandaloneDock::OnRightClick(int x, int y) {
@@ -2955,23 +2967,54 @@ void StandaloneDock::OnRightClick(int x, int y) {
         kCmdQuit = 6
     };
 
+    const maci18n::UiLang lang = maci18n::GetUiLang();
     std::vector<macui::GlassMenuItem> items;
     if (idx >= 0 && idx < static_cast<int>(m_items.size()) && !m_items[idx].isStartButton) {
         const auto& item = m_items[idx];
         items.push_back({kCmdLaunch, item.name, L"", false, true, false, true, false});
-        items.push_back({kCmdLaunchAdmin, L"Ex\u00e9cuter en tant qu'administrateur"});
-        items.push_back({kCmdTogglePin, item.isPinned ? L"Unpin from Dock" : L"Pin to Dock"});
+        items.push_back({kCmdLaunchAdmin, maci18n::Pick(
+            lang,
+            L"Run as administrator",
+            L"Ex\u00e9cuter en tant qu'administrateur",
+            L"\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u8fd0\u884c")});
+        items.push_back({kCmdTogglePin, item.isPinned
+            ? maci18n::Pick(lang, L"Unpin from Dock", L"D\u00e9tacher du Dock", L"\u4ece\u7a0b\u5e8f\u575e\u53d6\u6d88\u56fa\u5b9a")
+            : maci18n::Pick(lang, L"Pin to Dock", L"\u00c9pingler au Dock", L"\u56fa\u5b9a\u5230\u7a0b\u5e8f\u575e")});
         if (!item.windows.empty()) {
-            items.push_back({kCmdCloseAll, L"Close window", L"", false, true, false, false, true});
+            items.push_back({kCmdCloseAll, maci18n::Pick(
+                lang,
+                L"Close window",
+                L"Fermer la fen\u00eatre",
+                L"\u5173\u95ed\u7a97\u53e3"), L"", false, true, false, false, true});
         }
         items.push_back({0, L"", L"", true});
     }
-    items.push_back({kCmdAutoHide, L"Auto-hide Dock", L"", false, true, m_cfg.autoHide});
-    items.push_back({kCmdLockDock, L"Lock Dock", L"", false, true, m_cfg.locked});
-    items.push_back({kCmdSquircleIcons, L"macOS Squircle Icons", L"", false, true, m_cfg.squircleIcons});
-    items.push_back({kCmdReload, L"Reload settings"});
+    items.push_back({kCmdAutoHide, maci18n::Pick(
+        lang,
+        L"Auto-hide Dock",
+        L"Masquer automatiquement le Dock",
+        L"\u81ea\u52a8\u9690\u85cf\u7a0b\u5e8f\u575e"), L"", false, true, m_cfg.autoHide});
+    items.push_back({kCmdLockDock, maci18n::Pick(
+        lang,
+        L"Lock Dock",
+        L"Verrouiller le Dock",
+        L"\u9501\u5b9a\u7a0b\u5e8f\u575e"), L"", false, true, m_cfg.locked});
+    items.push_back({kCmdSquircleIcons, maci18n::Pick(
+        lang,
+        L"macOS Squircle Icons",
+        L"Ic\u00f4nes Squircle macOS",
+        L"macOS \u5706\u89d2\u56fe\u6807"), L"", false, true, m_cfg.squircleIcons});
+    items.push_back({kCmdReload, maci18n::Pick(
+        lang,
+        L"Reload settings",
+        L"Recharger les param\u00e8tres",
+        L"\u91cd\u65b0\u52a0\u8f7d\u8bbe\u7f6e")});
     items.push_back({0, L"", L"", true});
-    items.push_back({kCmdQuit, L"Quit MacIslandDock", L"", false, true, false, false, true});
+    items.push_back({kCmdQuit, maci18n::Pick(
+        lang,
+        L"Quit MacIslandDock",
+        L"Quitter MacIslandDock",
+        L"\u9000\u51fa MacIslandDock"), L"", false, true, false, false, true});
 
     POINT pt{x, y};
     ClientToScreen(m_hwnd, &pt);

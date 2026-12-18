@@ -180,7 +180,9 @@ private:
     void CreateTextFileAndSelect();
     void ShowSelectionProperties();
     void ShowContextMenuAt(POINT screenPt);
+    void ShowItemMenuAt(const std::vector<FinderItem>& sel, const std::wstring& currentDir, POINT screenPt);
     void ShowEmptyAreaMenuAt(POINT screenPt);
+    void ExtractArchiveSelection(const std::wstring& archivePath, const std::wstring& destDir);
     void HandleFileDrop(HDROP hDrop, POINT clientPt, bool fromList);
     void CompressSelectionToZip();
     void ComputeGeometry(float winW, float winH);

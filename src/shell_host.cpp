@@ -1,5 +1,6 @@
 #include "shell_host.h"
 #include "island_core.h"
+#include "mac_i18n.h"
 
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -1218,6 +1219,10 @@ LRESULT CALLBACK ShellHost::WallpaperWndProc(HWND hWnd, UINT msg, WPARAM wParam,
     if (!self) return DefWindowProcW(hWnd, msg, wParam, lParam);
 
     if (hWnd == self->m_primaryWallpaperWnd) {
+        if (msg == maci18n::GetLangChangedMessage()) {
+            self->m_desktopIcons.Refresh();
+            return 0;
+        }
         LRESULT iconRes = 0;
         if (self->m_desktopIcons.HandleParentMessage(hWnd, msg, wParam, lParam, &iconRes)) {
             return iconRes;

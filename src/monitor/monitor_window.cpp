@@ -1,4 +1,5 @@
 ﻿#include "monitor_window.h"
+#include "../mac_i18n.h"
 #include "../mac_ui_theme.h"
 
 #include <commoncontrols.h>
@@ -44,15 +45,17 @@ std::wstring ToLower(std::wstring s) {
     return s;
 }
 
-std::wstring FormatUptimeZh(uint64_t sec) {
+std::wstring FormatUptimeZh(uint64_t sec, maci18n::UiLang lang) {
     uint64_t days = sec / 86400;
     uint64_t hrs = (sec % 86400) / 3600;
     uint64_t mins = (sec % 3600) / 60;
     uint64_t rem = sec % 60;
     WCHAR buf[64]{};
     if (days > 0) {
-        swprintf_s(buf, L"%llu\u5929 %02llu:%02llu:%02llu",
+        PCWSTR unit = maci18n::Pick(lang, L"d", L"j", L"\u5929");
+        swprintf_s(buf, L"%llu%s %02llu:%02llu:%02llu",
                    static_cast<unsigned long long>(days),
+                   unit,
                    static_cast<unsigned long long>(hrs),
                    static_cast<unsigned long long>(mins),
                    static_cast<unsigned long long>(rem));
@@ -155,7 +158,7 @@ bool MacMonitorWindow::Create() {
     m_hwnd = CreateWindowExW(
         0,
         kMonitorWndClass,
-        L"\u6d3b\u52a8\u76d1\u89c6\u5668",  // 活动监视器
+        maci18n::T(L"Activity Monitor", L"Moniteur d'activit\u00e9", L"\u6d3b\u52a8\u76d1\u89c6\u5668"),
         WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN,
         x, y, winW, winH,
         nullptr, nullptr, hInst, this);
@@ -194,15 +197,16 @@ void MacMonitorWindow::CreateChildControls() {
     }
     macui::StyleDarkListView(m_procList);
 
+    const maci18n::UiLang lang = maci18n::GetUiLang();
     struct ColSpec { PCWSTR text; int widthDip; int fmt; };
     const ColSpec procCols[] = {
-        {L"\u8fdb\u7a0b\u540d\u79f0", 260, LVCFMT_LEFT},  // 进程名称
+        {maci18n::Pick(lang, L"Process Name", L"Nom du processus", L"\u8fdb\u7a0b\u540d\u79f0"), 260, LVCFMT_LEFT},
         {L"PID", 76, LVCFMT_RIGHT},
         {L"CPU", 82, LVCFMT_RIGHT},
-        {L"\u5185\u5b58 (\u4e13\u7528)", 104, LVCFMT_RIGHT},  // 内存 (专用)
+        {maci18n::Pick(lang, L"Memory (Private)", L"M\u00e9moire (priv\u00e9e)", L"\u5185\u5b58 (\u4e13\u7528)"), 110, LVCFMT_RIGHT},
         {L"GPU", 80, LVCFMT_RIGHT},
-        {L"\u78c1\u76d8", 96, LVCFMT_RIGHT},                 // 磁盘
-        {L"\u7ebf\u7a0b", 70, LVCFMT_RIGHT},                 // 线程
+        {maci18n::Pick(lang, L"Disk", L"Disque", L"\u78c1\u76d8"), 96, LVCFMT_RIGHT},
+        {maci18n::Pick(lang, L"Threads", L"Threads", L"\u7ebf\u7a0b"), 70, LVCFMT_RIGHT},
     };
     HWND procHdr = ListView_GetHeader(m_procList);
     for (int i = 0; i < 7; i++) {
@@ -232,10 +236,10 @@ void MacMonitorWindow::CreateChildControls() {
     ListView_SetExtendedListViewStyle(m_startupList, LVS_EX_DOUBLEBUFFER | LVS_EX_FULLROWSELECT);
     macui::StyleDarkListView(m_startupList);
     const ColSpec startCols[] = {
-        {L"\u540d\u79f0", 210, LVCFMT_LEFT},      // 名称
-        {L"\u72b6\u6001", 92, LVCFMT_LEFT},       // 状态
-        {L"\u8303\u56f4", 150, LVCFMT_LEFT},      // 范围
-        {L"\u547d\u4ee4\u884c", 440, LVCFMT_LEFT},  // 命令行
+        {maci18n::Pick(lang, L"Name", L"Nom", L"\u540d\u79f0"), 210, LVCFMT_LEFT},
+        {maci18n::Pick(lang, L"Status", L"\u00c9tat", L"\u72b6\u6001"), 96, LVCFMT_LEFT},
+        {maci18n::Pick(lang, L"Scope", L"Port\u00e9e", L"\u8303\u56f4"), 168, LVCFMT_LEFT},
+        {maci18n::Pick(lang, L"Command Line", L"Ligne de commande", L"\u547d\u4ee4\u884c"), 420, LVCFMT_LEFT},
     };
     for (int i = 0; i < 4; i++) {
         LVCOLUMNW lvc{};
@@ -258,7 +262,11 @@ void MacMonitorWindow::CreateChildControls() {
         m_hwnd, reinterpret_cast<HMENU>(2003), hInst, nullptr);
     SendMessageW(m_searchEdit, WM_SETFONT, reinterpret_cast<WPARAM>(m_editFont), TRUE);
     SendMessageW(m_searchEdit, EM_SETCUEBANNER, TRUE,
-                 reinterpret_cast<LPARAM>(L"\u641c\u7d22\u8fdb\u7a0b\u6216 PID\u2026"));  // 搜索进程或 PID…
+                 reinterpret_cast<LPARAM>(maci18n::Pick(
+                     lang,
+                     L"Search process or PID\u2026",
+                     L"Rechercher un processus ou PID\u2026",
+                     L"\u641c\u7d22\u8fdb\u7a0b\u6216 PID\u2026")));
     SetWindowLongPtrW(m_searchEdit, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     m_origSearchProc = reinterpret_cast<WNDPROC>(
         SetWindowLongPtrW(m_searchEdit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(SearchEditProc)));
@@ -285,7 +293,7 @@ LRESULT CALLBACK MacMonitorWindow::SearchEditProc(HWND hwnd, UINT msg, WPARAM wP
 
 void MacMonitorWindow::ComputeGeometry(float winW, float winH) {
     // Segmented control centered in titlebar
-    const float segW = 228.0f;
+    const float segW = 282.0f;
     const float segLeft = std::max(96.0f, (winW - segW) * 0.5f);
     const float segTop = 9.0f;
     const float segBot = 39.0f;
@@ -300,13 +308,13 @@ void MacMonitorWindow::ComputeGeometry(float winW, float winH) {
     // Footer buttons
     const float fTop = winH - kFooterH + 8.0f;
     const float fBot = winH - 8.0f;
-    m_procEndRect = D2D1::RectF(winW - 104.0f, fTop, winW - 12.0f, fBot);
-    m_procLocRect = D2D1::RectF(m_procEndRect.left - 104.0f, fTop, m_procEndRect.left - 8.0f, fBot);
-    m_procNewTaskRect = D2D1::RectF(m_procLocRect.left - 104.0f, fTop, m_procLocRect.left - 8.0f, fBot);
+    m_procEndRect = D2D1::RectF(winW - 108.0f, fTop, winW - 12.0f, fBot);
+    m_procLocRect = D2D1::RectF(m_procEndRect.left - 120.0f, fTop, m_procEndRect.left - 8.0f, fBot);
+    m_procNewTaskRect = D2D1::RectF(m_procLocRect.left - 120.0f, fTop, m_procLocRect.left - 8.0f, fBot);
 
-    m_startToggleRect = D2D1::RectF(winW - 116.0f, fTop, winW - 12.0f, fBot);
-    m_startLocRect = D2D1::RectF(m_startToggleRect.left - 104.0f, fTop, m_startToggleRect.left - 8.0f, fBot);
-    m_startRefreshRect = D2D1::RectF(m_startLocRect.left - 76.0f, fTop, m_startLocRect.left - 8.0f, fBot);
+    m_startToggleRect = D2D1::RectF(winW - 120.0f, fTop, winW - 12.0f, fBot);
+    m_startLocRect = D2D1::RectF(m_startToggleRect.left - 120.0f, fTop, m_startToggleRect.left - 8.0f, fBot);
+    m_startRefreshRect = D2D1::RectF(m_startLocRect.left - 92.0f, fTop, m_startLocRect.left - 8.0f, fBot);
 
     // Performance rail cards
     m_perfCards.clear();
@@ -467,7 +475,8 @@ void MacMonitorWindow::Render(HDC targetDc) {
         : (m_hoverHit.kind == HitKind::TrafficMax ? 2 : -1));
     macui::DrawTrafficLights(m_d2dFactory.Get(), m_rt, 24.0f, m_active, m_tlHoverAnim, hovTl);
 
-    // Segmented Liquid Glass pill switcher: 进程 | 性能 | 启动项
+    const maci18n::UiLang lang = maci18n::GetUiLang();
+    // Segmented Liquid Glass pill switcher: Processes | Performance | Startup
     {
         D2D1_RECT_F fullSeg = D2D1::RectF(m_segProcRect.left, m_segProcRect.top, m_segStartRect.right, m_segStartRect.bottom);
         macui::DrawLiquidGlassPill(m_rt, brush.Get(), fullSeg, 9.0f, false, false);
@@ -484,9 +493,9 @@ void MacMonitorWindow::Render(HDC targetDc) {
             m_rt->DrawTextW(label, static_cast<UINT32>(wcslen(label)), m_fontUi12Semi.Get(), r, brush.Get());
             m_fontUi12Semi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         };
-        drawSeg(m_segProcRect, L"\u8fdb\u7a0b", MonitorTab::Processes, HitKind::TabProcesses);    // 进程
-        drawSeg(m_segPerfRect, L"\u6027\u80fd", MonitorTab::Performance, HitKind::TabPerformance);  // 性能
-        drawSeg(m_segStartRect, L"\u542f\u52a8\u9879", MonitorTab::Startup, HitKind::TabStartup);   // 启动项
+        drawSeg(m_segProcRect, maci18n::Pick(lang, L"Processes", L"Processus", L"\u8fdb\u7a0b"), MonitorTab::Processes, HitKind::TabProcesses);
+        drawSeg(m_segPerfRect, maci18n::Pick(lang, L"Performance", L"Performances", L"\u6027\u80fd"), MonitorTab::Performance, HitKind::TabPerformance);
+        drawSeg(m_segStartRect, maci18n::Pick(lang, L"Startup", L"D\u00e9marrage", L"\u542f\u52a8\u9879"), MonitorTab::Startup, HitKind::TabStartup);
     }
 
     // Filter bar & search box on Processes tab (opaque dark band below glass titlebar)
@@ -550,15 +559,19 @@ void MacMonitorWindow::Render(HDC targetDc) {
                        brush.Get(), 1.0f);
 
         if (m_tab == MonitorTab::Processes) {
-            std::wstring summary = L"\u6b63\u5728\u91c7\u6837\u2026";
+            std::wstring summary = maci18n::Pick(lang, L"Sampling\u2026", L"\u00c9chantillonnage\u2026", L"\u6b63\u5728\u91c7\u6837\u2026");
             if (m_snap) {
                 double maxGpu = 0.0;
                 for (const auto& g : m_snap->gpus) maxGpu = std::max(maxGpu, g.utilTotal);
                 double usedGb = static_cast<double>(m_snap->ramUsedBytes) / (1024.0 * 1024.0 * 1024.0);
                 double totalGb = static_cast<double>(m_snap->ramTotalBytes) / (1024.0 * 1024.0 * 1024.0);
                 WCHAR sbuf[256]{};
-                swprintf_s(sbuf,
-                           L"CPU %.1f%%   \u00b7   \u5185\u5b58 %.1f / %.1f GB (%.0f%%)   \u00b7   GPU %.0f%%   \u00b7   \u8fdb\u7a0b %u \u4e2a",
+                PCWSTR fmt = maci18n::Pick(
+                    lang,
+                    L"CPU %.1f%%   \u00b7   Memory %.1f / %.1f GB (%.0f%%)   \u00b7   GPU %.0f%%   \u00b7   Processes: %u",
+                    L"CPU %.1f%%   \u00b7   M\u00e9moire %.1f / %.1f Go (%.0f%%)   \u00b7   GPU %.0f%%   \u00b7   Processus : %u",
+                    L"CPU %.1f%%   \u00b7   \u5185\u5b58 %.1f / %.1f GB (%.0f%%)   \u00b7   GPU %.0f%%   \u00b7   \u8fdb\u7a0b %u \u4e2a");
+                swprintf_s(sbuf, fmt,
                            m_snap->cpuTotalPercent, usedGb, totalGb, m_snap->ramPercent,
                            maxGpu, static_cast<unsigned>(m_snap->processes.size()));
                 summary = sbuf;
@@ -568,15 +581,22 @@ void MacMonitorWindow::Render(HDC targetDc) {
                             D2D1::RectF(16.0f, winH - kFooterH, m_procNewTaskRect.left - 12.0f, winH), brush.Get());
 
             const ProcessRow* sel = SelectedProcess();
-            drawBtn(m_procNewTaskRect, L"\u8fd0\u884c\u65b0\u4efb\u52a1", HitKind::ProcNewTask, false, true);
-            drawBtn(m_procLocRect, L"\u6253\u5f00\u4f4d\u7f6e", HitKind::ProcOpenLocation, false,
-                    sel && !sel->exePath.empty());
-            drawBtn(m_procEndRect, L"\u7ed3\u675f\u4efb\u52a1", HitKind::ProcEndTask, true,
-                    sel && sel->pid > 4);
+            drawBtn(m_procNewTaskRect, maci18n::Pick(lang, L"New task", L"Nouvelle t\u00e2che", L"\u8fd0\u884c\u65b0\u4efb\u52a1"),
+                    HitKind::ProcNewTask, false, true);
+            drawBtn(m_procLocRect, maci18n::Pick(lang, L"Open location", L"Emplacement", L"\u6253\u5f00\u4f4d\u7f6e"),
+                    HitKind::ProcOpenLocation, false, sel && !sel->exePath.empty());
+            drawBtn(m_procEndRect, maci18n::Pick(lang, L"End task", L"Terminer", L"\u7ed3\u675f\u4efb\u52a1"),
+                    HitKind::ProcEndTask, true, sel && sel->pid > 4);
         } else {
-            std::wstring msg = m_statusBanner.empty()
-                ? (L"\u5171 " + std::to_wstring(m_startupItems.size()) + L" \u4e2a\u542f\u52a8\u9879")
-                : m_statusBanner;
+            std::wstring countMsg;
+            if (lang == maci18n::UiLang::Zh) {
+                countMsg = L"\u5171 " + std::to_wstring(m_startupItems.size()) + L" \u4e2a\u542f\u52a8\u9879";
+            } else if (lang == maci18n::UiLang::Fr) {
+                countMsg = std::to_wstring(m_startupItems.size()) + L" \u00e9l\u00e9ments au d\u00e9marrage";
+            } else {
+                countMsg = std::to_wstring(m_startupItems.size()) + L" startup items";
+            }
+            std::wstring msg = m_statusBanner.empty() ? countMsg : m_statusBanner;
             brush->SetColor(macui::kTextSecondaryD2D());
             m_rt->DrawTextW(msg.c_str(), static_cast<UINT32>(msg.size()), m_fontUi12.Get(),
                             D2D1::RectF(16.0f, winH - kFooterH, m_startRefreshRect.left - 12.0f, winH), brush.Get());
@@ -584,9 +604,12 @@ void MacMonitorWindow::Render(HDC targetDc) {
             int selRow = ListView_GetNextItem(m_startupList, -1, LVNI_SELECTED);
             bool hasSel = (selRow >= 0 && selRow < static_cast<int>(m_startupItems.size()));
             PCWSTR toggleLbl = (hasSel && m_startupItems[selRow].enabled)
-                ? L"\u7981\u7528\u542f\u52a8\u9879" : L"\u542f\u7528\u542f\u52a8\u9879";
-            drawBtn(m_startRefreshRect, L"\u5237\u65b0", HitKind::StartupRefresh, false, true);
-            drawBtn(m_startLocRect, L"\u6253\u5f00\u4f4d\u7f6e", HitKind::StartupOpenLoc, false, hasSel);
+                ? maci18n::Pick(lang, L"Disable", L"D\u00e9sactiver", L"\u7981\u7528\u542f\u52a8\u9879")
+                : maci18n::Pick(lang, L"Enable", L"Activer", L"\u542f\u7528\u542f\u52a8\u9879");
+            drawBtn(m_startRefreshRect, maci18n::Pick(lang, L"Refresh", L"Actualiser", L"\u5237\u65b0"),
+                    HitKind::StartupRefresh, false, true);
+            drawBtn(m_startLocRect, maci18n::Pick(lang, L"Open location", L"Emplacement", L"\u6253\u5f00\u4f4d\u7f6e"),
+                    HitKind::StartupOpenLoc, false, hasSel);
             drawBtn(m_startToggleRect, toggleLbl, HitKind::StartupToggle, false, hasSel);
         }
     }
@@ -701,9 +724,15 @@ void MacMonitorWindow::RenderPerformanceView(float winW, float winH, ID2D1SolidC
     brush->SetColor(macui::kBorderHairlineD2D());
     m_rt->DrawLine(D2D1::Point2F(kRailW + 0.5f, kTitlebarH), D2D1::Point2F(kRailW + 0.5f, winH), brush, 1.0f);
 
+    const maci18n::UiLang lang = maci18n::GetUiLang();
     if (!m_snap) {
         brush->SetColor(macui::kTextSecondaryD2D());
-        m_rt->DrawTextW(L"\u6b63\u5728\u91c7\u96c6\u786c\u4ef6\u6027\u80fd\u6570\u636e\u2026", 12,
+        PCWSTR collecting = maci18n::Pick(
+            lang,
+            L"Collecting hardware telemetry\u2026",
+            L"Collecte des donn\u00e9es mat\u00e9rielles\u2026",
+            L"\u6b63\u5728\u91c7\u96c6\u786c\u4ef6\u6027\u80fd\u6570\u636e\u2026");
+        m_rt->DrawTextW(collecting, static_cast<UINT32>(wcslen(collecting)),
                         m_fontUi12.Get(),
                         D2D1::RectF(kRailW + 24.0f, kTitlebarH + 24.0f, winW - 24.0f, kTitlebarH + 60.0f),
                         brush);
@@ -737,7 +766,7 @@ void MacMonitorWindow::RenderPerformanceView(float winW, float winH, ID2D1SolidC
                 break;
             }
             case PerfCategory::Memory: {
-                title = L"\u5185\u5b58";
+                title = maci18n::Pick(lang, L"Memory", L"M\u00e9moire", L"\u5185\u5b58");
                 double u = static_cast<double>(m_snap->ramUsedBytes) / (1024.0 * 1024.0 * 1024.0);
                 double t = static_cast<double>(m_snap->ramTotalBytes) / (1024.0 * 1024.0 * 1024.0);
                 WCHAR b[64]{};
@@ -758,14 +787,14 @@ void MacMonitorWindow::RenderPerformanceView(float winW, float winH, ID2D1SolidC
                 break;
             }
             case PerfCategory::Disk: {
-                title = L"\u78c1\u76d8";
+                title = maci18n::Pick(lang, L"Disk", L"Disque", L"\u78c1\u76d8");
                 sub = FormatPct1(m_snap->diskActivePercent) + L"  " + macui::FormatRateZh(m_snap->diskReadBps + m_snap->diskWriteBps);
                 accent = macui::kDiskOrangeD2D();
                 spark = m_snap->diskHistory.data();
                 break;
             }
             case PerfCategory::Network: {
-                title = L"\u7f51\u7edc";
+                title = maci18n::Pick(lang, L"Network", L"R\u00e9seau", L"\u7f51\u7edc");
                 sub = L"\u2193 " + FormatMbps(m_snap->netRecvBps);
                 accent = macui::kNetTealD2D();
                 spark = m_snap->netRecvHistory.data();
@@ -830,11 +859,12 @@ void MacMonitorWindow::RenderPerformanceView(float winW, float winH, ID2D1SolidC
         mainColor = macui::kCpuBlueD2D();
         series1 = m_snap->cpuHistory.data();
     } else if (m_perfCategory == PerfCategory::Memory) {
-        headerTitle = L"\u5185\u5b58";
+        headerTitle = maci18n::Pick(lang, L"Memory", L"M\u00e9moire", L"\u5185\u5b58");
         double totalGb = static_cast<double>(m_snap->ramTotalBytes) / (1024.0 * 1024.0 * 1024.0);
         double usedGb = static_cast<double>(m_snap->ramUsedBytes) / (1024.0 * 1024.0 * 1024.0);
         WCHAR buf[64]{};
-        swprintf_s(buf, L"%.1f GB \u7269\u7406\u5185\u5b58", totalGb);
+        swprintf_s(buf, maci18n::Pick(
+            lang, L"%.1f GB Physical Memory", L"%.1f Go de m\u00e9moire physique", L"%.1f GB \u7269\u7406\u5185\u5b58"), totalGb);
         headerModel = buf;
         swprintf_s(buf, L"%.1f / %.0f GB", usedGb, totalGb);
         bigStat = buf;
@@ -849,14 +879,20 @@ void MacMonitorWindow::RenderPerformanceView(float winW, float winH, ID2D1SolidC
         mainColor = (m_perfGpuIndex == 0) ? macui::kGpu0PurpleD2D() : macui::kGpu1CyanD2D();
         series1 = g.history.data();
     } else if (m_perfCategory == PerfCategory::Disk) {
-        headerTitle = L"\u78c1\u76d8\u6d3b\u52a8";
-        headerModel = L"\u6240\u6709\u7269\u7406\u78c1\u76d8 (\u8bfb\u53d6 / \u5199\u5165)";
+        headerTitle = maci18n::Pick(lang, L"Disk Activity", L"Activit\u00e9 du disque", L"\u78c1\u76d8\u6d3b\u52a8");
+        headerModel = maci18n::Pick(
+            lang,
+            L"All physical disks (Read / Write)",
+            L"Tous les disques physiques (Lecture / \u00c9criture)",
+            L"\u6240\u6709\u7269\u7406\u78c1\u76d8 (\u8bfb\u53d6 / \u5199\u5165)");
         bigStat = FormatPct1(m_snap->diskActivePercent);
         mainColor = macui::kDiskOrangeD2D();
         series1 = m_snap->diskHistory.data();
     } else {
-        headerTitle = L"\u7f51\u7edc";
-        headerModel = m_snap->netAdapterName.empty() ? L"\u4ee5\u592a\u7f51 / WLAN" : m_snap->netAdapterName;
+        headerTitle = maci18n::Pick(lang, L"Network", L"R\u00e9seau", L"\u7f51\u7edc");
+        headerModel = m_snap->netAdapterName.empty()
+            ? maci18n::Pick(lang, L"Ethernet / WLAN", L"Ethernet / Wi-Fi", L"\u4ee5\u592a\u7f51 / WLAN")
+            : m_snap->netAdapterName;
         bigStat = FormatMbps(m_snap->netRecvBps);
         mainColor = macui::kNetTealD2D();
         series1 = m_snap->netRecvHistory.data();
@@ -950,12 +986,12 @@ void MacMonitorWindow::RenderPerformanceView(float winW, float winH, ID2D1SolidC
         WCHAR freqStr[32]{};
         swprintf_s(freqStr, L"%.2f GHz", m_snap->baseMhz / 1000.0);
         drawMetricGrid({
-            {L"\u603b\u5229\u7528\u7387", FormatPct1(m_snap->cpuTotalPercent)},
-            {L"\u57fa\u51c6\u9891\u7387", freqStr},
-            {L"\u903b\u8f91\u5904\u7406\u5668", std::to_wstring(m_snap->logicalCores)},
-            {L"\u8fdb\u7a0b / \u7ebf\u7a0b", std::to_wstring(m_snap->processCount) + L" / " + std::to_wstring(m_snap->threadCount)},
-            {L"\u53e5\u67c4\u6570", std::to_wstring(m_snap->handleCount)},
-            {L"\u8fd0\u884c\u65f6\u95f4", FormatUptimeZh(m_snap->uptimeSeconds)},
+            {maci18n::Pick(lang, L"Total Utilization", L"Utilisation totale", L"\u603b\u5229\u7528\u7387"), FormatPct1(m_snap->cpuTotalPercent)},
+            {maci18n::Pick(lang, L"Base Speed", L"Fr\u00e9quence de base", L"\u57fa\u51c6\u9891\u7387"), freqStr},
+            {maci18n::Pick(lang, L"Logical Processors", L"Processeurs logiques", L"\u903b\u8f91\u5904\u7406\u5668"), std::to_wstring(m_snap->logicalCores)},
+            {maci18n::Pick(lang, L"Processes / Threads", L"Processus / Threads", L"\u8fdb\u7a0b / \u7ebf\u7a0b"), std::to_wstring(m_snap->processCount) + L" / " + std::to_wstring(m_snap->threadCount)},
+            {maci18n::Pick(lang, L"Handles", L"Handles", L"\u53e5\u67c4\u6570"), std::to_wstring(m_snap->handleCount)},
+            {maci18n::Pick(lang, L"Uptime", L"Dur\u00e9e d'activit\u00e9", L"\u8fd0\u884c\u65f6\u95f4"), FormatUptimeZh(m_snap->uptimeSeconds, lang)},
         }, 3, pTop);
     } else if (m_perfCategory == PerfCategory::Memory) {
         // Segmented physical memory composition bar
@@ -974,12 +1010,12 @@ void MacMonitorWindow::RenderPerformanceView(float winW, float winH, ID2D1SolidC
         pTop += barH + 14.0f;
 
         drawMetricGrid({
-            {L"\u4f7f\u7528\u4e2d", macui::FormatBytesZh(m_snap->ramUsedBytes)},
-            {L"\u53ef\u7528\u5185\u5b58", macui::FormatBytesZh(m_snap->ramAvailBytes)},
-            {L"\u5df2\u63d0\u4ea4", macui::FormatBytesZh(m_snap->ramCommitBytes) + L" / " + macui::FormatBytesZh(m_snap->ramCommitLimitBytes)},
-            {L"\u5df2\u7f13\u5b58", macui::FormatBytesZh(m_snap->ramCachedBytes)},
-            {L"\u5206\u9875\u7f13\u51b2\u6c60", macui::FormatBytesZh(m_snap->ramPagedPoolBytes)},
-            {L"\u975e\u5206\u9875\u7f13\u51b2\u6c60", macui::FormatBytesZh(m_snap->ramNonPagedPoolBytes)},
+            {maci18n::Pick(lang, L"In use", L"Utilis\u00e9e", L"\u4f7f\u7528\u4e2d"), macui::FormatBytesZh(m_snap->ramUsedBytes)},
+            {maci18n::Pick(lang, L"Available", L"Disponible", L"\u53ef\u7528\u5185\u5b58"), macui::FormatBytesZh(m_snap->ramAvailBytes)},
+            {maci18n::Pick(lang, L"Committed", L"Valid\u00e9e", L"\u5df2\u63d0\u4ea4"), macui::FormatBytesZh(m_snap->ramCommitBytes) + L" / " + macui::FormatBytesZh(m_snap->ramCommitLimitBytes)},
+            {maci18n::Pick(lang, L"Cached", L"Mise en cache", L"\u5df2\u7f13\u5b58"), macui::FormatBytesZh(m_snap->ramCachedBytes)},
+            {maci18n::Pick(lang, L"Paged pool", L"R\u00e9serve pagin\u00e9e", L"\u5206\u9875\u7f13\u51b2\u6c60"), macui::FormatBytesZh(m_snap->ramPagedPoolBytes)},
+            {maci18n::Pick(lang, L"Non-paged pool", L"R\u00e9serve non pagin\u00e9e", L"\u975e\u5206\u9875\u7f13\u51b2\u6c60"), macui::FormatBytesZh(m_snap->ramNonPagedPoolBytes)},
         }, 3, pTop);
     } else if (m_perfCategory == PerfCategory::Gpu &&
                m_perfGpuIndex >= 0 && m_perfGpuIndex < static_cast<int>(m_snap->gpus.size())) {
@@ -999,29 +1035,29 @@ void MacMonitorWindow::RenderPerformanceView(float winW, float winH, ID2D1SolidC
                 m_rt->FillRoundedRectangle(D2D1::RoundedRect(fr, 5.0f, 5.0f), brush);
             }
         };
-        drawMemBar(L"\u4e13\u7528 GPU \u5185\u5b58 (VRAM)", g.vramUsedBytes, g.vramTotalBytes, pTop);
+        drawMemBar(maci18n::Pick(lang, L"Dedicated GPU Memory (VRAM)", L"M\u00e9moire GPU d\u00e9di\u00e9e (VRAM)", L"\u4e13\u7528 GPU \u5185\u5b58 (VRAM)"), g.vramUsedBytes, g.vramTotalBytes, pTop);
         pTop += 42.0f;
-        drawMemBar(L"\u5171\u4eab GPU \u5185\u5b58", g.sharedUsedBytes, g.sharedTotalBytes, pTop);
+        drawMemBar(maci18n::Pick(lang, L"Shared GPU Memory", L"M\u00e9moire GPU partag\u00e9e", L"\u5171\u4eab GPU \u5185\u5b58"), g.sharedUsedBytes, g.sharedTotalBytes, pTop);
         pTop += 44.0f;
 
         drawMetricGrid({
-            {L"3D \u5f15\u64ce", FormatPct1(g.util3D)},
-            {L"\u590d\u5236\u5f15\u64ce", FormatPct1(g.utilCopy)},
-            {L"\u89c6\u9891\u7f16\u89e3\u7801", FormatPct1(g.utilVideo)},
+            {maci18n::Pick(lang, L"3D Engine", L"Moteur 3D", L"3D \u5f15\u64ce"), FormatPct1(g.util3D)},
+            {maci18n::Pick(lang, L"Copy Engine", L"Moteur de copie", L"\u590d\u5236\u5f15\u64ce"), FormatPct1(g.utilCopy)},
+            {maci18n::Pick(lang, L"Video Encode/Decode", L"Encodage/D\u00e9codage vid\u00e9o", L"\u89c6\u9891\u7f16\u89e3\u7801"), FormatPct1(g.utilVideo)},
         }, 3, pTop);
     } else if (m_perfCategory == PerfCategory::Disk) {
         drawMetricGrid({
-            {L"\u6d3b\u52a8\u65f6\u95f4", FormatPct1(m_snap->diskActivePercent)},
-            {L"\u8bfb\u53d6\u901f\u5ea6", macui::FormatRateZh(m_snap->diskReadBps)},
-            {L"\u5199\u5165\u901f\u5ea6", macui::FormatRateZh(m_snap->diskWriteBps)},
+            {maci18n::Pick(lang, L"Active time", L"Temps d'activit\u00e9", L"\u6d3b\u52a8\u65f6\u95f4"), FormatPct1(m_snap->diskActivePercent)},
+            {maci18n::Pick(lang, L"Read speed", L"Vitesse de lecture", L"\u8bfb\u53d6\u901f\u5ea6"), macui::FormatRateZh(m_snap->diskReadBps)},
+            {maci18n::Pick(lang, L"Write speed", L"Vitesse d'\u00e9criture", L"\u5199\u5165\u901f\u5ea6"), macui::FormatRateZh(m_snap->diskWriteBps)},
         }, 3, pTop);
     } else {
         std::wstring linkStr = m_snap->netLinkMbps > 0
             ? (std::to_wstring(m_snap->netLinkMbps) + L" Mbps") : L"-";
         drawMetricGrid({
-            {L"\u63a5\u6536\u901f\u5ea6", FormatMbps(m_snap->netRecvBps)},
-            {L"\u53d1\u9001\u901f\u5ea6", FormatMbps(m_snap->netSendBps)},
-            {L"\u94fe\u8def\u901f\u5ea6", linkStr},
+            {maci18n::Pick(lang, L"Receive speed", L"R\u00e9ception", L"\u63a5\u6536\u901f\u5ea6"), FormatMbps(m_snap->netRecvBps)},
+            {maci18n::Pick(lang, L"Send speed", L"Envoi", L"\u53d1\u9001\u901f\u5ea6"), FormatMbps(m_snap->netSendBps)},
+            {maci18n::Pick(lang, L"Link speed", L"Vitesse de liaison", L"\u94fe\u8def\u901f\u5ea6"), linkStr},
         }, 3, pTop);
     }
 }
@@ -1100,7 +1136,9 @@ void MacMonitorWindow::RefreshStartupList() {
         lvi.pszText = const_cast<LPWSTR>(it.name.c_str());
         int row = ListView_InsertItem(m_startupList, &lvi);
         if (row < 0) continue;
-        PCWSTR st = it.enabled ? L"\u5df2\u542f\u7528" : L"\u5df2\u7981\u7528";  // 已启用 / 已禁用
+        PCWSTR st = it.enabled
+            ? maci18n::T(L"Enabled", L"Activ\u00e9", L"\u5df2\u542f\u7528")
+            : maci18n::T(L"Disabled", L"D\u00e9sactiv\u00e9", L"\u5df2\u7981\u7528");
         ListView_SetItemText(m_startupList, row, 1, const_cast<LPWSTR>(st));
         ListView_SetItemText(m_startupList, row, 2, const_cast<LPWSTR>(it.scopeLabel.c_str()));
         ListView_SetItemText(m_startupList, row, 3, const_cast<LPWSTR>(it.command.c_str()));
@@ -1115,12 +1153,19 @@ void MacMonitorWindow::ToggleSelectedStartup() {
     if (row < 0 || row >= static_cast<int>(m_startupItems.size())) return;
     DWORD err = ERROR_SUCCESS;
     bool nextState = !m_startupItems[row].enabled;
+    const maci18n::UiLang lang = maci18n::GetUiLang();
     if (SetStartupItemEnabled(m_startupItems[row], nextState, &err)) {
-        m_statusBanner = L"\u5df2\u66f4\u65b0\u542f\u52a8\u9879\u72b6\u6001: " + m_startupItems[row].name;
+        m_statusBanner = std::wstring(maci18n::Pick(
+            lang, L"Updated startup item: ", L"D\u00e9marrage mis \u00e0 jour : ", L"\u5df2\u66f4\u65b0\u542f\u52a8\u9879\u72b6\u6001: ")) +
+            m_startupItems[row].name;
         RefreshStartupList();
         ListView_SetItemState(m_startupList, row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
     } else if (err == ERROR_ACCESS_DENIED) {
-        m_statusBanner = L"\u4fee\u6539\u7cfb\u7edf\u7ea7\u542f\u52a8\u9879\u9700\u8981\u7ba1\u7406\u5458\u6743\u9650";  // 需要管理员权限
+        m_statusBanner = maci18n::Pick(
+            lang,
+            L"Administrator privileges required to modify system startup items",
+            L"Droits administrateur requis pour modifier cet \u00e9l\u00e9ment syst\u00e8me",
+            L"\u4fee\u6539\u7cfb\u7edf\u7ea7\u542f\u52a8\u9879\u9700\u8981\u7ba1\u7406\u5458\u6743\u9650");
         Render();
     }
 }
@@ -1148,9 +1193,15 @@ void MacMonitorWindow::EndSelectedProcess(bool tree) {
         ? TerminateProcessTree(p->pid, m_snap->processes, &err)
         : TerminateProcessByPid(p->pid, &err);
     if (!ok && err == ERROR_ACCESS_DENIED) {
+        const maci18n::UiLang lang = maci18n::GetUiLang();
         MessageBoxW(m_hwnd,
-                    L"\u65e0\u6cd5\u7ed3\u675f\u8be5\u7cfb\u7edf/\u53d7\u4fdd\u62a4\u8fdb\u7a0b\uff0c\u53ef\u5c1d\u8bd5\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u8fd0\u884c\u3002",
-                    L"\u6d3b\u52a8\u76d1\u89c6\u5668", MB_OK | MB_ICONWARNING);
+                    maci18n::Pick(
+                        lang,
+                        L"Unable to end this system or protected process. Try running Activity Monitor as administrator.",
+                        L"Impossible de terminer ce processus syst\u00e8me ou prot\u00e9g\u00e9. Essayez en tant qu'administrateur.",
+                        L"\u65e0\u6cd5\u7ed3\u675f\u8be5\u7cfb\u7edf/\u53d7\u4fdd\u62a4\u8fdb\u7a0b\uff0c\u53ef\u5c1d\u8bd5\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u8fd0\u884c\u3002"),
+                    maci18n::Pick(lang, L"Activity Monitor", L"Moniteur d'activit\u00e9", L"\u6d3b\u52a8\u76d1\u89c6\u5668"),
+                    MB_OK | MB_ICONWARNING);
     }
 }
 
@@ -1189,20 +1240,45 @@ void MacMonitorWindow::ShowProcessContextMenu(POINT screenPt) {
     HMENU hMenu = CreatePopupMenu();
     if (!hMenu) return;
 
+    const maci18n::UiLang lang = maci18n::GetUiLang();
     const bool canKill = (p->pid > 4);
     const bool hasPath = !p->exePath.empty();
     AppendMenuW(hMenu, canKill ? MF_STRING : (MF_STRING | MF_GRAYED),
-                kCmdEndTask, L"\u7ed3\u675f\u4efb\u52a1 (Del)");  // 结束任务
+                kCmdEndTask, maci18n::Pick(
+                    lang,
+                    L"End task (Del)",
+                    L"Fin de t\u00e2che (Suppr)",
+                    L"\u7ed3\u675f\u4efb\u52a1 (Del)"));
     AppendMenuW(hMenu, canKill ? MF_STRING : (MF_STRING | MF_GRAYED),
-                kCmdEndTree, L"\u7ed3\u675f\u8fdb\u7a0b\u6811");  // 结束进程树
+                kCmdEndTree, maci18n::Pick(
+                    lang,
+                    L"End process tree",
+                    L"Terminer l'arborescence",
+                    L"\u7ed3\u675f\u8fdb\u7a0b\u6811"));
     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(hMenu, hasPath ? MF_STRING : (MF_STRING | MF_GRAYED),
-                kCmdOpenLoc, L"\u6253\u5f00\u6587\u4ef6\u4f4d\u7f6e");  // 打开文件位置
-    AppendMenuW(hMenu, MF_STRING, kCmdCopyPath, L"\u590d\u5236\u8def\u5f84");  // 复制路径
+                kCmdOpenLoc, maci18n::Pick(
+                    lang,
+                    L"Open file location",
+                    L"Ouvrir l'emplacement du fichier",
+                    L"\u6253\u5f00\u6587\u4ef6\u4f4d\u7f6e"));
+    AppendMenuW(hMenu, MF_STRING, kCmdCopyPath, maci18n::Pick(
+                    lang,
+                    L"Copy path",
+                    L"Copier le chemin",
+                    L"\u590d\u5236\u8def\u5f84"));
     AppendMenuW(hMenu, hasPath ? MF_STRING : (MF_STRING | MF_GRAYED),
-                kCmdRestartAdmin, L"\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u542f\u52a8");  // 以管理员身份启动
+                kCmdRestartAdmin, maci18n::Pick(
+                    lang,
+                    L"Run as administrator",
+                    L"Ex\u00e9cuter en tant qu'administrateur",
+                    L"\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u542f\u52a8"));
     AppendMenuW(hMenu, hasPath ? MF_STRING : (MF_STRING | MF_GRAYED),
-                kCmdProperties, L"\u5c5e\u6027");  // 属性
+                kCmdProperties, maci18n::Pick(
+                    lang,
+                    L"Properties",
+                    L"Propri\u00e9t\u00e9s",
+                    L"\u5c5e\u6027"));
 
     UINT cmd = TrackPopupMenuEx(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
                                 screenPt.x, screenPt.y, m_hwnd, nullptr);
@@ -1297,6 +1373,37 @@ LRESULT CALLBACK MacMonitorWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, L
 }
 
 LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == maci18n::GetLangChangedMessage()) {
+        const maci18n::UiLang lang = maci18n::GetUiLang();
+        SetWindowTextW(m_hwnd, maci18n::Pick(
+            lang, L"Activity Monitor", L"Moniteur d'activit\u00e9", L"\u6d3b\u52a8\u76d1\u89c6\u5668"));
+        if (m_searchEdit) {
+            SendMessageW(m_searchEdit, EM_SETCUEBANNER, TRUE,
+                         reinterpret_cast<LPARAM>(maci18n::Pick(
+                             lang,
+                             L"Search process or PID\u2026",
+                             L"Rechercher un processus ou PID\u2026",
+                             L"\u641c\u7d22\u8fdb\u7a0b\u6216 PID\u2026")));
+        }
+        auto setColText = [](HWND lv, int colIdx, PCWSTR txt) {
+            if (!lv) return;
+            LVCOLUMNW lvc{};
+            lvc.mask = LVCF_TEXT;
+            lvc.pszText = const_cast<LPWSTR>(txt);
+            ListView_SetColumn(lv, colIdx, &lvc);
+        };
+        setColText(m_procList, 0, maci18n::Pick(lang, L"Process Name", L"Nom du processus", L"\u8fdb\u7a0b\u540d\u79f0"));
+        setColText(m_procList, 3, maci18n::Pick(lang, L"Memory (Private)", L"M\u00e9moire (priv\u00e9e)", L"\u5185\u5b58 (\u4e13\u7528)"));
+        setColText(m_procList, 5, maci18n::Pick(lang, L"Disk", L"Disque", L"\u78c1\u76d8"));
+        setColText(m_procList, 6, maci18n::Pick(lang, L"Threads", L"Threads", L"\u7ebf\u7a0b"));
+        setColText(m_startupList, 0, maci18n::Pick(lang, L"Name", L"Nom", L"\u540d\u79f0"));
+        setColText(m_startupList, 1, maci18n::Pick(lang, L"Status", L"\u00c9tat", L"\u72b6\u6001"));
+        setColText(m_startupList, 2, maci18n::Pick(lang, L"Scope", L"Port\u00e9e", L"\u8303\u56f4"));
+        setColText(m_startupList, 3, maci18n::Pick(lang, L"Command Line", L"Ligne de commande", L"\u547d\u4ee4\u884c"));
+        RefreshStartupList();
+        Render();
+        return 0;
+    }
     switch (msg) {
         case WM_NCLBUTTONDBLCLK:
             if (wParam == HTCAPTION) {

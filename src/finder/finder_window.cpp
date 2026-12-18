@@ -1,4 +1,7 @@
 #include "finder_window.h"
+#include "../mac_glass_menu.h"
+#include "../mac_i18n.h"
+#include "../shell_context_actions.h"
 
 #include <commoncontrols.h>
 #include <shellapi.h>
@@ -49,6 +52,7 @@ enum {
     kCmdNewFolder = 40001,
     kCmdNewTextFile,
     kCmdPaste,
+    kCmdPasteShortcut,
     kCmdRefresh,
     kCmdViewDetails,
     kCmdViewGrid,
@@ -103,11 +107,12 @@ bool LooksLikeNavigableInput(const std::wstring& raw) {
 }
 
 std::wstring TitleForPath(const std::wstring& path) {
-    if (IsVirtualThisPc(path)) return L"\u6b64\u7535\u8111";  // 此电脑
-    if (IsVirtualRecycleBin(path)) return L"\u56de\u6536\u7ad9";  // 回收站
+    const maci18n::UiLang lang = maci18n::GetUiLang();
+    if (IsVirtualThisPc(path)) return maci18n::Pick(lang, L"This PC", L"Ce PC", L"\u6b64\u7535\u8111");
+    if (IsVirtualRecycleBin(path)) return maci18n::Pick(lang, L"Recycle Bin", L"Corbeille", L"\u56de\u6536\u7ad9");
     std::wstring norm = NormalizeDirectoryPath(path);
     if (norm.size() == 3 && norm[1] == L':') {
-        return std::wstring(L"\u672c\u5730\u78c1\u76d8 (") + norm.substr(0, 2) + L")";
+        return std::wstring(maci18n::Pick(lang, L"Local Disk (", L"Disque local (", L"\u672c\u5730\u78c1\u76d8 (")) + norm.substr(0, 2) + L")";
     }
     size_t pos = norm.find_last_of(L'\\');
     return (pos != std::wstring::npos && pos + 1 < norm.size()) ? norm.substr(pos + 1) : norm;
@@ -217,7 +222,7 @@ bool MacFinderWindow::Create(const std::wstring& initialPath, const std::wstring
     m_hwnd = CreateWindowExW(
         WS_EX_ACCEPTFILES,
         kFinderWndClass,
-        L"\u8bbf\u8fbe - \u6587\u4ef6\u7ba1\u7406",
+        maci18n::T(L"Finder - File Manager", L"Finder - Fichiers", L"\u8bbf\u8fbe - \u6587\u4ef6\u7ba1\u7406"),
         WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN,
         x, y, winW, winH,
         nullptr, nullptr, hInst, this);
@@ -310,7 +315,7 @@ void MacFinderWindow::CreateChildControls() {
         m_hwnd, reinterpret_cast<HMENU>(1003), hInst, nullptr);
     SendMessageW(m_searchEdit, WM_SETFONT, reinterpret_cast<WPARAM>(m_editFont), TRUE);
     SendMessageW(m_searchEdit, EM_SETCUEBANNER, TRUE,
-                 reinterpret_cast<LPARAM>(L"\u641c\u7d22\u2026"));  // 搜索…
+                 reinterpret_cast<LPARAM>(maci18n::T(L"Search\u2026", L"Rechercher\u2026", L"\u641c\u7d22\u2026")));
     SetWindowLongPtrW(m_searchEdit, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     m_origSearchProc = reinterpret_cast<WNDPROC>(
         SetWindowLongPtrW(m_searchEdit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(SearchEditProc)));
@@ -670,14 +675,17 @@ void MacFinderWindow::ComputeGeometry(float winW, float winH) {
 
     m_breadcrumbs.clear();
     if (const auto* tab = ActiveTab()) {
+        const maci18n::UiLang lang = maci18n::GetUiLang();
+        PCWSTR thisPcLbl = maci18n::Pick(lang, L"This PC", L"Ce PC", L"\u6b64\u7535\u8111");
+        PCWSTR binLbl = maci18n::Pick(lang, L"Recycle Bin", L"Corbeille", L"\u56de\u6536\u7ad9");
         std::wstring p = tab->currentPath;
         if (IsVirtualThisPc(p)) {
-            m_breadcrumbs.push_back({L"\u6b64\u7535\u8111", kPathThisPc, {}});
+            m_breadcrumbs.push_back({thisPcLbl, kPathThisPc, {}});
         } else if (IsVirtualRecycleBin(p)) {
-            m_breadcrumbs.push_back({L"\u6b64\u7535\u8111", kPathThisPc, {}});
-            m_breadcrumbs.push_back({L"\u56de\u6536\u7ad9", kPathRecycleBin, {}});
+            m_breadcrumbs.push_back({thisPcLbl, kPathThisPc, {}});
+            m_breadcrumbs.push_back({binLbl, kPathRecycleBin, {}});
         } else {
-            m_breadcrumbs.push_back({L"\u6b64\u7535\u8111", kPathThisPc, {}});
+            m_breadcrumbs.push_back({thisPcLbl, kPathThisPc, {}});
             std::wstring norm = NormalizeDirectoryPath(p);
             size_t pos = 0;
             if (norm.size() >= 3 && norm[1] == L':') {
@@ -1029,10 +1037,12 @@ void MacFinderWindow::RenderChrome(HDC targetDc) {
         rt->DrawTextW(&searchGlyph, 1, m_fontGlyph11.Get(), iconR, brush.Get());
     }
 
-    // Left Liquid Glass Sidebar: 常用 + 设备与驱动器
+    // Left Liquid Glass Sidebar: Favorites + Devices & Drives
+    const maci18n::UiLang lang = maci18n::GetUiLang();
     {
         brush->SetColor(macui::kTextMutedD2D());
-        rt->DrawTextW(L"\u5e38\u7528", 2, m_fontUi11.Get(),
+        PCWSTR favHdr = maci18n::Pick(lang, L"Favorites", L"Favoris", L"\u5e38\u7528");
+        rt->DrawTextW(favHdr, static_cast<UINT32>(wcslen(favHdr)), m_fontUi11.Get(),
                       D2D1::RectF(16.0f, kTopChromeH + 10.0f, kSidebarW - 12.0f, kTopChromeH + 30.0f),
                       brush.Get());
 
@@ -1059,7 +1069,12 @@ void MacFinderWindow::RenderChrome(HDC targetDc) {
         if (!m_drives.empty() && !m_placeRects.empty()) {
             float drvHdrTop = m_placeRects.back().bottom + 14.0f;
             brush->SetColor(macui::kTextMutedD2D());
-            rt->DrawTextW(L"\u8bbe\u5907\u4e0e\u9a71\u52a8\u5668", 6, m_fontUi11.Get(),
+            PCWSTR drvHdr = maci18n::Pick(
+                lang,
+                L"Devices & Drives",
+                L"P\u00e9riph\u00e9riques et lecteurs",
+                L"\u8bbe\u5907\u4e0e\u9a71\u52a8\u5668");
+            rt->DrawTextW(drvHdr, static_cast<UINT32>(wcslen(drvHdr)), m_fontUi11.Get(),
                           D2D1::RectF(16.0f, drvHdrTop, kSidebarW - 12.0f, drvHdrTop + 20.0f),
                           brush.Get());
 
@@ -1101,7 +1116,8 @@ void MacFinderWindow::RenderChrome(HDC targetDc) {
                         : (usedRatio > 0.78 ? macui::kDiskOrangeD2D() : macui::kAccentD2D()));
                     rt->FillRoundedRectangle(D2D1::RoundedRect(fill, 1.5f, 1.5f), brush.Get());
 
-                    std::wstring freeText = macui::FormatBytesZh(m_drives[i].freeBytes) + L" \u53ef\u7528";
+                    std::wstring freeText = macui::FormatBytesZh(m_drives[i].freeBytes) +
+                                             maci18n::Pick(lang, L" free", L" libres", L" \u53ef\u7528");
                     brush->SetColor(macui::kTextMutedD2D());
                     rt->DrawTextW(freeText.c_str(), static_cast<UINT32>(freeText.size()),
                                   m_fontUi11.Get(),
@@ -1126,7 +1142,12 @@ void MacFinderWindow::RenderChrome(HDC targetDc) {
         if (m_previewPath.empty()) {
             brush->SetColor(macui::kTextMutedD2D());
             m_fontUi12->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            rt->DrawTextW(L"\u9009\u62e9\u56fe\u7247\u6216\u6587\u4ef6\u4ee5\u9884\u89c8", 10,
+            PCWSTR emptyPv = maci18n::Pick(
+                lang,
+                L"Select an image or file to preview",
+                L"S\u00e9lectionnez une image ou un fichier",
+                L"\u9009\u62e9\u56fe\u7247\u6216\u6587\u4ef6\u4ee5\u9884\u89c8");
+            rt->DrawTextW(emptyPv, static_cast<UINT32>(wcslen(emptyPv)),
                           m_fontUi12.Get(),
                           D2D1::RectF(pvLeft + 16.0f, pvTop + 40.0f, winW - 16.0f, pvTop + 100.0f),
                           brush.Get());
@@ -1167,7 +1188,9 @@ void MacFinderWindow::RenderChrome(HDC targetDc) {
                                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
                 }
             } else {
-                PCWSTR msg = m_previewLoading ? L"\u6b63\u5728\u52a0\u8f7d\u9884\u89c8\u2026" : L"\u6682\u65e0\u7f29\u7565\u56fe";
+                PCWSTR msg = m_previewLoading
+                    ? maci18n::Pick(lang, L"Loading preview\u2026", L"Chargement\u2026", L"\u6b63\u5728\u52a0\u8f7d\u9884\u89c8\u2026")
+                    : maci18n::Pick(lang, L"No thumbnail", L"Aucun aper\u00e7u", L"\u6682\u65e0\u7f29\u7565\u56fe");
                 brush->SetColor(macui::kTextMutedD2D());
                 m_fontUi12->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                 rt->DrawTextW(msg, static_cast<UINT32>(wcslen(msg)), m_fontUi12.Get(), imgBox, brush.Get());
@@ -1193,14 +1216,17 @@ void MacFinderWindow::RenderChrome(HDC targetDc) {
                               D2D1::RectF(pvLeft + pad + 64.0f, my, winW - pad, my + 18.0f), brush.Get());
                 my += 20.0f;
             };
-            drawMetaRow(L"\u7c7b\u578b", m_previewItemMeta.typeLabel);
+            drawMetaRow(maci18n::Pick(lang, L"Type", L"Type", L"\u7c7b\u578b"), m_previewItemMeta.typeLabel);
             if (m_previewOrigW > 0 && m_previewOrigH > 0) {
-                drawMetaRow(L"\u5c3a\u5bf8", std::to_wstring(m_previewOrigW) + L" \u00d7 " + std::to_wstring(m_previewOrigH));
+                drawMetaRow(maci18n::Pick(lang, L"Dimensions", L"Dimensions", L"\u5c3a\u5bf8"),
+                            std::to_wstring(m_previewOrigW) + L" \u00d7 " + std::to_wstring(m_previewOrigH));
             }
             if (!m_previewItemMeta.isDir) {
-                drawMetaRow(L"\u5927\u5c0f", macui::FormatBytesZh(m_previewItemMeta.sizeBytes));
+                drawMetaRow(maci18n::Pick(lang, L"Size", L"Taille", L"\u5927\u5c0f"),
+                            macui::FormatBytesZh(m_previewItemMeta.sizeBytes));
             }
-            drawMetaRow(L"\u4fee\u6539\u65e5\u671f", macui::FormatFileTimeZh(m_previewItemMeta.modifiedTime));
+            drawMetaRow(maci18n::Pick(lang, L"Modified", L"Modifi\u00e9", L"\u4fee\u6539\u65e5\u671f"),
+                        macui::FormatFileTimeZh(m_previewItemMeta.modifiedTime));
         }
     }
 
@@ -1208,7 +1234,14 @@ void MacFinderWindow::RenderChrome(HDC targetDc) {
     {
         const size_t totalCount = tab ? tab->visibleIndices.size() : 0;
         const auto selected = GetSelectedItems();
-        std::wstring status = L"\u5171 " + std::to_wstring(totalCount) + L" \u4e2a\u9879\u76ee";
+        std::wstring status;
+        if (lang == maci18n::UiLang::Zh) {
+            status = L"\u5171 " + std::to_wstring(totalCount) + L" \u4e2a\u9879\u76ee";
+        } else if (lang == maci18n::UiLang::Fr) {
+            status = std::to_wstring(totalCount) + (totalCount <= 1 ? L" \u00e9l\u00e9ment" : L" \u00e9l\u00e9ments");
+        } else {
+            status = std::to_wstring(totalCount) + (totalCount == 1 ? L" item" : L" items");
+        }
         if (!selected.empty()) {
             uint64_t selBytes = 0;
             bool anyFile = false;
@@ -1218,7 +1251,14 @@ void MacFinderWindow::RenderChrome(HDC targetDc) {
                     anyFile = true;
                 }
             }
-            status += L"   \u00b7   \u5df2\u9009 " + std::to_wstring(selected.size()) + L" \u9879";
+            if (lang == maci18n::UiLang::Zh) {
+                status += L"   \u00b7   \u5df2\u9009 " + std::to_wstring(selected.size()) + L" \u9879";
+            } else if (lang == maci18n::UiLang::Fr) {
+                status += L"   \u00b7   " + std::to_wstring(selected.size()) +
+                          (selected.size() <= 1 ? L" s\u00e9lectionn\u00e9" : L" s\u00e9lectionn\u00e9s");
+            } else {
+                status += L"   \u00b7   " + std::to_wstring(selected.size()) + L" selected";
+            }
             if (anyFile || selBytes > 0) {
                 status += L" (" + macui::FormatBytesZh(selBytes) + L")";
             }
@@ -1226,12 +1266,24 @@ void MacFinderWindow::RenderChrome(HDC targetDc) {
         if (tab && IsRealDirectoryPath(tab->currentPath)) {
             ULARGE_INTEGER freeB{};
             if (GetDiskFreeSpaceExW(tab->currentPath.c_str(), &freeB, nullptr, nullptr)) {
-                status += L"   \u00b7   \u53ef\u7528 " + macui::FormatBytesZh(freeB.QuadPart);
+                if (lang == maci18n::UiLang::Zh) {
+                    status += L"   \u00b7   \u53ef\u7528 " + macui::FormatBytesZh(freeB.QuadPart);
+                } else if (lang == maci18n::UiLang::Fr) {
+                    status += L"   \u00b7   " + macui::FormatBytesZh(freeB.QuadPart) + L" libres";
+                } else {
+                    status += L"   \u00b7   " + macui::FormatBytesZh(freeB.QuadPart) + L" free";
+                }
             }
         }
         if (tab && tab->viewMode == ViewMode::Grid) {
             int px = static_cast<int>(kGridZoomDips[std::clamp(m_gridZoomIdx, 0, kGridZoomCount - 1)]);
-            status += L"   \u00b7   \u7f29\u7565\u56fe " + std::to_wstring(px) + L"px (Ctrl+\u6eda\u8f6e)";
+            if (lang == maci18n::UiLang::Zh) {
+                status += L"   \u00b7   \u7f29\u7565\u56fe " + std::to_wstring(px) + L"px (Ctrl+\u6eda\u8f6e)";
+            } else if (lang == maci18n::UiLang::Fr) {
+                status += L"   \u00b7   Miniatures " + std::to_wstring(px) + L"px (Ctrl+Molette)";
+            } else {
+                status += L"   \u00b7   Thumbnails " + std::to_wstring(px) + L"px (Ctrl+Wheel)";
+            }
         }
 
         brush->SetColor(macui::kTextSecondaryD2D());
@@ -1422,24 +1474,25 @@ void MacFinderWindow::SetupListViewColumns(bool force) {
     }
 
     if (force || schema != m_colSchema) {
+        const maci18n::UiLang lang = maci18n::GetUiLang();
         while (ListView_DeleteColumn(m_list, 0)) {}
         struct ColSpec { PCWSTR title; int dipWidth; int fmt; };
         ColSpec cols[4]{};
         if (schema == ColSchema::ThisPc) {
-            cols[0] = {L"\u540d\u79f0", 240, LVCFMT_LEFT};
-            cols[1] = {L"\u7c7b\u578b", 130, LVCFMT_LEFT};
-            cols[2] = {L"\u603b\u5927\u5c0f", 120, LVCFMT_RIGHT};
-            cols[3] = {L"\u53ef\u7528\u7a7a\u95f4", 220, LVCFMT_LEFT};
+            cols[0] = {maci18n::Pick(lang, L"Name", L"Nom", L"\u540d\u79f0"), 240, LVCFMT_LEFT};
+            cols[1] = {maci18n::Pick(lang, L"Type", L"Type", L"\u7c7b\u578b"), 130, LVCFMT_LEFT};
+            cols[2] = {maci18n::Pick(lang, L"Total Size", L"Taille totale", L"\u603b\u5927\u5c0f"), 120, LVCFMT_RIGHT};
+            cols[3] = {maci18n::Pick(lang, L"Free Space", L"Espace libre", L"\u53ef\u7528\u7a7a\u95f4"), 220, LVCFMT_LEFT};
         } else if (schema == ColSchema::RecycleBin) {
-            cols[0] = {L"\u540d\u79f0", 240, LVCFMT_LEFT};
-            cols[1] = {L"\u539f\u4f4d\u7f6e", 260, LVCFMT_LEFT};
-            cols[2] = {L"\u5220\u9664\u65e5\u671f", 150, LVCFMT_LEFT};
-            cols[3] = {L"\u5927\u5c0f", 100, LVCFMT_RIGHT};
+            cols[0] = {maci18n::Pick(lang, L"Name", L"Nom", L"\u540d\u79f0"), 240, LVCFMT_LEFT};
+            cols[1] = {maci18n::Pick(lang, L"Original Location", L"Emplacement d'origine", L"\u539f\u4f4d\u7f6e"), 260, LVCFMT_LEFT};
+            cols[2] = {maci18n::Pick(lang, L"Date Deleted", L"Date de suppression", L"\u5220\u9664\u65e5\u671f"), 150, LVCFMT_LEFT};
+            cols[3] = {maci18n::Pick(lang, L"Size", L"Taille", L"\u5927\u5c0f"), 100, LVCFMT_RIGHT};
         } else {
-            cols[0] = {L"\u540d\u79f0", 330, LVCFMT_LEFT};
-            cols[1] = {L"\u4fee\u6539\u65e5\u671f", 148, LVCFMT_LEFT};
-            cols[2] = {L"\u7c7b\u578b", 148, LVCFMT_LEFT};
-            cols[3] = {L"\u5927\u5c0f", 106, LVCFMT_RIGHT};
+            cols[0] = {maci18n::Pick(lang, L"Name", L"Nom", L"\u540d\u79f0"), 330, LVCFMT_LEFT};
+            cols[1] = {maci18n::Pick(lang, L"Date Modified", L"Modifi\u00e9 le", L"\u4fee\u6539\u65e5\u671f"), 148, LVCFMT_LEFT};
+            cols[2] = {maci18n::Pick(lang, L"Type", L"Type", L"\u7c7b\u578b"), 148, LVCFMT_LEFT};
+            cols[3] = {maci18n::Pick(lang, L"Size", L"Taille", L"\u5927\u5c0f"), 106, LVCFMT_RIGHT};
         }
         for (int i = 0; i < 4; i++) {
             LVCOLUMNW lvc{};
@@ -2072,6 +2125,19 @@ void MacFinderWindow::CompressSelectionToZip() {
     }).detach();
 }
 
+void MacFinderWindow::ExtractArchiveSelection(const std::wstring& archivePath, const std::wstring& destDir) {
+    if (archivePath.empty() || !IsRealDirectoryPath(destDir)) return;
+    std::wstring dir = NormalizeDirectoryPath(destDir);
+    HWND owner = m_hwnd;
+    std::thread([owner, archivePath, dir]() {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        if (ExtractArchiveHere(owner, archivePath, dir) && owner && IsWindow(owner)) {
+            PostMessageW(owner, WM_APP_DIR_CHANGED, 0, 0);
+        }
+        CoUninitialize();
+    }).detach();
+}
+
 void MacFinderWindow::ShowSelectionProperties() {
     auto sel = GetSelectedItems();
     if (sel.empty()) return;
@@ -2088,69 +2154,268 @@ void MacFinderWindow::ShowContextMenuAt(POINT screenPt) {
     m_thumbGen.fetch_add(1, std::memory_order_release);
     m_previewGen.fetch_add(1, std::memory_order_release);
 
-    bool invoked = false;
-    bool renameRequested = false;
-    bool compressRequested = false;
     auto sel = GetSelectedItems();
     // Keep a copy: the tab data can be reloaded while the modal menu runs.
     const std::wstring currentDir = tab->currentPath;
     if (!sel.empty()) {
-        ShowNativeShellContextMenu(m_hwnd, currentDir, sel, screenPt,
-                                   &invoked, &renameRequested, &compressRequested);
+        ShowItemMenuAt(sel, currentDir, screenPt);
     } else {
         ShowEmptyAreaMenuAt(screenPt);
     }
 
     m_inContextMenu = false;
-    if (compressRequested) {
-        CompressSelectionToZip();
-    } else if (renameRequested) {
-        RenameSelection();
-    } else if (invoked || m_pendingDirRefresh) {
+    if (m_pendingDirRefresh) {
         m_pendingDirRefresh = false;
         RefreshCurrent();
+    }
+}
+
+void MacFinderWindow::ShowItemMenuAt(const std::vector<FinderItem>& sel, const std::wstring& currentDir, POINT screenPt) {
+    if (sel.empty()) return;
+
+    enum ItemCmd {
+        kItemOpen = 1,
+        kItemOpenNewTab,
+        kItemOpenAdmin,
+        kItemOpenWith,
+        kItemOpenTerminal,
+        kItemCut,
+        kItemCopy,
+        kItemPasteIntoFolder,
+        kItemPasteShortcutIntoFolder,
+        kItemCopyPath,
+        kItemCompressZip,
+        kItemExtractHere,
+        kItemXiaomiShare,
+        kItemDefenderScan,
+        kItemRename,
+        kItemDelete,
+        kItemShowExplorer,
+        kItemProperties,
+        kItemRestore,
+        kItemDeletePerm,
+        kItemEmptyBin,
+    };
+
+    const maci18n::UiLang lang = maci18n::GetUiLang();
+    const bool single = (sel.size() == 1);
+    const FinderItem& lead = sel.front();
+    const bool isBin = IsVirtualRecycleBin(currentDir);
+    const bool isThisPc = IsVirtualThisPc(currentDir) || lead.isDrive;
+    std::vector<std::wstring> paths;
+    paths.reserve(sel.size());
+    for (const auto& it : sel) {
+        if (!it.fullPath.empty()) paths.push_back(it.fullPath);
+    }
+    const bool hasXiaomi = !paths.empty() && shellact::IsXiaomiShareAvailable();
+    const bool hasDefender = !paths.empty() && shellact::IsMicrosoftDefenderScanAvailable();
+
+    std::vector<macui::GlassMenuItem> items;
+    if (isBin) {
+        items.push_back({kItemRestore, maci18n::Pick(lang, L"Restore", L"Restaurer", L"\u8fd8\u539f"), L"", false, true, false, true, false});
+        items.push_back({kItemDeletePerm, maci18n::Pick(lang, L"Delete permanently", L"Supprimer d\u00e9finitivement", L"\u6c38\u4e45\u5220\u9664"), L"", false, true, false, false, true});
+        items.push_back({0, L"", L"", true});
+        items.push_back({kItemEmptyBin, maci18n::Pick(lang, L"Empty Recycle Bin", L"Vider la Corbeille", L"\u6e05\u7a7a\u56de\u6536\u7ad9"), L"", false, true, false, false, true});
+    } else if (isThisPc) {
+        items.push_back({kItemOpen, maci18n::Pick(lang, L"Open", L"Ouvrir", L"\u6253\u5f00"), L"", false, true, false, true, false});
+        if (single && !lead.fullPath.empty()) {
+            items.push_back({kItemOpenNewTab, maci18n::Pick(lang, L"Open in new tab", L"Ouvrir dans un nouvel onglet", L"\u5728\u65b0\u6807\u7b7e\u9875\u4e2d\u6253\u5f00")});
+            items.push_back({kItemOpenTerminal, maci18n::Pick(lang, L"Open in Terminal", L"Ouvrir dans le Terminal", L"\u5728\u7ec8\u7aef\u4e2d\u6253\u5f00")});
+            if (hasDefender) {
+                items.push_back({0, L"", L"", true});
+                items.push_back({kItemDefenderScan, maci18n::Pick(
+                    lang,
+                    L"Scan with Microsoft Defender\u2026",
+                    L"Analyser avec Microsoft Defender\u2026",
+                    L"\u4f7f\u7528 Microsoft Defender \u626b\u63cf\u2026")});
+            }
+            items.push_back({0, L"", L"", true});
+            items.push_back({kItemShowExplorer, maci18n::Pick(lang, L"Show in Windows Explorer", L"Afficher dans l'Explorateur Windows", L"\u5728 Windows \u8d44\u6e90\u7ba1\u7406\u5668\u4e2d\u663e\u793a")});
+            items.push_back({kItemProperties, maci18n::Pick(lang, L"Properties", L"Propri\u00e9t\u00e9s", L"\u5c5e\u6027"), L"Alt+Enter"});
+        }
+    } else {
+        items.push_back({kItemOpen, maci18n::Pick(lang, L"Open", L"Ouvrir", L"\u6253\u5f00"), L"", false, true, false, true, false});
+        if (single && lead.isDir) {
+            items.push_back({kItemOpenNewTab, maci18n::Pick(lang, L"Open in new tab", L"Ouvrir dans un nouvel onglet", L"\u5728\u65b0\u6807\u7b7e\u9875\u4e2d\u6253\u5f00")});
+            items.push_back({kItemOpenTerminal, maci18n::Pick(lang, L"Open in Terminal", L"Ouvrir dans le Terminal", L"\u5728\u7ec8\u7aef\u4e2d\u6253\u5f00")});
+        } else if (single && !lead.isDir) {
+            if (IsExecutableExt(lead.fullPath)) {
+                items.push_back({kItemOpenAdmin, maci18n::Pick(lang, L"Run as administrator", L"Ex\u00e9cuter en tant qu'administrateur", L"\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u8fd0\u884c")});
+            }
+            items.push_back({kItemOpenWith, maci18n::Pick(lang, L"Open with\u2026", L"Ouvrir avec\u2026", L"\u6253\u5f00\u65b9\u5f0f\u2026")});
+        }
+        items.push_back({0, L"", L"", true});
+        items.push_back({kItemCut, maci18n::Pick(lang, L"Cut", L"Couper", L"\u526a\u5207"), L"Ctrl+X"});
+        items.push_back({kItemCopy, maci18n::Pick(lang, L"Copy", L"Copier", L"\u590d\u5236"), L"Ctrl+C"});
+        if (single && lead.isDir) {
+            items.push_back({kItemPasteIntoFolder, maci18n::Pick(lang, L"Paste into folder", L"Coller dans le dossier", L"\u7c98\u8d34\u5230\u6b64\u6587\u4ef6\u5939"),
+                             L"Ctrl+V", false, HasClipboardFiles()});
+            items.push_back({kItemPasteShortcutIntoFolder, maci18n::Pick(
+                lang, L"Paste shortcut into folder", L"Coller le raccourci dans le dossier", L"\u5c06\u5feb\u6377\u65b9\u5f0f\u7c98\u8d34\u5230\u6b64\u6587\u4ef6\u5939"),
+                L"", false, shellact::CanPasteShortcutFromClipboard(m_hwnd)});
+        }
+        items.push_back({kItemCopyPath, maci18n::Pick(lang, L"Copy as path", L"Copier en tant que chemin", L"\u590d\u5236\u6587\u4ef6\u8def\u5f84")});
+        items.push_back({0, L"", L"", true});
+        if (single && !lead.isDir && IsArchiveExt(lead.fullPath)) {
+            items.push_back({kItemExtractHere, maci18n::Pick(lang, L"Extract here", L"Extraire ici", L"\u89e3\u538b\u5230\u6b64\u5904")});
+        }
+        items.push_back({kItemCompressZip, maci18n::Pick(lang, L"Compress to ZIP file", L"Compresser au format ZIP", L"\u538b\u7f29\u4e3a ZIP \u6587\u4ef6")});
+        if (hasXiaomi) {
+            items.push_back({kItemXiaomiShare, maci18n::Pick(
+                lang,
+                L"Send with Xiaomi Share",
+                L"Envoyer avec Xiaomi Share",
+                L"\u4f7f\u7528\u5c0f\u7c73\u4e92\u4f20\u53d1\u9001")});
+        }
+        if (hasDefender) {
+            items.push_back({kItemDefenderScan, maci18n::Pick(
+                lang,
+                L"Scan with Microsoft Defender\u2026",
+                L"Analyser avec Microsoft Defender\u2026",
+                L"\u4f7f\u7528 Microsoft Defender \u626b\u63cf\u2026")});
+        }
+        items.push_back({0, L"", L"", true});
+        if (single) {
+            items.push_back({kItemRename, maci18n::Pick(lang, L"Rename", L"Renommer", L"\u91cd\u547d\u540d"), L"F2"});
+        }
+        items.push_back({kItemDelete, maci18n::Pick(lang, L"Delete", L"Supprimer", L"\u5220\u9664"),
+                         maci18n::Pick(lang, L"Del", L"Suppr", L"Del"), false, true, false, false, true});
+        if (single) {
+            items.push_back({0, L"", L"", true});
+            items.push_back({kItemShowExplorer, maci18n::Pick(lang, L"Show in Windows Explorer", L"Afficher dans l'Explorateur Windows", L"\u5728 Windows \u8d44\u6e90\u7ba1\u7406\u5668\u4e2d\u663e\u793a")});
+            items.push_back({kItemProperties, maci18n::Pick(lang, L"Properties", L"Propri\u00e9t\u00e9s", L"\u5c5e\u6027"),
+                             maci18n::Pick(lang, L"Alt+Enter", L"Alt+Entr\u00e9e", L"Alt+Enter")});
+        }
+    }
+
+    int cmd = macui::ShowMacGlassMenu(m_hwnd, screenPt, items);
+
+    switch (cmd) {
+        case kItemOpen:
+            OpenSelection();
+            break;
+        case kItemOpenNewTab:
+            if (single && !lead.fullPath.empty()) AddTab(lead.fullPath, true);
+            break;
+        case kItemOpenAdmin:
+            if (single && !lead.fullPath.empty()) OpenItemAsAdmin(lead.fullPath);
+            break;
+        case kItemOpenWith:
+            if (single && !lead.fullPath.empty()) OpenWithDialog(lead.fullPath);
+            break;
+        case kItemOpenTerminal:
+            if (single && !lead.fullPath.empty()) OpenPathInTerminal(lead.fullPath);
+            break;
+        case kItemCut:
+            CopySelection(true);
+            break;
+        case kItemCopy:
+            CopySelection(false);
+            break;
+        case kItemPasteIntoFolder:
+            if (single && lead.isDir && PasteClipboardFiles(m_hwnd, lead.fullPath)) {
+                m_pendingDirRefresh = true;
+            }
+            break;
+        case kItemPasteShortcutIntoFolder:
+            if (single && lead.isDir && shellact::PasteShortcutsFromClipboard(m_hwnd, lead.fullPath)) {
+                m_pendingDirRefresh = true;
+            }
+            break;
+        case kItemCopyPath:
+            CopyPathsAsTextToClipboard(m_hwnd, paths);
+            break;
+        case kItemCompressZip:
+            CompressSelectionToZip();
+            break;
+        case kItemExtractHere:
+            if (single && !lead.fullPath.empty()) ExtractArchiveSelection(lead.fullPath, currentDir);
+            break;
+        case kItemXiaomiShare:
+            if (!paths.empty()) shellact::InvokeXiaomiShareAsync(paths);
+            break;
+        case kItemDefenderScan:
+            if (!paths.empty()) shellact::InvokeMicrosoftDefenderScanAsync(paths);
+            break;
+        case kItemRename:
+            if (single) RenameSelection();
+            break;
+        case kItemDelete:
+            DeleteSelection((GetKeyState(VK_SHIFT) & 0x8000) != 0);
+            break;
+        case kItemShowExplorer:
+            if (single && !lead.fullPath.empty()) ShowInStockExplorerSelect(lead.fullPath);
+            break;
+        case kItemProperties:
+            if (single && !lead.fullPath.empty()) ShowItemProperties(m_hwnd, lead.fullPath);
+            break;
+        case kItemRestore:
+            if (InvokeRecycleBinVerb(m_hwnd, sel, "undelete")) {
+                m_pendingDirRefresh = true;
+            }
+            break;
+        case kItemDeletePerm:
+            if (InvokeRecycleBinVerb(m_hwnd, sel, "delete")) {
+                m_pendingDirRefresh = true;
+            }
+            break;
+        case kItemEmptyBin:
+            if (EmptyRecycleBin(m_hwnd)) {
+                m_pendingDirRefresh = true;
+            }
+            break;
     }
 }
 
 void MacFinderWindow::ShowEmptyAreaMenuAt(POINT screenPt) {
     FinderTab* tab = ActiveTab();
     if (!tab) return;
-    HMENU hMenu = CreatePopupMenu();
-    if (!hMenu) return;
 
+    const maci18n::UiLang lang = maci18n::GetUiLang();
     const bool realDir = IsRealDirectoryPath(tab->currentPath);
     const bool isBin = IsVirtualRecycleBin(tab->currentPath);
 
+    std::vector<macui::GlassMenuItem> items;
     if (realDir) {
-        AppendMenuW(hMenu, MF_STRING, kCmdNewFolder, L"\u65b0\u5efa\u6587\u4ef6\u5939");
-        AppendMenuW(hMenu, MF_STRING, kCmdNewTextFile, L"\u65b0\u5efa\u6587\u672c\u6587\u6863");
-        AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-        UINT pasteFlags = HasClipboardFiles() ? MF_STRING : (MF_STRING | MF_GRAYED);
-        AppendMenuW(hMenu, pasteFlags, kCmdPaste, L"\u7c98\u8d34");
-        AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+        items.push_back({kCmdNewFolder, maci18n::Pick(
+            lang, L"New folder", L"Nouveau dossier", L"\u65b0\u5efa\u6587\u4ef6\u5939")});
+        items.push_back({kCmdNewTextFile, maci18n::Pick(
+            lang, L"New text document", L"Nouveau document texte", L"\u65b0\u5efa\u6587\u672c\u6587\u6863")});
+        items.push_back({0, L"", L"", true});
+        items.push_back({kCmdPaste, maci18n::Pick(
+            lang, L"Paste", L"Coller", L"\u7c98\u8d34"), L"Ctrl+V", false, HasClipboardFiles()});
+        items.push_back({kCmdPasteShortcut, maci18n::Pick(
+            lang, L"Paste shortcut", L"Coller le raccourci", L"\u7c98\u8d34\u5feb\u6377\u65b9\u5f0f"),
+            L"", false, shellact::CanPasteShortcutFromClipboard(m_hwnd)});
+        items.push_back({0, L"", L"", true});
     } else if (isBin) {
-        AppendMenuW(hMenu, tab->items.empty() ? (MF_STRING | MF_GRAYED) : MF_STRING,
-                    kCmdEmptyRecycleBin, L"\u6e05\u7a7a\u56de\u6536\u7ad9");
-        AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+        items.push_back({kCmdEmptyRecycleBin, maci18n::Pick(
+            lang, L"Empty Recycle Bin", L"Vider la Corbeille", L"\u6e05\u7a7a\u56de\u6536\u7ad9"),
+            L"", false, !tab->items.empty(), false, false, true});
+        items.push_back({0, L"", L"", true});
     }
 
-    AppendMenuW(hMenu, MF_STRING, kCmdRefresh, L"\u5237\u65b0 (F5)");
-    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(hMenu, MF_STRING | (tab->viewMode == ViewMode::Details ? MF_CHECKED : 0),
-                kCmdViewDetails, L"\u8be6\u7ec6\u4fe1\u606f\u89c6\u56fe");
-    AppendMenuW(hMenu, MF_STRING | (tab->viewMode == ViewMode::Grid ? MF_CHECKED : 0),
-                kCmdViewGrid, L"\u5927\u56fe\u6807\u9884\u89c8\u89c6\u56fe");
-    AppendMenuW(hMenu, MF_STRING | (tab->showHidden ? MF_CHECKED : 0),
-                kCmdToggleHidden, L"\u663e\u793a\u9690\u85cf\u9879\u76ee (Ctrl+H)");
-    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+    items.push_back({kCmdRefresh, maci18n::Pick(
+        lang, L"Refresh", L"Actualiser", L"\u5237\u65b0"), L"F5"});
+    items.push_back({0, L"", L"", true});
+    items.push_back({kCmdViewDetails, maci18n::Pick(
+        lang, L"Details view", L"Vue D\u00e9tails", L"\u8be6\u7ec6\u4fe1\u606f\u89c6\u56fe"),
+        L"", false, true, tab->viewMode == ViewMode::Details});
+    items.push_back({kCmdViewGrid, maci18n::Pick(
+        lang, L"Large icons view", L"Vue Grandes ic\u00f4nes", L"\u5927\u56fe\u6807\u9884\u89c8\u89c6\u56fe"),
+        L"", false, true, tab->viewMode == ViewMode::Grid});
+    items.push_back({kCmdToggleHidden, maci18n::Pick(
+        lang, L"Show hidden items", L"Afficher les \u00e9l\u00e9ments cach\u00e9s", L"\u663e\u793a\u9690\u85cf\u9879\u76ee"),
+        L"Ctrl+H", false, true, tab->showHidden});
+    items.push_back({0, L"", L"", true});
     if (realDir) {
-        AppendMenuW(hMenu, MF_STRING, kCmdOpenTerminal, L"\u5728\u6b64\u5904\u6253\u5f00\u7ec8\u7aef");
+        items.push_back({kCmdOpenTerminal, maci18n::Pick(
+            lang, L"Open in Terminal", L"Ouvrir dans le Terminal", L"\u5728\u6b64\u5904\u6253\u5f00\u7ec8\u7aef")});
     }
-    AppendMenuW(hMenu, MF_STRING, kCmdOpenExplorer, L"\u5728 Windows \u8d44\u6e90\u7ba1\u7406\u5668\u4e2d\u6253\u5f00");
+    items.push_back({kCmdOpenExplorer, maci18n::Pick(
+        lang, L"Open in Windows Explorer", L"Ouvrir dans l'Explorateur Windows", L"\u5728 Windows \u8d44\u6e90\u7ba1\u7406\u5668\u4e2d\u6253\u5f00")});
 
-    UINT cmd = TrackPopupMenuEx(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
-                                screenPt.x, screenPt.y, m_hwnd, nullptr);
-    DestroyMenu(hMenu);
+    int cmd = macui::ShowMacGlassMenu(m_hwnd, screenPt, items);
 
     tab = ActiveTab();
     if (!tab) return;
@@ -2159,6 +2424,12 @@ void MacFinderWindow::ShowEmptyAreaMenuAt(POINT screenPt) {
         case kCmdNewFolder: CreateFolderAndRename(); break;
         case kCmdNewTextFile: CreateTextFileAndSelect(); break;
         case kCmdPaste: PasteIntoCurrent(); break;
+        case kCmdPasteShortcut:
+            if (IsRealDirectoryPath(tab->currentPath) &&
+                shellact::PasteShortcutsFromClipboard(m_hwnd, tab->currentPath)) {
+                RefreshCurrent();
+            }
+            break;
         case kCmdRefresh: RefreshCurrent(); break;
         case kCmdViewDetails: ApplyViewMode(ViewMode::Details); RenderChrome(); break;
         case kCmdViewGrid: ApplyViewMode(ViewMode::Grid); RenderChrome(); break;
@@ -2340,6 +2611,22 @@ LRESULT CALLBACK MacFinderWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LP
 }
 
 LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == maci18n::GetLangChangedMessage()) {
+        SetWindowTextW(m_hwnd, maci18n::T(
+            L"Finder - File Manager", L"Finder - Fichiers", L"\u8bbf\u8fbe - \u6587\u4ef6\u7ba1\u7406"));
+        if (m_searchEdit) {
+            SendMessageW(m_searchEdit, EM_SETCUEBANNER, TRUE,
+                         reinterpret_cast<LPARAM>(maci18n::T(L"Search\u2026", L"Rechercher\u2026", L"\u641c\u7d22\u2026")));
+        }
+        m_places = GetSidebarPlaces();
+        for (auto& t : m_tabs) {
+            t.title = TitleForPath(t.currentPath);
+        }
+        SetupListViewColumns(true);
+        RefreshCurrent(L"", true);
+        RenderChrome();
+        return 0;
+    }
     switch (msg) {
         case WM_NCLBUTTONDBLCLK:
             if (wParam == HTCAPTION) {
@@ -2698,8 +2985,8 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                     em->dwFlags = EMF_CENTERED;
                     const FinderTab* tab = ActiveTab();
                     PCWSTR text = (tab && !tab->searchQuery.empty())
-                        ? L"\u672a\u627e\u5230\u5339\u914d\u7684\u9879\u76ee"
-                        : L"\u6b64\u6587\u4ef6\u5939\u4e3a\u7a7a";
+                        ? maci18n::T(L"No matching items found", L"Aucun \u00e9l\u00e9ment correspondant", L"\u672a\u627e\u5230\u5339\u914d\u7684\u9879\u76ee")
+                        : maci18n::T(L"This folder is empty", L"Ce dossier est vide", L"\u6b64\u6587\u4ef6\u5939\u4e3a\u7a7a");
                     wcsncpy_s(em->szMarkup, text, ARRAYSIZE(em->szMarkup) - 1);
                     return TRUE;
                 }

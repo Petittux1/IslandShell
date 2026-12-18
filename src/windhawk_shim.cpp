@@ -1,5 +1,6 @@
 #include "windhawk_shim.h"
 #include "windhawk_api.h"
+#include "mac_i18n.h"
 
 #include <shlobj.h>
 #include <shlwapi.h>
@@ -540,4 +541,13 @@ void WhShim_NotifyDockSettingsChanged() {
     if (cb) {
         cb();
     }
+}
+
+int WhShim_GetUiLang() {
+    return static_cast<int>(maci18n::GetUiLang());
+}
+
+void WhShim_BroadcastLanguageChanged() {
+    WhShim_NotifyDockSettingsChanged();
+    PostMessageW(HWND_BROADCAST, maci18n::GetLangChangedMessage(), 0, 0);
 }

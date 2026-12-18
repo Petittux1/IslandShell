@@ -86,33 +86,51 @@ int RunSupervisor(bool noStartup, bool noDock, bool enableLog) {
             break;
         }
 
-        std::wstring cmd = std::wstring(L"\"") + selfPath + L"\" --shell --supervised-child";
-        if (!firstLaunch || noStartup) cmd += L" --no-startup";
-        if (noDock) cmd += L" --no-dock";
-        if (enableLog) cmd += L" --log";
+        std::wstring childArgs = L"--shell --supervised-child";
+        if (!firstLaunch || noStartup) childArgs += L" --no-startup";
+        if (noDock) childArgs += L" --no-dock";
+        if (enableLog) childArgs += L" --log";
         firstLaunch = false;
+
+        std::wstring cmd = std::wstring(L"\"") + selfPath + L"\" " + childArgs;
 
         STARTUPINFOW si{sizeof(si)};
         PROCESS_INFORMATION pi{};
-        if (!CreateProcessW(selfPath, cmd.data(), nullptr, nullptr, FALSE,
-                            CREATE_DEFAULT_ERROR_MODE, nullptr, nullptr, &si, &pi)) {
+        HANDLE hChildProc = nullptr;
+        HANDLE hChildThread = nullptr;
+        if (CreateProcessW(selfPath, cmd.data(), nullptr, nullptr, FALSE,
+                           CREATE_DEFAULT_ERROR_MODE, nullptr, nullptr, &si, &pi)) {
+            hChildProc = pi.hProcess;
+            hChildThread = pi.hThread;
+        } else if (GetLastError() == ERROR_ELEVATION_REQUIRED) {
+            SHELLEXECUTEINFOW sei{sizeof(sei)};
+            sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+            sei.lpVerb = L"open";
+            sei.lpFile = selfPath;
+            sei.lpParameters = childArgs.c_str();
+            sei.nShow = SW_SHOWNORMAL;
+            if (ShellExecuteExW(&sei) && sei.hProcess) {
+                hChildProc = sei.hProcess;
+            }
+        }
+        if (!hChildProc) {
             LogCrashLine(L"Supervisor failed to spawn child process");
             break;
         }
 
-        HANDLE waitHandles[2] = {pi.hProcess, hStopEvt};
+        HANDLE waitHandles[2] = {hChildProc, hStopEvt};
         DWORD w = WaitForMultipleObjects(2, waitHandles, FALSE, INFINITE);
         if (w == WAIT_OBJECT_0 + 1) {
-            WaitForSingleObject(pi.hProcess, 5000);
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
+            WaitForSingleObject(hChildProc, 5000);
+            if (hChildThread) CloseHandle(hChildThread);
+            CloseHandle(hChildProc);
             break;
         }
 
         DWORD exitCode = 0;
-        GetExitCodeProcess(pi.hProcess, &exitCode);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
+        GetExitCodeProcess(hChildProc, &exitCode);
+        if (hChildThread) CloseHandle(hChildThread);
+        CloseHandle(hChildProc);
 
         if (exitCode == 0) {
             break;

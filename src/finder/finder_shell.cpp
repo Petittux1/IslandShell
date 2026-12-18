@@ -1,4 +1,5 @@
 #include "finder_shell.h"
+#include "../mac_i18n.h"
 #include "../mac_ui_theme.h"
 
 #include <ole2.h>
@@ -67,7 +68,11 @@ ExtTypeCacheEntry LookupCachedExtensionMeta(const std::wstring& extLower) {
     static std::unordered_map<std::wstring, ExtTypeCacheEntry> s_cache;
     auto it = s_cache.find(extLower);
     if (it != s_cache.end()) {
-        return it->second;
+        ExtTypeCacheEntry hit = it->second;
+        if (hit.typeLabel.empty()) {
+            hit.typeLabel = maci18n::T(L"File", L"Fichier", L"\u6587\u4ef6");
+        }
+        return hit;
     }
     ExtTypeCacheEntry entry;
     std::wstring sample = L"file" + extLower;
@@ -82,11 +87,11 @@ ExtTypeCacheEntry LookupCachedExtensionMeta(const std::wstring& extLower) {
         entry.iconIndex = sfi.iIcon;
         entry.typeLabel = sfi.szTypeName;
     }
-    if (entry.typeLabel.empty()) {
-        entry.typeLabel = L"\u6587\u4ef6";  // 文件
-    }
     if (s_cache.size() < 512) {
         s_cache.emplace(extLower, entry);
+    }
+    if (entry.typeLabel.empty()) {
+        entry.typeLabel = maci18n::T(L"File", L"Fichier", L"\u6587\u4ef6");
     }
     return entry;
 }
@@ -315,9 +320,22 @@ std::wstring GetParentNavigationPath(const std::wstring& path) {
     return norm.substr(0, pos);
 }
 
+bool IsExecutableExt(const std::wstring& nameOrPath) {
+    std::wstring ext = GetExtensionLower(nameOrPath);
+    return ext == L".exe" || ext == L".lnk" || ext == L".bat" ||
+           ext == L".cmd" || ext == L".ps1" || ext == L".msi";
+}
+
+bool IsArchiveExt(const std::wstring& nameOrPath) {
+    std::wstring ext = GetExtensionLower(nameOrPath);
+    return ext == L".zip" || ext == L".7z" || ext == L".tar" ||
+           ext == L".gz" || ext == L".tgz" || ext == L".rar";
+}
+
 std::vector<SidebarPlace> GetSidebarPlaces() {
+    const maci18n::UiLang lang = maci18n::GetUiLang();
     std::vector<SidebarPlace> places;
-    places.push_back({L"\u6b64\u7535\u8111", kPathThisPc, L'\uE770'});  // 此电脑
+    places.push_back({maci18n::Pick(lang, L"This PC", L"Ce PC", L"\u6b64\u7535\u8111"), kPathThisPc, L'\uE770'});
 
     auto addKnown = [&](PCWSTR label, REFKNOWNFOLDERID id, WCHAR glyph) {
         std::wstring p = KnownFolderPath(id);
@@ -325,13 +343,13 @@ std::vector<SidebarPlace> GetSidebarPlaces() {
             places.push_back({label, std::move(p), glyph});
         }
     };
-    addKnown(L"\u684c\u9762", FOLDERID_Desktop, L'\uE8FC');      // 桌面
-    addKnown(L"\u4e0b\u8f7d", FOLDERID_Downloads, L'\uE896');    // 下载
-    addKnown(L"\u6587\u6863", FOLDERID_Documents, L'\uE8A5');    // 文档
-    addKnown(L"\u56fe\u7247", FOLDERID_Pictures, L'\uEB9F');     // 图片
-    addKnown(L"\u97f3\u4e50", FOLDERID_Music, L'\uEC4F');        // 音乐
-    addKnown(L"\u89c6\u9891", FOLDERID_Videos, L'\uE714');       // 视频
-    places.push_back({L"\u56de\u6536\u7ad9", kPathRecycleBin, L'\uE74D'});  // 回收站
+    addKnown(maci18n::Pick(lang, L"Desktop", L"Bureau", L"\u684c\u9762"), FOLDERID_Desktop, L'\uE8FC');
+    addKnown(maci18n::Pick(lang, L"Downloads", L"T\u00e9l\u00e9chargements", L"\u4e0b\u8f7d"), FOLDERID_Downloads, L'\uE896');
+    addKnown(maci18n::Pick(lang, L"Documents", L"Documents", L"\u6587\u6863"), FOLDERID_Documents, L'\uE8A5');
+    addKnown(maci18n::Pick(lang, L"Pictures", L"Images", L"\u56fe\u7247"), FOLDERID_Pictures, L'\uEB9F');
+    addKnown(maci18n::Pick(lang, L"Music", L"Musique", L"\u97f3\u4e50"), FOLDERID_Music, L'\uEC4F');
+    addKnown(maci18n::Pick(lang, L"Videos", L"Vid\u00e9os", L"\u89c6\u9891"), FOLDERID_Videos, L'\uE714');
+    places.push_back({maci18n::Pick(lang, L"Recycle Bin", L"Corbeille", L"\u56de\u6536\u7ad9"), kPathRecycleBin, L'\uE74D'});
     return places;
 }
 
@@ -361,6 +379,8 @@ bool EnumerateDirectory(const std::wstring& path, bool showHidden, std::vector<F
         }
     }
 
+    const maci18n::UiLang lang = maci18n::GetUiLang();
+    PCWSTR folderLabel = maci18n::Pick(lang, L"Folder", L"Dossier", L"\u6587\u4ef6\u5939");
     // Pure zero-disk-seek fast pass: NO per-file SHGetFileInfo without SHGFI_USEFILEATTRIBUTES!
     out.reserve(256);
     do {
@@ -381,7 +401,7 @@ bool EnumerateDirectory(const std::wstring& path, bool showHidden, std::vector<F
 
         if (item.isDir) {
             item.sizeBytes = 0;
-            item.typeLabel = L"\u6587\u4ef6\u5939";  // 文件夹
+            item.typeLabel = folderLabel;
             item.iconIndex = s_genericDirIcon;
             item.needsAsyncIcon = (fd.dwFileAttributes & FILE_ATTRIBUTE_READONLY) != 0;
         } else {
@@ -426,21 +446,22 @@ bool EnumerateThisPc(std::vector<FinderItem>& itemsOut, std::vector<DriveInfo>& 
         ULARGE_INTEGER avail{}, total{}, freeB{};
         GetDiskFreeSpaceExW(root, &avail, &total, &freeB);
 
+        const maci18n::UiLang lang = maci18n::GetUiLang();
         WCHAR letterStr[8]{};
         swprintf_s(letterStr, L"(%c:)", static_cast<WCHAR>(L'A' + i));
         std::wstring disp = sfi.szDisplayName[0]
             ? std::wstring(sfi.szDisplayName)
             : (volName[0] ? (std::wstring(volName) + L" " + letterStr)
-                          : (std::wstring(L"\u672c\u5730\u78c1\u76d8 ") + letterStr));
+                          : (std::wstring(maci18n::Pick(lang, L"Local Disk ", L"Disque local ", L"\u672c\u5730\u78c1\u76d8 ")) + letterStr));
 
         std::wstring typeLabel;
         switch (dtype) {
-            case DRIVE_REMOVABLE: typeLabel = L"\u53ef\u79fb\u52a8\u78c1\u76d8"; break;
-            case DRIVE_FIXED:     typeLabel = L"\u672c\u5730\u78c1\u76d8"; break;
-            case DRIVE_REMOTE:    typeLabel = L"\u7f51\u7edc\u9a71\u52a8\u5668"; break;
-            case DRIVE_CDROM:     typeLabel = L"\u5149\u9a71"; break;
-            case DRIVE_RAMDISK:   typeLabel = L"RAM \u78c1\u76d8"; break;
-            default:              typeLabel = sfi.szTypeName[0] ? sfi.szTypeName : L"\u9a71\u52a8\u5668"; break;
+            case DRIVE_REMOVABLE: typeLabel = maci18n::Pick(lang, L"Removable Disk", L"Disque amovible", L"\u53ef\u79fb\u52a8\u78c1\u76d8"); break;
+            case DRIVE_FIXED:     typeLabel = maci18n::Pick(lang, L"Local Disk", L"Disque local", L"\u672c\u5730\u78c1\u76d8"); break;
+            case DRIVE_REMOTE:    typeLabel = maci18n::Pick(lang, L"Network Drive", L"Lecteur r\u00e9seau", L"\u7f51\u7edc\u9a71\u52a8\u5668"); break;
+            case DRIVE_CDROM:     typeLabel = maci18n::Pick(lang, L"CD/DVD Drive", L"Lecteur optique", L"\u5149\u9a71"); break;
+            case DRIVE_RAMDISK:   typeLabel = maci18n::Pick(lang, L"RAM Disk", L"Disque RAM", L"RAM \u78c1\u76d8"); break;
+            default:              typeLabel = sfi.szTypeName[0] ? sfi.szTypeName : maci18n::Pick(lang, L"Drive", L"Lecteur", L"\u9a71\u52a8\u5668"); break;
         }
 
         DriveInfo di;
@@ -459,7 +480,8 @@ bool EnumerateThisPc(std::vector<FinderItem>& itemsOut, std::vector<DriveInfo>& 
         item.sizeBytes = total.QuadPart;
         item.freeBytes = avail.QuadPart;
         if (total.QuadPart > 0) {
-            item.extraColumn = macui::FormatBytesZh(avail.QuadPart) + L" \u53ef\u7528 / \u5171 " +
+            item.extraColumn = macui::FormatBytesZh(avail.QuadPart) +
+                               maci18n::Pick(lang, L" free / ", L" libres / ", L" \u53ef\u7528 / \u5171 ") +
                                macui::FormatBytesZh(total.QuadPart);
         }
         item.isDir = true;
@@ -564,7 +586,9 @@ bool EnumerateRecycleBin(std::vector<FinderItem>& out) {
             }
         }
 
-        item.typeLabel = item.isDir ? L"\u6587\u4ef6\u5939" : L"\u5df2\u5220\u9664\u9879\u76ee";
+        item.typeLabel = item.isDir
+            ? maci18n::T(L"Folder", L"Dossier", L"\u6587\u4ef6\u5939")
+            : maci18n::T(L"Deleted item", L"\u00c9l\u00e9ment supprim\u00e9", L"\u5df2\u5220\u9664\u9879\u76ee");
         item.iconIndex = genericIcon;
         if (!item.name.empty()) {
             SHFILEINFOW sfi{};
@@ -1025,7 +1049,8 @@ bool ShowNativeShellContextMenu(
     // App-owned entry above the native shell verbs. Its id is outside 1..0x7FFF
     // so the native InvokeCommand path never sees it.
     constexpr UINT kCmdCompressZip = 0x9001;
-    AppendMenuW(hMenu, MF_STRING, kCmdCompressZip, L"\u538b\u7f29\u4e3a ZIP \u6587\u4ef6");
+    AppendMenuW(hMenu, MF_STRING, kCmdCompressZip,
+                maci18n::T(L"Compress to ZIP file", L"Compresser au format ZIP", L"\u538b\u7f29\u4e3a ZIP \u6587\u4ef6"));
     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
     UINT nativeStart = 2;
 
@@ -1114,74 +1139,199 @@ bool ShowNativeShellContextMenu(
 
 bool TestNativeShellContextMenu(const std::wstring& fullPath) {
     if (fullPath.empty()) return false;
+    if (GetFileAttributesW(fullPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        return true;
+    }
     UniquePidl abs;
-    if (FAILED(SHParseDisplayName(fullPath.c_str(), nullptr, abs.OutParam(), 0, nullptr)) ||
-        !abs.Valid()) {
+    return SUCCEEDED(SHParseDisplayName(fullPath.c_str(), nullptr, abs.OutParam(), 0, nullptr)) &&
+           abs.Valid();
+}
+
+bool InvokeRecycleBinVerb(HWND owner, const std::vector<FinderItem>& items, PCSTR verb) {
+    if (items.empty() || !verb || !verb[0]) return false;
+    ComPtr<IShellFolder> desktop;
+    if (FAILED(SHGetDesktopFolder(&desktop)) || !desktop) return false;
+
+    UniquePidl binPidl;
+    if (FAILED(SHGetKnownFolderIDList(FOLDERID_RecycleBinFolder, 0, nullptr, binPidl.OutParam())) ||
+        !binPidl.Valid()) {
         return false;
     }
-    ComPtr<IShellFolder> parentFolder;
-    PCUITEMID_CHILD relChild = nullptr;
-    if (FAILED(SHBindToParent(abs.Get(), IID_PPV_ARGS(&parentFolder), &relChild)) ||
-        !parentFolder || !relChild) {
+    ComPtr<IShellFolder> binFolder;
+    if (FAILED(desktop->BindToObject(binPidl.Get(), nullptr, IID_PPV_ARGS(&binFolder))) ||
+        !binFolder) {
         return false;
     }
+
+    std::vector<LPCITEMIDLIST> childPidls;
+    for (const auto& item : items) {
+        if (item.recyclePidl.Valid()) {
+            childPidls.push_back(item.recyclePidl.Get());
+        }
+    }
+    if (childPidls.empty()) return false;
+
     ComPtr<IContextMenu> cm;
-    LPCITEMIDLIST pidls[1] = {relChild};
-    if (FAILED(parentFolder->GetUIObjectOf(nullptr, 1, pidls, IID_IContextMenu, nullptr,
-                                           reinterpret_cast<void**>(cm.GetAddressOf()))) ||
+    if (FAILED(binFolder->GetUIObjectOf(
+            owner, static_cast<UINT>(childPidls.size()), childPidls.data(),
+            IID_IContextMenu, nullptr, reinterpret_cast<void**>(cm.GetAddressOf()))) ||
         !cm) {
         return false;
     }
+
     HMENU hMenu = CreatePopupMenu();
     if (!hMenu) return false;
-    HRESULT hr = cm->QueryContextMenu(hMenu, 0, 1, 0x7FFF, CMF_NORMAL | CMF_EXPLORE | CMF_CANRENAME);
-    bool hasRename = false;
+    HRESULT hr = cm->QueryContextMenu(hMenu, 0, 1, 0x7FFF, CMF_NORMAL);
+    bool ok = false;
     if (SUCCEEDED(hr)) {
-        int cnt = GetMenuItemCount(hMenu);
-        for (int i = 0; i < cnt; i++) {
-            UINT id = GetMenuItemID(hMenu, i);
-            if (id < 1 || id > 0x7FFF) continue;
-            WCHAR caption[128]{};
-            if (GetMenuStringW(hMenu, i, caption, ARRAYSIZE(caption), MF_BYPOSITION) > 0 &&
-                (wcsstr(caption, L"\u91cd\u547d\u540d") || wcsstr(caption, L"Rename"))) {
-                WCHAR vw[64]{};
-                if (SUCCEEDED(cm->GetCommandString(id - 1, GCS_VERBW, nullptr,
-                                                 reinterpret_cast<LPSTR>(vw), ARRAYSIZE(vw))) &&
-                    _wcsicmp(vw, L"rename") == 0) {
-                    hasRename = true;
-                    break;
-                }
-            }
-        }
+        CMINVOKECOMMANDINFOEX ici{};
+        ici.cbSize = sizeof(ici);
+        ici.fMask = CMIC_MASK_UNICODE;
+        ici.hwnd = owner;
+        ici.lpVerb = verb;
+        std::wstring verbW(verb, verb + strlen(verb));
+        ici.lpVerbW = verbW.c_str();
+        ici.nShow = SW_SHOWNORMAL;
+        ok = SUCCEEDED(cm->InvokeCommand(reinterpret_cast<CMINVOKECOMMANDINFO*>(&ici)));
     }
     DestroyMenu(hMenu);
-    return SUCCEEDED(hr) && hasRename;
+    return ok;
 }
 
 bool OpenItemDefault(HWND owner, const FinderItem& item) {
     if (item.isRecycleItem) {
         if (item.fullPath.empty()) return false;
-        return ShowNativeShellContextMenu(owner, kPathRecycleBin, {item}, POINT{0, 0}, nullptr);
+        return InvokeRecycleBinVerb(owner, {item}, "properties");
     }
     if (item.fullPath.empty()) return false;
-    SHELLEXECUTEINFOW sei{sizeof(sei)};
-    sei.hwnd = owner;
-    sei.lpVerb = L"open";
-    sei.lpFile = item.fullPath.c_str();
-    sei.nShow = SW_SHOWNORMAL;
-    return ShellExecuteExW(&sei) != FALSE;
+    std::wstring path = item.fullPath;
+    std::thread([path]() {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        std::wstring ext = GetExtensionLower(path);
+        const bool isShortcut = (ext == L".lnk" || ext == L".url");
+        std::wstring dir;
+        if (!isShortcut) {
+            size_t sep = path.find_last_of(L"\\/");
+            if (sep != std::wstring::npos) {
+                dir = (sep == 2 && path[1] == L':') ? path.substr(0, 3) : path.substr(0, sep);
+            }
+        }
+        SHELLEXECUTEINFOW sei{sizeof(sei)};
+        sei.fMask = SEE_MASK_HMONITOR;
+        sei.hMonitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        sei.lpVerb = L"open";
+        sei.lpFile = path.c_str();
+        sei.lpDirectory = dir.empty() ? nullptr : dir.c_str();
+        sei.nShow = SW_SHOWNORMAL;
+        ShellExecuteExW(&sei);
+        CoUninitialize();
+    }).detach();
+    return true;
 }
 
-bool ShowItemProperties(HWND owner, const std::wstring& fullPath) {
+bool OpenItemAsAdmin(const std::wstring& fullPath) {
     if (fullPath.empty()) return false;
-    SHELLEXECUTEINFOW sei{sizeof(sei)};
-    sei.cbSize = sizeof(sei);
-    sei.fMask = SEE_MASK_INVOKEIDLIST;
-    sei.hwnd = owner;
-    sei.lpVerb = L"properties";
-    sei.lpFile = fullPath.c_str();
-    sei.nShow = SW_SHOW;
-    return ShellExecuteExW(&sei) != FALSE;
+    std::thread([fullPath]() {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        std::wstring ext = GetExtensionLower(fullPath);
+        const bool isShortcut = (ext == L".lnk" || ext == L".url");
+        std::wstring dir;
+        if (!isShortcut) {
+            size_t sep = fullPath.find_last_of(L"\\/");
+            if (sep != std::wstring::npos) {
+                dir = (sep == 2 && fullPath[1] == L':') ? fullPath.substr(0, 3) : fullPath.substr(0, sep);
+            }
+        }
+        SHELLEXECUTEINFOW sei{sizeof(sei)};
+        sei.fMask = SEE_MASK_HMONITOR;
+        sei.hMonitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        sei.lpVerb = L"runas";
+        sei.lpFile = fullPath.c_str();
+        sei.lpDirectory = dir.empty() ? nullptr : dir.c_str();
+        sei.nShow = SW_SHOWNORMAL;
+        ShellExecuteExW(&sei);
+        CoUninitialize();
+    }).detach();
+    return true;
+}
+
+bool OpenWithDialog(const std::wstring& fullPath) {
+    if (fullPath.empty()) return false;
+    std::thread([fullPath]() {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        std::wstring params = L"shell32.dll,OpenAs_RunDLL " + fullPath;
+        SHELLEXECUTEINFOW sei{sizeof(sei)};
+        sei.fMask = SEE_MASK_HMONITOR;
+        sei.hMonitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        sei.lpVerb = L"open";
+        sei.lpFile = L"rundll32.exe";
+        sei.lpParameters = params.c_str();
+        sei.nShow = SW_SHOWNORMAL;
+        ShellExecuteExW(&sei);
+        CoUninitialize();
+    }).detach();
+    return true;
+}
+
+void ShowInStockExplorerSelect(const std::wstring& fullPath) {
+    if (fullPath.empty()) return;
+    std::thread([fullPath]() {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        std::wstring args = L"/select,\"" + fullPath + L"\"";
+        SHELLEXECUTEINFOW sei{sizeof(sei)};
+        sei.fMask = SEE_MASK_HMONITOR;
+        sei.hMonitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        sei.lpVerb = L"open";
+        sei.lpFile = L"explorer.exe";
+        sei.lpParameters = args.c_str();
+        sei.nShow = SW_SHOWNORMAL;
+        ShellExecuteExW(&sei);
+        CoUninitialize();
+    }).detach();
+}
+
+bool CopyPathsAsTextToClipboard(HWND owner, const std::vector<std::wstring>& paths) {
+    std::wstring text;
+    for (const auto& p : paths) {
+        if (p.empty()) continue;
+        if (!text.empty()) text += L"\r\n";
+        text += L"\"" + p + L"\"";
+    }
+    if (text.empty()) return false;
+    SIZE_T sz = (text.size() + 1) * sizeof(WCHAR);
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, sz);
+    if (!hMem) return false;
+    if (void* ptr = GlobalLock(hMem)) {
+        memcpy(ptr, text.c_str(), sz);
+        GlobalUnlock(hMem);
+    }
+    if (!OpenClipboard(owner)) {
+        GlobalFree(hMem);
+        return false;
+    }
+    EmptyClipboard();
+    if (!SetClipboardData(CF_UNICODETEXT, hMem)) {
+        GlobalFree(hMem);
+        CloseClipboard();
+        return false;
+    }
+    CloseClipboard();
+    return true;
+}
+
+bool ShowItemProperties(HWND, const std::wstring& fullPath) {
+    if (fullPath.empty()) return false;
+    std::thread([fullPath]() {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        SHELLEXECUTEINFOW sei{sizeof(sei)};
+        sei.fMask = SEE_MASK_INVOKEIDLIST | SEE_MASK_NOASYNC;
+        sei.lpVerb = L"properties";
+        sei.lpFile = fullPath.c_str();
+        sei.nShow = SW_SHOW;
+        ShellExecuteExW(&sei);
+        CoUninitialize();
+    }).detach();
+    return true;
 }
 
 bool SetClipboardFiles(HWND owner, const std::vector<std::wstring>& paths, bool isCut) {
@@ -1437,7 +1587,10 @@ bool CompressToZip(HWND owner, const std::vector<std::wstring>& paths, const std
 
     std::wstring zipPath;
     if (!GetUniquePathInDir(dir, baseName, L".zip", zipPath)) {
-        if (owner) MessageBoxW(owner, L"\u65e0\u6cd5\u521b\u5efa ZIP \u6587\u4ef6\u3002", L"ZIP", MB_ICONERROR);
+        if (owner) MessageBoxW(owner, maci18n::T(
+            L"Could not create ZIP file.",
+            L"Impossible de cr\u00e9er le fichier ZIP.",
+            L"\u65e0\u6cd5\u521b\u5efa ZIP \u6587\u4ef6\u3002"), L"ZIP", MB_ICONERROR);
         return false;
     }
 
@@ -1461,7 +1614,43 @@ bool CompressToZip(HWND owner, const std::vector<std::wstring>& paths, const std
     if (!started || exitCode != 0) {
         DeleteFileW(zipPath.c_str());
         if (owner) {
-            MessageBoxW(owner, L"\u65e0\u6cd5\u538b\u7f29\u9009\u4e2d\u9879\u3002", L"ZIP", MB_ICONERROR);
+            MessageBoxW(owner, maci18n::T(
+                L"Could not compress selected items.",
+                L"Impossible de compresser les \u00e9l\u00e9ments s\u00e9lectionn\u00e9s.",
+                L"\u65e0\u6cd5\u538b\u7f29\u9009\u4e2d\u9879\u3002"), L"ZIP", MB_ICONERROR);
+        }
+        return false;
+    }
+    return true;
+}
+
+bool ExtractArchiveHere(HWND owner, const std::wstring& archivePath, const std::wstring& destDir) {
+    std::wstring dir = IsRealDirectoryPath(destDir) ? NormalizeDirectoryPath(destDir) : std::wstring();
+    if (archivePath.empty() || dir.empty() ||
+        GetFileAttributesW(archivePath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        return false;
+    }
+
+    size_t sep = archivePath.find_last_of(L"\\/");
+    std::wstring fname = (sep == std::wstring::npos) ? archivePath : archivePath.substr(sep + 1);
+    size_t dot = fname.find_last_of(L'.');
+    std::wstring stem = (dot != std::wstring::npos && dot > 0) ? fname.substr(0, dot) : (fname + L"_extracted");
+
+    std::wstring outDir;
+    if (!GetUniquePathInDir(dir, stem, L"", outDir) || !CreateDirectoryW(outDir.c_str(), nullptr)) {
+        return false;
+    }
+
+    std::wstring args = L"-xf " + QuoteArgument(archivePath) + L" -C " + QuoteArgument(outDir);
+    DWORD exitCode = 1;
+    bool started = RunHiddenProcess(FindTarExe(), args, exitCode);
+    if (!started || exitCode != 0) {
+        RemoveDirectoryW(outDir.c_str());
+        if (owner) {
+            MessageBoxW(owner, maci18n::T(
+                L"Could not extract archive.",
+                L"Impossible d'extraire l'archive.",
+                L"\u65e0\u6cd5\u89e3\u538b\u8be5\u538b\u7f29\u5305\u3002"), L"Archive", MB_ICONERROR);
         }
         return false;
     }
@@ -1518,7 +1707,7 @@ bool StartFileDragAndDrop(HWND owner, const std::vector<std::wstring>& paths) {
 std::wstring CreateNewFolder(const std::wstring& dir) {
     if (!IsRealDirectoryPath(dir)) return L"";
     std::wstring target;
-    if (!GetUniquePathInDir(dir, L"\u65b0\u5efa\u6587\u4ef6\u5939", L"", target)) return L"";
+    if (!GetUniquePathInDir(dir, maci18n::T(L"New folder", L"Nouveau dossier", L"\u65b0\u5efa\u6587\u4ef6\u5939"), L"", target)) return L"";
     if (!CreateDirectoryW(target.c_str(), nullptr)) return L"";
     size_t pos = target.find_last_of(L'\\');
     return pos != std::wstring::npos ? target.substr(pos + 1) : target;
@@ -1527,7 +1716,7 @@ std::wstring CreateNewFolder(const std::wstring& dir) {
 std::wstring CreateNewTextFile(const std::wstring& dir) {
     if (!IsRealDirectoryPath(dir)) return L"";
     std::wstring target;
-    if (!GetUniquePathInDir(dir, L"\u65b0\u5efa\u6587\u672c\u6587\u6863", L".txt", target)) return L"";
+    if (!GetUniquePathInDir(dir, maci18n::T(L"New Text Document", L"Nouveau document texte", L"\u65b0\u5efa\u6587\u672c\u6587\u6863"), L".txt", target)) return L"";
     HANDLE h = CreateFileW(target.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return L"";
     CloseHandle(h);

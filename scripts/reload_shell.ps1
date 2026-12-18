@@ -1,14 +1,28 @@
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
+$pfDir = 'C:\Program Files\MacIslandDock'
+$pfExe = Join-Path $pfDir 'MacIslandDock.exe'
+$winlogonKey = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Winlogon'
+$configuredShell = ''
+if (Test-Path $winlogonKey) {
+    $configuredShell = (Get-ItemProperty -Path $winlogonKey -Name 'Shell' -ErrorAction SilentlyContinue).Shell
+}
+$runningPf = Get-Process -Name 'MacIslandDock' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $pfExe }
+
 if ((Test-Path (Join-Path $root 'MacIslandDock.exe')) -or (Test-Path (Join-Path $root 'MacIslandDock_new.exe'))) {
     $binDir = $root
+} elseif ((Test-Path (Join-Path $root 'build\MacIslandDock_new.exe'))) {
+    $binDir = Join-Path $root 'build'
+} elseif ((Test-Path $pfExe) -and ($runningPf -or ($configuredShell -like "*$pfDir*"))) {
+    $binDir = $pfDir
 } else {
     $binDir = Join-Path $root 'build'
 }
 
 $exe = Join-Path $binDir 'MacIslandDock.exe'
 $newExe = Join-Path $binDir 'MacIslandDock_new.exe'
+$launcher = Join-Path $binDir 'MacIslandLauncher.exe'
 
 foreach ($pair in @(
     @{ Name = 'MacFinder'; Exe = 'MacFinder.exe'; NewExe = 'MacFinder_new.exe' },
@@ -27,10 +41,13 @@ foreach ($pair in @(
     }
 }
 
-if (Get-Process -Name 'MacIslandDock' -ErrorAction SilentlyContinue) {
+$runningDock = Get-Process -Name 'MacIslandDock' -ErrorAction SilentlyContinue
+if ($runningDock) {
     Write-Host "Stopping running MacIslandDock..."
-    if (Test-Path $exe) {
-        & $exe --quit
+    $quitTarget = ($runningDock | Select-Object -First 1).Path
+    if (-not $quitTarget -or -not (Test-Path $quitTarget)) { $quitTarget = $exe }
+    if (Test-Path $quitTarget) {
+        Start-Process -FilePath $quitTarget -ArgumentList '--quit' -Wait
     }
     for ($i = 0; $i -lt 20; $i++) {
         Start-Sleep -Milliseconds 500
@@ -47,5 +64,10 @@ if (Test-Path $newExe) {
     Write-Host ("Swapped in updated MacIslandDock.exe ({0:N2} MiB)" -f ((Get-Item $exe).Length / 1MB))
 }
 
-Start-Process -FilePath $exe -ArgumentList '--shell', '--no-startup'
-Write-Host "MacIslandDock.exe restarted in --shell mode."
+if (Test-Path $launcher) {
+    Start-Process -FilePath $launcher -ArgumentList '--shell', '--no-startup'
+    Write-Host "$launcher started MacIslandDock.exe in --shell mode."
+} else {
+    Start-Process -FilePath $exe -ArgumentList '--shell', '--no-startup'
+    Write-Host "$exe restarted in --shell mode."
+}

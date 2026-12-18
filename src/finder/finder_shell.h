@@ -101,6 +101,8 @@ bool IsVirtualRecycleBin(const std::wstring& path);
 bool IsRealDirectoryPath(const std::wstring& path);
 bool IsPreviewableMediaExt(const std::wstring& nameOrPath);
 bool IsImageExt(const std::wstring& nameOrPath);
+bool IsExecutableExt(const std::wstring& nameOrPath);
+bool IsArchiveExt(const std::wstring& nameOrPath);
 
 std::vector<SidebarPlace> GetSidebarPlaces();
 std::wstring GetParentNavigationPath(const std::wstring& path);
@@ -131,7 +133,13 @@ bool ShowNativeShellContextMenu(
 bool TestNativeShellContextMenu(const std::wstring& fullPath);
 
 bool OpenItemDefault(HWND owner, const FinderItem& item);
+bool OpenItemAsAdmin(const std::wstring& fullPath);
+bool OpenWithDialog(const std::wstring& fullPath);
+void ShowInStockExplorerSelect(const std::wstring& fullPath);
 bool ShowItemProperties(HWND owner, const std::wstring& fullPath);
+bool CopyPathsAsTextToClipboard(HWND owner, const std::vector<std::wstring>& paths);
+bool ExtractArchiveHere(HWND owner, const std::wstring& archivePath, const std::wstring& destDir);
+bool InvokeRecycleBinVerb(HWND owner, const std::vector<FinderItem>& items, PCSTR verb);
 
 bool SetClipboardFiles(HWND owner, const std::vector<std::wstring>& paths, bool isCut);
 bool HasClipboardFiles();

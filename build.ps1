@@ -4,7 +4,8 @@ param(
     [string]$Target = 'all',
     [string]$OutputName = 'MacIslandDock.exe',
     [string]$ClangPath = '',
-    [string]$ModSource = ''
+    [string]$ModSource = '',
+    [switch]$UiAccess
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,6 +20,7 @@ $clang = if ($ClangPath) {
     'C:\Program Files\Windhawk\Compiler\bin\clang++.exe'
 }
 $manifestPath = Join-Path $srcDir 'app.manifest'
+$uiAccessManifestPath = Join-Path $srcDir 'app_uiaccess.manifest'
 $embedPy = Join-Path $root 'tools\embed_manifest.py'
 
 if (-not (Test-Path $buildDir)) {
@@ -37,10 +39,11 @@ $commonFlags = @(
     "-I$srcDir"
 )
 
-function Embed-AppManifest([string]$exePath) {
-    if (Test-Path $manifestPath) {
+function Embed-AppManifest([string]$exePath, [string]$customManifest = '') {
+    $mf = if ($customManifest) { $customManifest } else { $manifestPath }
+    if (Test-Path $mf) {
         $env:PYTHONUTF8 = '1'
-        python $embedPy $exePath $manifestPath
+        python $embedPy $exePath $mf
         if ($LASTEXITCODE -ne 0) { throw "Manifest embedding failed for $exePath" }
     }
 }
@@ -106,7 +109,7 @@ if ($Target -eq 'all' -or $Target -eq 'shell') {
     }
 
     $shellObjs = @($coreObj) + (Compile-CppUnits @(
-        'windhawk_shim.cpp', 'file_search.cpp', 'mac_glass_menu.cpp', 'standalone_dock.cpp', 'alt_tab.cpp',
+        'windhawk_shim.cpp', 'file_search.cpp', 'mac_glass_menu.cpp', 'shell_context_actions.cpp', 'standalone_dock.cpp', 'alt_tab.cpp',
         'desktop_icons.cpp', 'run_dialog.cpp', 'shell_host.cpp', 'main.cpp'
     ) 'shell_objs')
 
@@ -123,13 +126,23 @@ if ($Target -eq 'all' -or $Target -eq 'shell') {
     Write-Host "Linking $shellExe..."
     & $clang -target x86_64-w64-mingw32 -static-libstdc++ -static-libgcc @shellObjs -o $shellExe @shellLibs
     if ($LASTEXITCODE -ne 0) { throw "Shell linking failed" }
-    Embed-AppManifest $shellExe
+    $shellManifest = if ($UiAccess) { $uiAccessManifestPath } else { $manifestPath }
+    Embed-AppManifest $shellExe $shellManifest
     Write-Host "BUILD SUCCESS: $shellExe"
+
+    $launcherObjs = @(Compile-CppUnits @('launcher_main.cpp') 'shell_objs')
+    $launcherExe = Join-Path $buildDir 'MacIslandLauncher.exe'
+    $launcherLibs = @('-mwindows', '-municode', '-lshell32', '-luser32')
+    Write-Host "Linking $launcherExe..."
+    & $clang -target x86_64-w64-mingw32 -static-libstdc++ -static-libgcc @launcherObjs -o $launcherExe @launcherLibs
+    if ($LASTEXITCODE -ne 0) { throw "Launcher linking failed" }
+    Embed-AppManifest $launcherExe $manifestPath
+    Write-Host "BUILD SUCCESS: $launcherExe"
 }
 
 if ($Target -eq 'all' -or $Target -eq 'finder') {
     $finderObjs = Compile-CppUnits @(
-        'finder\finder_shell.cpp', 'finder\finder_window.cpp', 'finder\main_finder.cpp'
+        'mac_glass_menu.cpp', 'shell_context_actions.cpp', 'finder\finder_shell.cpp', 'finder\finder_window.cpp', 'finder\main_finder.cpp'
     ) 'finder_objs'
 
     $finderOutName = if (Get-Process -Name 'MacFinder' -ErrorAction SilentlyContinue) { 'MacFinder_new.exe' } else { 'MacFinder.exe' }

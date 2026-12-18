@@ -1,5 +1,7 @@
 #include "desktop_icons.h"
 #include "mac_glass_menu.h"
+#include "mac_i18n.h"
+#include "shell_context_actions.h"
 #include "windhawk_shim.h"
 
 #include <commoncontrols.h>
@@ -756,8 +758,9 @@ void DesktopIcons::Refresh() {
 
     std::vector<DesktopItem> nextItems;
     DesktopItem bin;
-    bin.displayName = L"Corbeille";
-    bin.fileName = L"Corbeille";
+    const wchar_t* binName = maci18n::T(L"Recycle Bin", L"Corbeille", L"\u56de\u6536\u7ad9");
+    bin.displayName = binName;
+    bin.fileName = binName;
     bin.isRecycleBin = true;
     bin.isFolder = true;
     nextItems.push_back(std::move(bin));
@@ -840,10 +843,22 @@ std::wstring ResolveSiblingExePath(PCWSTR exeName) {
     return L"";
 }
 
-void LaunchFinderOrExplorer(HWND owner, PCWSTR args) {
+void LaunchFinderOrExplorer(HWND, PCWSTR args) {
     std::wstring finder = ResolveSiblingExePath(L"MacFinder.exe");
-    ShellExecuteW(owner, L"open", finder.empty() ? L"explorer.exe" : finder.c_str(),
-                  args, nullptr, SW_SHOWNORMAL);
+    std::wstring file = finder.empty() ? L"explorer.exe" : finder;
+    std::wstring params = args ? args : L"";
+    std::thread([file, params]() {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        SHELLEXECUTEINFOW sei{sizeof(sei)};
+        sei.fMask = SEE_MASK_HMONITOR;
+        sei.hMonitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        sei.lpVerb = L"open";
+        sei.lpFile = file.c_str();
+        sei.lpParameters = params.empty() ? nullptr : params.c_str();
+        sei.nShow = SW_SHOWNORMAL;
+        ShellExecuteExW(&sei);
+        CoUninitialize();
+    }).detach();
 }
 
 void DesktopIcons::OpenItem(const DesktopItem& item) {
@@ -856,27 +871,39 @@ void DesktopIcons::OpenItem(const DesktopItem& item) {
         LaunchFinderOrExplorer(m_parent, quoted.c_str());
         return;
     }
-    SHELLEXECUTEINFOW sei{sizeof(sei)};
-    sei.fMask = SEE_MASK_HMONITOR;
-    sei.hMonitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
-    sei.hwnd = m_parent;
-    sei.lpVerb = L"open";
-    sei.lpFile = item.fullPath.c_str();
-    std::wstring dir = ParentDirOf(item.fullPath);
-    sei.lpDirectory = dir.empty() ? nullptr : dir.c_str();
-    sei.nShow = SW_SHOWNORMAL;
-    ShellExecuteExW(&sei);
+    std::wstring path = item.fullPath;
+    if (path.empty()) return;
+    std::thread([path]() {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        const bool isShortcut = EndsWithCaseInsensitive(path, L".lnk") ||
+                                EndsWithCaseInsensitive(path, L".url");
+        std::wstring dir = isShortcut ? std::wstring() : ParentDirOf(path);
+        SHELLEXECUTEINFOW sei{sizeof(sei)};
+        sei.fMask = SEE_MASK_HMONITOR;
+        sei.hMonitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        sei.lpVerb = L"open";
+        sei.lpFile = path.c_str();
+        sei.lpDirectory = dir.empty() ? nullptr : dir.c_str();
+        sei.nShow = SW_SHOWNORMAL;
+        ShellExecuteExW(&sei);
+        CoUninitialize();
+    }).detach();
 }
 
 void DesktopIcons::OpenItemAsAdmin(const DesktopItem& item) {
     if (item.isRecycleBin || item.isFolder) return;
     std::wstring path = item.fullPath;
+    if (path.empty()) return;
     std::thread([path]() {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        const bool isShortcut = EndsWithCaseInsensitive(path, L".lnk") ||
+                                EndsWithCaseInsensitive(path, L".url");
+        std::wstring dir = isShortcut ? std::wstring() : ParentDirOf(path);
         SHELLEXECUTEINFOW sei{sizeof(sei)};
+        sei.fMask = SEE_MASK_HMONITOR;
+        sei.hMonitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
         sei.lpVerb = L"runas";
         sei.lpFile = path.c_str();
-        std::wstring dir = ParentDirOf(path);
         sei.lpDirectory = dir.empty() ? nullptr : dir.c_str();
         sei.nShow = SW_SHOWNORMAL;
         ShellExecuteExW(&sei);
@@ -941,7 +968,7 @@ void DesktopIcons::DeleteSelectedItems(bool permanent) {
     multi.push_back(L'\0');
 
     SHFILEOPSTRUCTW op{};
-    op.hwnd = m_parent;
+    op.hwnd = nullptr;
     op.wFunc = FO_DELETE;
     op.pFrom = multi.c_str();
     op.fFlags = permanent ? 0 : FOF_ALLOWUNDO;
@@ -1049,7 +1076,7 @@ void DesktopIcons::PasteFromClipboard() {
     std::wstring dst = m_userDesktop + L'\0' + L'\0';
 
     SHFILEOPSTRUCTW op{};
-    op.hwnd = m_parent;
+    op.hwnd = nullptr;
     op.wFunc = isCut ? FO_MOVE : FO_COPY;
     op.pFrom = multi.c_str();
     op.pTo = dst.c_str();
@@ -1059,6 +1086,13 @@ void DesktopIcons::PasteFromClipboard() {
             EmptyClipboard();
             CloseClipboard();
         }
+        Refresh();
+    }
+}
+
+void DesktopIcons::PasteShortcutsFromClipboard() {
+    if (m_userDesktop.empty()) return;
+    if (shellact::PasteShortcutsFromClipboard(m_parent, m_userDesktop)) {
         Refresh();
     }
 }
@@ -1091,16 +1125,28 @@ void DesktopIcons::CopyPathToClipboard(const std::vector<int>& indices) {
 }
 
 void DesktopIcons::ShowRecycleBinMenu(POINT screenPt) {
+    const maci18n::UiLang lang = maci18n::GetUiLang();
     std::vector<macui::GlassMenuItem> items;
-    items.push_back({1, L"Ouvrir la Corbeille", L"", false, true, false, true, false});
-    items.push_back({2, L"Vider la Corbeille", L"", false, true, false, false, true});
+    items.push_back({1, maci18n::Pick(
+        lang, L"Open Recycle Bin", L"Ouvrir la Corbeille", L"\u6253\u5f00\u56de\u6536\u7ad9"),
+        L"", false, true, false, true, false});
+    items.push_back({2, maci18n::Pick(
+        lang, L"Empty Recycle Bin", L"Vider la Corbeille", L"\u6e05\u7a7a\u56de\u6536\u7ad9"),
+        L"", false, true, false, false, true});
 
     int cmd = macui::ShowMacGlassMenu(m_parent, screenPt, items);
     if (cmd == 1) {
         LaunchFinderOrExplorer(m_parent, L"shell:RecycleBinFolder");
     } else if (cmd == 2) {
-        SHEmptyRecycleBinW(m_parent, nullptr, 0);
-        Refresh();
+        HWND parent = m_parent;
+        std::thread([parent]() {
+            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            SHEmptyRecycleBinW(nullptr, nullptr, 0);
+            if (parent && IsWindow(parent)) {
+                PostMessageW(parent, WM_APP_DESKTOP_REFRESH, 0, 0);
+            }
+            CoUninitialize();
+        }).detach();
     }
 }
 
@@ -1122,33 +1168,78 @@ void DesktopIcons::ShowItemContextMenu(const std::vector<int>& indices, POINT sc
         kCmdRename = 7,
         kCmdDelete = 8,
         kCmdProperties = 9,
+        kCmdXiaomiShare = 10,
+        kCmdDefenderScan = 11,
     };
 
     bool single = (indices.size() == 1);
     // Copy, not a reference: m_items can be reloaded by the folder watcher while
     // the (modal) menu is open, which used to leave a dangling reference.
     const DesktopItem lead = m_items[indices[0]];
+    std::vector<std::wstring> selectedPaths;
+    selectedPaths.reserve(indices.size());
+    for (int idx : indices) {
+        if (idx >= 0 && idx < static_cast<int>(m_items.size()) &&
+            !m_items[idx].isRecycleBin && !m_items[idx].fullPath.empty()) {
+            selectedPaths.push_back(m_items[idx].fullPath);
+        }
+    }
 
+    const maci18n::UiLang lang = maci18n::GetUiLang();
     std::vector<macui::GlassMenuItem> items;
-    items.push_back({kCmdOpen, L"Ouvrir", L"", false, true, false, true, false});
+    items.push_back({kCmdOpen, maci18n::Pick(
+        lang, L"Open", L"Ouvrir", L"\u6253\u5f00"), L"", false, true, false, true, false});
     if (single && IsExecutableItem(lead)) {
-        items.push_back({kCmdAdmin, L"Ex\u00e9cuter en tant qu'administrateur"});
+        items.push_back({kCmdAdmin, maci18n::Pick(
+            lang,
+            L"Run as administrator",
+            L"Ex\u00e9cuter en tant qu'administrateur",
+            L"\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u8fd0\u884c")});
     }
     if (single && !lead.isRecycleBin) {
-        items.push_back({kCmdOpenLocation, L"Ouvrir l'emplacement du fichier"});
+        items.push_back({kCmdOpenLocation, maci18n::Pick(
+            lang,
+            L"Open file location",
+            L"Ouvrir l'emplacement du fichier",
+            L"\u6253\u5f00\u6587\u4ef6\u4f4d\u7f6e")});
     }
     items.push_back({0, L"", L"", true});
-    items.push_back({kCmdCut, L"Couper", L"Ctrl+X"});
-    items.push_back({kCmdCopy, L"Copier", L"Ctrl+C"});
-    items.push_back({kCmdCopyPath, L"Copier en tant que chemin"});
+    items.push_back({kCmdCut, maci18n::Pick(lang, L"Cut", L"Couper", L"\u526a\u5207"), L"Ctrl+X"});
+    items.push_back({kCmdCopy, maci18n::Pick(lang, L"Copy", L"Copier", L"\u590d\u5236"), L"Ctrl+C"});
+    items.push_back({kCmdCopyPath, maci18n::Pick(
+        lang, L"Copy as path", L"Copier en tant que chemin", L"\u590d\u5236\u6587\u4ef6\u8def\u5f84")});
+    const bool hasXiaomi = !selectedPaths.empty() && shellact::IsXiaomiShareAvailable();
+    const bool hasDefender = !selectedPaths.empty() && shellact::IsMicrosoftDefenderScanAvailable();
+    if (hasXiaomi || hasDefender) {
+        items.push_back({0, L"", L"", true});
+        if (hasXiaomi) {
+            items.push_back({kCmdXiaomiShare, maci18n::Pick(
+                lang,
+                L"Send with Xiaomi Share",
+                L"Envoyer avec Xiaomi Share",
+                L"\u4f7f\u7528\u5c0f\u7c73\u4e92\u4f20\u53d1\u9001")});
+        }
+        if (hasDefender) {
+            items.push_back({kCmdDefenderScan, maci18n::Pick(
+                lang,
+                L"Scan with Microsoft Defender\u2026",
+                L"Analyser avec Microsoft Defender\u2026",
+                L"\u4f7f\u7528 Microsoft Defender \u626b\u63cf\u2026")});
+        }
+    }
     items.push_back({0, L"", L"", true});
     if (single && !lead.isRecycleBin) {
-        items.push_back({kCmdRename, L"Renommer", L"F2"});
+        items.push_back({kCmdRename, maci18n::Pick(
+            lang, L"Rename", L"Renommer", L"\u91cd\u547d\u540d"), L"F2"});
     }
-    items.push_back({kCmdDelete, L"Supprimer", L"Suppr", false, true, false, false, true});
+    items.push_back({kCmdDelete,
+                     maci18n::Pick(lang, L"Delete", L"Supprimer", L"\u5220\u9664"),
+                     maci18n::Pick(lang, L"Del", L"Suppr", L"Del"),
+                     false, true, false, false, true});
     if (single && !lead.isRecycleBin) {
         items.push_back({0, L"", L"", true});
-        items.push_back({kCmdProperties, L"Propri\u00e9t\u00e9s"});
+        items.push_back({kCmdProperties, maci18n::Pick(
+            lang, L"Properties", L"Propri\u00e9t\u00e9s", L"\u5c5e\u6027")});
     }
 
     int cmd = macui::ShowMacGlassMenu(m_parent, screenPt, items);
@@ -1173,6 +1264,12 @@ void DesktopIcons::ShowItemContextMenu(const std::vector<int>& indices, POINT sc
         case kCmdCopyPath:
             CopyPathToClipboard(indices);
             break;
+        case kCmdXiaomiShare:
+            if (!selectedPaths.empty()) shellact::InvokeXiaomiShareAsync(selectedPaths);
+            break;
+        case kCmdDefenderScan:
+            if (!selectedPaths.empty()) shellact::InvokeMicrosoftDefenderScanAsync(selectedPaths);
+            break;
         case kCmdRename:
             BeginRenameSelected();
             break;
@@ -1187,7 +1284,10 @@ void DesktopIcons::ShowItemContextMenu(const std::vector<int>& indices, POINT sc
 
 void DesktopIcons::CreateNewFolder() {
     if (m_userDesktop.empty()) return;
-    std::wstring path = BuildUniquePath(m_userDesktop, L"Nouveau dossier", L"");
+    std::wstring path = BuildUniquePath(
+        m_userDesktop,
+        maci18n::T(L"New folder", L"Nouveau dossier", L"\u65b0\u5efa\u6587\u4ef6\u5939"),
+        L"");
     if (CreateDirectoryW(path.c_str(), nullptr)) {
         Refresh();
         std::wstring lower = ToLower(path);
@@ -1204,7 +1304,10 @@ void DesktopIcons::CreateNewFolder() {
 
 void DesktopIcons::CreateNewTextFile() {
     if (m_userDesktop.empty()) return;
-    std::wstring path = BuildUniquePath(m_userDesktop, L"Nouveau document texte", L".txt");
+    std::wstring path = BuildUniquePath(
+        m_userDesktop,
+        maci18n::T(L"New Text Document", L"Nouveau document texte", L"\u65b0\u5efa\u6587\u672c\u6587\u6863"),
+        L".txt");
     HANDLE hf = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hf != INVALID_HANDLE_VALUE) {
         CloseHandle(hf);
@@ -1265,6 +1368,7 @@ void DesktopIcons::ShowBackgroundMenu(POINT screenPt) {
     enum Cmd {
         kCmdRefresh = 1,
         kCmdPaste = 2,
+        kCmdPasteShortcut = 11,
         kCmdNewFolder = 3,
         kCmdNewText = 4,
         kCmdToggleIcons = 5,
@@ -1275,20 +1379,30 @@ void DesktopIcons::ShowBackgroundMenu(POINT screenPt) {
         kCmdPersonalize = 9,
     };
 
+    const maci18n::UiLang lang = maci18n::GetUiLang();
     std::vector<macui::GlassMenuItem> items;
-    items.push_back({kCmdRefresh, L"Actualiser", L"F5"});
-    items.push_back({kCmdPaste, L"Coller", L"Ctrl+V", false, ClipboardHasFiles()});
+    items.push_back({kCmdRefresh, maci18n::Pick(lang, L"Refresh", L"Actualiser", L"\u5237\u65b0"), L"F5"});
+    items.push_back({kCmdPaste, maci18n::Pick(lang, L"Paste", L"Coller", L"\u7c98\u8d34"), L"Ctrl+V", false, ClipboardHasFiles()});
+    items.push_back({kCmdPasteShortcut, maci18n::Pick(
+        lang, L"Paste shortcut", L"Coller le raccourci", L"\u7c98\u8d34\u5feb\u6377\u65b9\u5f0f"),
+        L"", false, shellact::CanPasteShortcutFromClipboard(m_parent)});
     items.push_back({0, L"", L"", true});
-    items.push_back({kCmdNewFolder, L"Nouveau dossier"});
-    items.push_back({kCmdNewText, L"Nouveau document texte"});
+    items.push_back({kCmdNewFolder, maci18n::Pick(lang, L"New folder", L"Nouveau dossier", L"\u65b0\u5efa\u6587\u4ef6\u5939")});
+    items.push_back({kCmdNewText, maci18n::Pick(lang, L"New text document", L"Nouveau document texte", L"\u65b0\u5efa\u6587\u672c\u6587\u6863")});
     items.push_back({0, L"", L"", true});
-    items.push_back({kCmdToggleIcons, L"Afficher les ic\u00f4nes du bureau", L"", false, true, !m_iconsHidden});
-    items.push_back({kCmdToggleSnap, L"Aligner sur la grille", L"", false, true, m_snapToGrid});
-    items.push_back({kCmdResetGrid, L"R\u00e9organiser les ic\u00f4nes automatiquement"});
+    items.push_back({kCmdToggleIcons, maci18n::Pick(
+        lang, L"Show desktop icons", L"Afficher les ic\u00f4nes du bureau", L"\u663e\u793a\u684c\u9762\u56fe\u6807"), L"", false, true, !m_iconsHidden});
+    items.push_back({kCmdToggleSnap, maci18n::Pick(
+        lang, L"Align icons to grid", L"Aligner sur la grille", L"\u5c06\u56fe\u6807\u4e0e\u7f51\u683c\u5bf9\u9f50"), L"", false, true, m_snapToGrid});
+    items.push_back({kCmdResetGrid, maci18n::Pick(
+        lang, L"Auto arrange icons", L"R\u00e9organiser les ic\u00f4nes automatiquement", L"\u81ea\u52a8\u6392\u5217\u684c\u9762\u56fe\u6807")});
     items.push_back({0, L"", L"", true});
-    items.push_back({kCmdOpenDesktopFolder, L"Ouvrir le dossier Bureau"});
-    items.push_back({kCmdDisplaySettings, L"Param\u00e8tres d'affichage"});
-    items.push_back({kCmdPersonalize, L"Personnaliser"});
+    items.push_back({kCmdOpenDesktopFolder, maci18n::Pick(
+        lang, L"Open Desktop folder", L"Ouvrir le dossier Bureau", L"\u6253\u5f00\u684c\u9762\u6587\u4ef6\u5939")});
+    items.push_back({kCmdDisplaySettings, maci18n::Pick(
+        lang, L"Display settings", L"Param\u00e8tres d'affichage", L"\u663e\u793a\u8bbe\u7f6e")});
+    items.push_back({kCmdPersonalize, maci18n::Pick(
+        lang, L"Personalize", L"Personnaliser", L"\u4e2a\u6027\u5316")});
 
     int cmd = macui::ShowMacGlassMenu(m_parent, screenPt, items);
 
@@ -1298,6 +1412,9 @@ void DesktopIcons::ShowBackgroundMenu(POINT screenPt) {
             break;
         case kCmdPaste:
             PasteFromClipboard();
+            break;
+        case kCmdPasteShortcut:
+            PasteShortcutsFromClipboard();
             break;
         case kCmdNewFolder:
             CreateNewFolder();
@@ -1320,16 +1437,25 @@ void DesktopIcons::ShowBackgroundMenu(POINT screenPt) {
             }
             break;
         case kCmdDisplaySettings:
-            ShellExecuteW(m_parent, L"open", L"ms-settings:display", nullptr, nullptr, SW_SHOWNORMAL);
+            std::thread([]() {
+                CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+                ShellExecuteW(nullptr, L"open", L"ms-settings:display", nullptr, nullptr, SW_SHOWNORMAL);
+                CoUninitialize();
+            }).detach();
             break;
         case kCmdPersonalize:
-            ShellExecuteW(m_parent, L"open", L"ms-settings:personalization-background", nullptr, nullptr, SW_SHOWNORMAL);
+            std::thread([]() {
+                CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+                ShellExecuteW(nullptr, L"open", L"ms-settings:personalization-background", nullptr, nullptr, SW_SHOWNORMAL);
+                CoUninitialize();
+            }).detach();
             break;
     }
 }
 
 void DesktopIcons::BeginDrag(int leadIndex, POINT startListClientPt) {
     if (!m_list || !m_parent || m_dragging) return;
+    if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) return;
     if (leadIndex < 0 || leadIndex >= static_cast<int>(m_items.size())) return;
 
     m_dragIndices.clear();
@@ -1428,7 +1554,7 @@ void DesktopIcons::ApplyInternalDrop(POINT dropPt) {
             if (!multi.empty()) {
                 multi.push_back(L'\0');
                 SHFILEOPSTRUCTW op{};
-                op.hwnd = m_parent;
+                op.hwnd = nullptr;
                 op.wFunc = FO_DELETE;
                 op.pFrom = multi.c_str();
                 op.fFlags = (GetKeyState(VK_SHIFT) & 0x8000) ? 0 : FOF_ALLOWUNDO;
@@ -1450,7 +1576,7 @@ void DesktopIcons::ApplyInternalDrop(POINT dropPt) {
                 multi.push_back(L'\0');
                 std::wstring dst = target.fullPath + L'\0' + L'\0';
                 SHFILEOPSTRUCTW op{};
-                op.hwnd = m_parent;
+                op.hwnd = nullptr;
                 op.wFunc = FO_MOVE;
                 op.pFrom = multi.c_str();
                 op.pTo = dst.c_str();
@@ -1545,6 +1671,7 @@ void DesktopIcons::ApplyInternalDrop(POINT dropPt) {
 
 void DesktopIcons::StartOleOrLocalDrag(int leadIndex, POINT startListClientPt) {
     if (!m_list || !m_parent || m_dragging || m_oleDragActive) return;
+    if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) return;
     if (leadIndex < 0 || leadIndex >= static_cast<int>(m_items.size())) return;
 
     m_dragIndices.clear();
@@ -1674,7 +1801,7 @@ bool DesktopIcons::HandleExternalDrop(IDataObject* dataObj, POINT dropScreenPt, 
             }
             multi.push_back(L'\0');
             SHFILEOPSTRUCTW op{};
-            op.hwnd = m_parent;
+            op.hwnd = nullptr;
             op.wFunc = FO_DELETE;
             op.pFrom = multi.c_str();
             op.fFlags = (GetKeyState(VK_SHIFT) & 0x8000) ? 0 : FOF_ALLOWUNDO;
@@ -1700,7 +1827,7 @@ bool DesktopIcons::HandleExternalDrop(IDataObject* dataObj, POINT dropScreenPt, 
             multi.push_back(L'\0');
             std::wstring dst = target.fullPath + L'\0' + L'\0';
             SHFILEOPSTRUCTW op{};
-            op.hwnd = m_parent;
+            op.hwnd = nullptr;
             op.wFunc = (effect & DROPEFFECT_MOVE) ? FO_MOVE : FO_COPY;
             op.pFrom = multi.c_str();
             op.pTo = dst.c_str();
@@ -1763,7 +1890,7 @@ bool DesktopIcons::HandleExternalDrop(IDataObject* dataObj, POINT dropScreenPt, 
 
     std::wstring dst = m_userDesktop + L'\0' + L'\0';
     SHFILEOPSTRUCTW op{};
-    op.hwnd = m_parent;
+    op.hwnd = nullptr;
     op.wFunc = wantMove ? FO_MOVE : FO_COPY;
     op.pFrom = multi.c_str();
     op.pTo = dst.c_str();
@@ -1947,6 +2074,11 @@ IFACEMETHODIMP DesktopDropTarget::Drop(IDataObject* pDataObj, DWORD grfKeyState,
 bool DesktopIcons::HandleParentMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam, LRESULT* outResult) {
     if (!m_parent || hWnd != m_parent) return false;
 
+    if ((msg == WM_MOUSEACTIVATE || msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) &&
+        !IsWindowEnabled(m_parent)) {
+        EnableWindow(m_parent, TRUE);
+    }
+
     if (m_dragging) {
         switch (msg) {
             case WM_MOUSEMOVE:
@@ -2026,7 +2158,7 @@ bool DesktopIcons::HandleParentMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARA
                     multi.push_back(L'\0');
                     std::wstring dst = m_userDesktop + L'\0' + L'\0';
                     SHFILEOPSTRUCTW op{};
-                    op.hwnd = m_parent;
+                    op.hwnd = nullptr;
                     op.wFunc = FO_COPY;
                     op.pFrom = multi.c_str();
                     op.pTo = dst.c_str();
@@ -2128,11 +2260,21 @@ bool DesktopIcons::HandleParentMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARA
                     return false;
                 }
 
-                case NM_DBLCLK:
-                    OpenSelectedItems();
+                case NM_DBLCLK: {
+                    auto* act = reinterpret_cast<NMITEMACTIVATE*>(lParam);
+                    if (act && act->iItem >= 0 && act->iItem < static_cast<int>(m_items.size())) {
+                        int selCount = ListView_GetSelectedCount(m_list);
+                        if (selCount > 1 &&
+                            (ListView_GetItemState(m_list, act->iItem, LVIS_SELECTED) & LVIS_SELECTED)) {
+                            OpenSelectedItems();
+                        } else {
+                            OpenItem(m_items[act->iItem]);
+                        }
+                    }
                     ListView_SetItemState(m_list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
                     if (outResult) *outResult = 0;
                     return true;
+                }
 
                 case LVN_BEGINDRAG: {
                     auto* nmlv = reinterpret_cast<NMLISTVIEW*>(lParam);
