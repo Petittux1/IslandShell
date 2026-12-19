@@ -1,4 +1,7 @@
 #include "finder_shell.h"
+#include "finder_archive.h"
+#include "finder_neighbors.h"
+#include "finder_thumbs.h"
 #include "../mac_i18n.h"
 #include "../mac_ui_theme.h"
 
@@ -202,12 +205,13 @@ bool IsVirtualRecycleBin(const std::wstring& path) {
 }
 
 bool IsRealDirectoryPath(const std::wstring& path) {
-    if (path.empty() || IsVirtualThisPc(path) || IsVirtualRecycleBin(path)) return false;
+    if (path.empty() || IsVirtualThisPc(path) || IsVirtualRecycleBin(path) || IsArchiveUri(path)) return false;
     DWORD attr = GetFileAttributesW(path.c_str());
     return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
 }
 
 bool IsImageExt(const std::wstring& nameOrPath) {
+    if (IsRawImageExt(nameOrPath)) return true;
     std::wstring ext = GetExtensionLower(nameOrPath);
     return ext == L".jpg" || ext == L".jpeg" || ext == L".png" || ext == L".webp" ||
            ext == L".bmp" || ext == L".gif" || ext == L".tif" || ext == L".tiff" ||
@@ -258,7 +262,7 @@ std::wstring ResolveNavigationPath(const std::wstring& raw) {
         trimWs(s);
     }
     if (s.empty()) return L"";
-    if (IsVirtualThisPc(s) || IsVirtualRecycleBin(s)) return s;
+    if (IsVirtualThisPc(s) || IsVirtualRecycleBin(s) || IsArchiveUri(s)) return s;
 
     if (s.find(L'%') != std::wstring::npos) {
         DWORD needed = ExpandEnvironmentStringsW(s.c_str(), nullptr, 0);
@@ -301,6 +305,7 @@ std::wstring ResolveNavigationPath(const std::wstring& raw) {
 std::wstring GetParentNavigationPath(const std::wstring& path) {
     if (IsVirtualThisPc(path)) return kPathThisPc;
     if (IsVirtualRecycleBin(path)) return kPathThisPc;
+    if (IsArchiveUri(path)) return GetParentArchiveUri(path);
     std::wstring norm = NormalizeDirectoryPath(path);
     if (IsDriveRootPath(norm)) {
         return kPathThisPc;
@@ -327,9 +332,7 @@ bool IsExecutableExt(const std::wstring& nameOrPath) {
 }
 
 bool IsArchiveExt(const std::wstring& nameOrPath) {
-    std::wstring ext = GetExtensionLower(nameOrPath);
-    return ext == L".zip" || ext == L".7z" || ext == L".tar" ||
-           ext == L".gz" || ext == L".tgz" || ext == L".rar";
+    return IsBrowsableArchiveExt(nameOrPath);
 }
 
 std::vector<SidebarPlace> GetSidebarPlaces() {
@@ -1204,7 +1207,31 @@ bool OpenItemDefault(HWND owner, const FinderItem& item) {
         return InvokeRecycleBinVerb(owner, {item}, "properties");
     }
     if (item.fullPath.empty()) return false;
+    if (item.isArchiveEntry && !item.isDir) {
+        std::wstring archPath, innerPath;
+        if (ParseArchiveUri(item.fullPath, archPath, innerPath)) {
+            std::thread([archPath, innerPath]() {
+                std::wstring localPath;
+                if (ExtractArchiveEntryToTemp(archPath, innerPath, localPath) && !localPath.empty()) {
+                    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+                    SHELLEXECUTEINFOW sei{sizeof(sei)};
+                    sei.fMask = SEE_MASK_HMONITOR;
+                    sei.hMonitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+                    sei.lpVerb = L"open";
+                    sei.lpFile = localPath.c_str();
+                    sei.nShow = SW_SHOWNORMAL;
+                    ShellExecuteExW(&sei);
+                    CoUninitialize();
+                }
+            }).detach();
+            return true;
+        }
+        return false;
+    }
     std::wstring path = item.fullPath;
+    if (!item.isDir && TryOpenMediaWithNeighbors(path)) {
+        return true;
+    }
     std::thread([path]() {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         std::wstring ext = GetExtensionLower(path);
@@ -1371,6 +1398,118 @@ bool SetClipboardFiles(HWND owner, const std::vector<std::wstring>& paths, bool 
 
 bool HasClipboardFiles() {
     return IsClipboardFormatAvailable(CF_HDROP) != FALSE;
+}
+
+bool HasPasteableClipboardContent() {
+    return IsClipboardFormatAvailable(CF_HDROP) != FALSE ||
+           IsClipboardFormatAvailable(CF_DIB) != FALSE ||
+           IsClipboardFormatAvailable(CF_BITMAP) != FALSE ||
+           IsClipboardFormatAvailable(CF_UNICODETEXT) != FALSE;
+}
+
+namespace {
+
+bool SaveHBitmapAsPng(HBITMAP hBmp, const std::wstring& outPath) {
+    if (!hBmp || outPath.empty()) return false;
+    ComPtr<IWICImagingFactory> wic;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&wic))) || !wic) {
+        return false;
+    }
+    ComPtr<IWICBitmap> wicBmp;
+    if (FAILED(wic->CreateBitmapFromHBITMAP(hBmp, nullptr, WICBitmapIgnoreAlpha, &wicBmp)) || !wicBmp) {
+        return false;
+    }
+    ComPtr<IWICStream> stream;
+    if (FAILED(wic->CreateStream(&stream)) || !stream) return false;
+    if (FAILED(stream->InitializeFromFilename(outPath.c_str(), GENERIC_WRITE))) return false;
+
+    ComPtr<IWICBitmapEncoder> enc;
+    if (FAILED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) || !enc) return false;
+    if (FAILED(enc->Initialize(stream.Get(), WICBitmapEncoderNoCache))) return false;
+
+    ComPtr<IWICBitmapFrameEncode> frame;
+    if (FAILED(enc->CreateNewFrame(&frame, nullptr)) || !frame) return false;
+    if (FAILED(frame->Initialize(nullptr))) return false;
+
+    UINT w = 0, h = 0;
+    wicBmp->GetSize(&w, &h);
+    frame->SetSize(w, h);
+    WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+    frame->SetPixelFormat(&fmt);
+    if (FAILED(frame->WriteSource(wicBmp.Get(), nullptr))) return false;
+    if (FAILED(frame->Commit())) return false;
+    if (FAILED(enc->Commit())) return false;
+    return true;
+}
+
+}  // namespace
+
+bool PasteClipboardAsFile(HWND owner, const std::wstring& destDir, std::wstring& outCreatedPath) {
+    outCreatedPath.clear();
+    if (!IsRealDirectoryPath(destDir)) return false;
+    const std::wstring dir = NormalizeDirectoryPath(destDir);
+    if (!OpenClipboard(owner)) return false;
+
+    const maci18n::UiLang lang = maci18n::GetUiLang();
+
+    if (IsClipboardFormatAvailable(CF_BITMAP)) {
+        HBITMAP hClip = static_cast<HBITMAP>(GetClipboardData(CF_BITMAP));
+        HBITMAP hCopy = hClip ? static_cast<HBITMAP>(CopyImage(hClip, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION)) : nullptr;
+        CloseClipboard();
+        if (!hCopy) return false;
+
+        std::wstring target;
+        PCWSTR base = maci18n::Pick(lang, L"Pasted Image", L"Image coll\u00e9e", L"\u7c98\u8d34\u7684\u56fe\u7247");
+        bool ok = GetUniquePathInDir(dir, base, L".png", target) && SaveHBitmapAsPng(hCopy, target);
+        DeleteObject(hCopy);
+        if (ok) {
+            outCreatedPath = std::move(target);
+            return true;
+        }
+        return false;
+    }
+
+    if (IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+        HANDLE hTxt = GetClipboardData(CF_UNICODETEXT);
+        std::wstring text;
+        if (hTxt) {
+            if (const auto* ptr = static_cast<const wchar_t*>(GlobalLock(hTxt))) {
+                text = ptr;
+                GlobalUnlock(hTxt);
+            }
+        }
+        CloseClipboard();
+        if (text.empty()) return false;
+
+        int u8Len = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()),
+                                        nullptr, 0, nullptr, nullptr);
+        if (u8Len <= 0) return false;
+        std::string utf8(u8Len, '\0');
+        WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()),
+                            utf8.data(), u8Len, nullptr, nullptr);
+
+        std::wstring target;
+        PCWSTR base = maci18n::Pick(lang, L"Pasted Text", L"Texte coll\u00e9", L"\u7c98\u8d34\u7684\u6587\u672c");
+        if (!GetUniquePathInDir(dir, base, L".txt", target)) return false;
+
+        HANDLE hFile = CreateFileW(target.c_str(), GENERIC_WRITE, 0, nullptr,
+                                   CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hFile == INVALID_HANDLE_VALUE) return false;
+        DWORD written = 0;
+        BOOL ok = WriteFile(hFile, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr) &&
+                  written == static_cast<DWORD>(utf8.size());
+        CloseHandle(hFile);
+        if (!ok) {
+            DeleteFileW(target.c_str());
+            return false;
+        }
+        outCreatedPath = std::move(target);
+        return true;
+    }
+
+    CloseClipboard();
+    return false;
 }
 
 bool PasteClipboardFiles(HWND owner, const std::wstring& destDir) {

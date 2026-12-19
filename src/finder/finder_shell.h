@@ -74,6 +74,9 @@ struct FinderItem {
     bool isHidden = false;
     bool isDrive = false;
     bool isRecycleItem = false;
+    bool isArchiveEntry = false;
+    bool isSearchResult = false;
+    bool folderSizeComputed = false;
     bool isPreviewable = false;
     bool needsAsyncIcon = false;
     int iconIndex = -1;
@@ -143,7 +146,9 @@ bool InvokeRecycleBinVerb(HWND owner, const std::vector<FinderItem>& items, PCST
 
 bool SetClipboardFiles(HWND owner, const std::vector<std::wstring>& paths, bool isCut);
 bool HasClipboardFiles();
+bool HasPasteableClipboardContent();
 bool PasteClipboardFiles(HWND owner, const std::wstring& destDir);
+bool PasteClipboardAsFile(HWND owner, const std::wstring& destDir, std::wstring& outCreatedPath);
 bool DeleteFiles(HWND owner, const std::vector<std::wstring>& paths, bool permanent);
 bool RenameFileOrFolder(HWND owner, const std::wstring& fullPath, const std::wstring& newName);
 bool CopyFilesToFolder(HWND owner, const std::vector<std::wstring>& srcPaths, const std::wstring& destDir, bool move);

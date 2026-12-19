@@ -30,7 +30,8 @@ This repository cleanly separates **adapted upstream components** from **origina
 | **Dynamic Island, Notch Panels & App Launcher Core** | **Adapted** (patched at build time) | **caliberda** — [Mac Island & Dock](https://github.com/cesarkali) ([website](https://island.caliberda.com.br), v3.4.1, **GPL-3.0**) | [`tools/prepare_island_core.py`](tools/prepare_island_core.py) patches upstream `mac-island-dock.wh.cpp` to strip Windhawk/Explorer hook dependencies, cap animation frame rate at 60 FPS, avoid idle tick morph animations, fix non-admin Launcher app launches without `explorer.exe`, filter manual PDFs out of Apps, add on-demand PC file search (`src/file_search.cpp`), add multilingual Windows Settings & admin tools search (EN/FR/ZH, 0% idle CPU), normalize 128px/48px premultiplied Launcher icons, route folder/location opens to `MacFinder.exe`, synchronize UI language changes live, and expose native Standalone Dock settings inside Island Settings. |
 | **Taskbar Auto-Hide XAML Foundations** | **Upstream reference** | **m417z** — [Windhawk](https://windhawk.net) / [GitHub](https://github.com/m417z) | Credited in `mac-island-dock.wh.cpp` for Windhawk and the taskbar auto-hide XAML code included in upstream's source. |
 | **Reversible Debloat List & `Win+R` Command Parsing** | **Inspired by / Adapted concepts** | **Lemxy** — [WinRust](https://github.com/Lemxy/WinRust) (**MIT / Apache-2.0**) | [`scripts/debloat.ps1`](scripts/debloat.ps1) adapts WinRust's telemetry/consumer-feature service and policy set with full JSON backup & `-Undo` rollback; `SplitCommandLikeWinRust` in [`src/run_dialog.cpp`](src/run_dialog.cpp) adapts WinRust's `Win+R` path/argument splitting logic. **No Rust code is included** — everything in this repo is C++23 and PowerShell. |
-| **`MacFinder.exe`** (`src/finder/*`) | **Original** | This repository | Native C++23 Direct2D dark Liquid Glass file manager: multi-tabs (crisp vector `×`/`+` chrome), breadcrumb & editable address bar, instant folder load, async photo/video/PDF thumbnails, **Ctrl+Mouse Wheel** 6-level zoom within the active Details or Grid view (`Ctrl+-`/`Ctrl+=`/`Ctrl+0`), Quick Preview side pane (`Space`), live filter search, crash-proof dark Liquid Glass context menus (bypassing buggy third-party shell extensions) with Paste shortcut, isolated Microsoft Defender scan, auto-detected Xiaomi Share, inline `F2` rename, `CF_HDROP` Cut/Copy/Paste, ZIP compress/extract, drag-and-drop, and `ReadDirectoryChangesW` auto-refresh. |
+| **Finder Performance & Win32 File-Manager Techniques** | **Inspired by / Adapted concepts** | **gelenmedya** — [rustyfiles](https://github.com/gelenmedya/rustyfiles) (**MIT**) | Adapted concepts implemented cleanly in C++23: persistent sharded disk thumbnail cache + embedded JPEG/RAW EXIF/MPF fast-path (`src/finder/finder_thumbs.*`), WinRT `NeighboringFilesQuery` for Windows Photos / Media Player prev/next navigation (`src/finder/finder_neighbors.*`), unprivileged NTFS USN journal (`FSCTL_READ_UNPRIVILEGED_USN_JOURNAL`) whole-PC name index (`src/usn_index.*`), parallel `CopyFile2` / junction-safe `DeleteFileW` (`src/finder/finder_fastops.*`), reversible per-user default folder registration (`src/finder/finder_default_fm.*`), and address-bar commands / paste-as-file UX. **No Rust code is included.** |
+| **`MacFinder.exe`** (`src/finder/*`) | **Original** | This repository | Native C++23 Direct2D dark Liquid Glass file manager: virtualized `LVS_OWNERDATA` ListView + async directory loading, **Dual Pane (`F3`)**, multi-tabs, breadcrumb & editable address bar (also runs commands like `wt`, `cmd`, `powershell`, `code .`), persistent disk thumbnail cache + embedded EXIF/RAW fast-path, WinRT prev/next media navigation, **Ctrl+Mouse Wheel** 6-level zoom, Quick Preview side pane (`Space`), unprivileged USN whole-PC search (`pc:` / `Ctrl+Shift+F` / `*`), parallel `CopyFile2` & permanent delete, Undo/Redo (`Ctrl+Z`/`Ctrl+Y`), Bulk Rename dialog (`F2` on multi-select), on-demand folder size, paste screenshot/text as file, reversible per-user default file manager toggle (`scripts/toggle_default_finder.ps1`), zero-overhead RAR/7-Zip/ZIP browsing & extraction via built-in Windows `bsdtar`/`libarchive` with a single `Compress ▸` submenu (`ZIP`, `7-Zip`, and `RAR` when WinRAR is installed), and dark Liquid Glass context menus (Paste shortcut, isolated Microsoft Defender scan, auto-detected Xiaomi Share, Set as desktop background). |
 | **`MacActivityMonitor.exe`** (`src/monitor/*`) | **Original** | This repository | Native C++23 Direct2D dark Liquid Glass task & resource monitor: virtual `LVS_OWNERDATA` process table (CPU, private RAM, GPU, disk, threads; end task/tree/run as admin/open location), live 60s CPU (total + per-core), memory, and multi-GPU (DXGI + PDH) graphs, 1-click Startup apps toggle, and a fallback button to open stock `Taskmgr.exe`. |
 | **Standalone Shell Host & Watchdog** (`src/shell_host.*`, `src/main.cpp`) | **Original** | This repository | Full `Winlogon\Shell` host: owns `Shell_TrayWnd` / tray IPC anchored on the true primary monitor (for full-screen multi-monitor detection), spawns startup entries & desktop wallpaper, manages global hotkeys (`Win`, `Win+E`, `Win+R`, `Ctrl+Shift+Esc`, `Alt+Tab`, etc.), includes `MacIslandLauncher.exe` + `install_uiaccess.ps1` for UIAccess startup, and runs an auto-restarting crash supervisor with automatic `explorer.exe` fallback after repeated crashes. |
 | **Standalone macOS Dock** (`src/standalone_dock.*`) | **Original** | This repository | Floating macOS-style Glass Dock with drag-and-drop icon reordering & `Lock Dock` toggle, optional **macOS Squircle Icons** (`SHIL_JUMBO` 256×256 superellipse SDF), self-healing pins across auto-updating/wrapper apps, live UWP (`ApplicationFrameHost`) icons & display names via `AppsFolder`, 2-pass directory-scoped window grouping, File Explorer pinning routed to `MacFinder.exe`, per-monitor Dock icon size (different sizes for different screen resolutions) in Island Settings, and Recycle Bin access. |
@@ -43,7 +44,7 @@ This repository cleanly separates **adapted upstream components** from **origina
 ## Quick Setup (Prebuilt Release — Recommended)
 
 ### 1. Download and Extract
-1. Go to the [Releases](https://github.com/Petittux1/mac-island-dock-standalone/releases) page and download `MacIslandDock-Standalone-v2.6.0-win64.zip`.
+1. Go to the [Releases](https://github.com/Petittux1/mac-island-dock-standalone/releases) page and download `MacIslandDock-Standalone-v2.7.0-win64.zip`.
 2. Extract it to a permanent folder (for example `C:\Tools\MacIslandDock\`). You should have:
    - `MacIslandDock.exe`
    - `MacIslandLauncher.exe`
@@ -53,6 +54,7 @@ This repository cleanly separates **adapted upstream components** from **origina
    - `scripts\reload_shell.ps1`
    - `scripts\debloat.ps1`
    - `scripts\install_uiaccess.ps1`
+   - `scripts\toggle_default_finder.ps1`
 
 ### 2. Try Safely in App Mode First (Keeps Stock Explorer)
 You can launch it immediately without changing any registry keys:
@@ -116,12 +118,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Undo
 |---|---|
 | `Ctrl + Mouse Wheel` / `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` | Zoom icons/rows/grid (6 steps within active Details or Grid view) |
 | `Ctrl + T` / `Ctrl + W` / `Ctrl + Tab` | New tab / Close tab / Switch tab |
-| `Ctrl + L` or `Alt + D` | Edit address bar path |
-| `Ctrl + F` | Focus search box |
+| `Ctrl + L` or `Alt + D` | Edit address bar path (or run `wt`, `cmd`, `powershell`, `code .` in current folder) |
+| `Ctrl + F` / `Ctrl + Shift + F` | Focus search box / Whole-PC USN index search (`pc:` prefix or `*` recursive) |
+| `F3` / `Tab` | Toggle Dual Pane split view / Switch active pane |
 | `Ctrl + H` | Toggle hidden files |
 | `Space` | Toggle Quick Preview side pane |
-| `F2` / `Del` / `Ctrl + Shift + N` | Inline rename / Delete / New folder |
-| `Ctrl + C` / `Ctrl + X` / `Ctrl + V` / `Ctrl + A` | Copy / Cut / Paste / Select all |
+| `F2` / `Del` / `Shift + Del` / `Ctrl + Shift + N` | Rename (Bulk Rename on multi-select) / Recycle / Parallel permanent delete / New folder |
+| `Ctrl + Z` / `Ctrl + Y` | Undo / Redo rename, bulk rename, move, copy, or create |
+| `Ctrl + C` / `Ctrl + X` / `Ctrl + V` / `Ctrl + A` | Copy / Cut / Paste files, screenshot PNG, or text TXT / Select all |
 | `Alt + Left` / `Alt + Right` / `Backspace` | Back / Forward / Up |
 
 ---
@@ -158,5 +162,6 @@ All outputs are written to `build\`.
 - **caliberda** ([GitHub](https://github.com/cesarkali) · [island.caliberda.com.br](https://island.caliberda.com.br)) — Creator of **Mac Island & Dock** (GPL-3.0), whose Dynamic Island UI and Launcher form the core of `MacIslandDock.exe`.
 - **m417z** ([Windhawk](https://windhawk.net) · [GitHub](https://github.com/m417z)) — Creator of Windhawk and author of the taskbar auto-hide XAML logic credited in *Mac Island & Dock*.
 - **Lemxy** ([WinRust](https://github.com/Lemxy/WinRust)) — Creator of **WinRust** (MIT / Apache-2.0), inspiration for the lightweight Windows shell replacement design, reversible debloat list, and `Win+R` command parser.
+- **gelenmedya** ([rustyfiles](https://github.com/gelenmedya/rustyfiles)) — Creator of **rustyfiles** (MIT), inspiration for the adapted Win32 file-manager optimizations and UX techniques (persistent disk thumbnail cache, embedded JPEG/RAW EXIF/MPF previews, WinRT `NeighboringFilesQuery` media navigation, unprivileged NTFS USN journal index, parallel `CopyFile2` / `DeleteFileW`, reversible per-user default folder registration, address-bar commands, and paste-as-file).
 
 This project is distributed under the **GNU General Public License v3.0 (GPL-3.0)** in compliance with upstream *Mac Island & Dock*. See [`LICENSE`](LICENSE) for the full license text.

@@ -3,6 +3,7 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <shellapi.h>
+#include <shellscalingapi.h>
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -78,6 +79,36 @@ ComPtr<ID2D1Bitmap> CreateD2DBitmapFromHicon(ID2D1RenderTarget* rt, IWICImagingF
 }
 
 constexpr UINT_PTR kAltTabClipTimerId = 1;
+
+UINT QueryMonitorDpi(HMONITOR mon, HWND fallbackHwnd) {
+    if (mon) {
+        UINT dx = 0, dy = 0;
+        if (SUCCEEDED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy)) && dx > 0) {
+            return dx;
+        }
+    }
+    if (fallbackHwnd) {
+        UINT wdpi = GetDpiForWindow(fallbackHwnd);
+        if (wdpi > 0) return wdpi;
+    }
+    return 96;
+}
+
+bool SameRect(const RECT& a, const RECT& b) {
+    return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+}
+
+HMONITOR PickTargetMonitor(HWND selfHwnd) {
+    if (HWND fg = GetForegroundWindow(); fg && fg != selfHwnd && IsWindowVisible(fg) && !IsIconic(fg)) {
+        RECT fgRc{};
+        if (GetWindowRect(fg, &fgRc) && (fgRc.right - fgRc.left) > 0 && (fgRc.bottom - fgRc.top) > 0) {
+            if (HMONITOR m = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST)) return m;
+        }
+    }
+    POINT pt{};
+    GetCursorPos(&pt);
+    return MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+}
 
 std::wstring GetExePathByPid(DWORD pid) {
     if (!pid) return {};
@@ -250,23 +281,28 @@ RECT AltTabSwitcher::CloseButtonRect(const RECT& cardRc) const {
 }
 
 void AltTabSwitcher::LayoutAndRegister() {
-    if (!m_hwnd || m_entries.empty()) return;
+    if (!m_hwnd || m_entries.empty() || m_inLayout) return;
+    struct LayoutGuard {
+        bool& flag;
+        explicit LayoutGuard(bool& f) : flag(f) { flag = true; }
+        ~LayoutGuard() { flag = false; }
+    } guard(m_inLayout);
 
-    HMONITOR mon = nullptr;
-    if (HWND fg = GetForegroundWindow(); fg && fg != m_hwnd) {
-        mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
-    }
-    if (!mon) {
-        POINT pt{};
-        GetCursorPos(&pt);
-        mon = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
-    }
+    HMONITOR mon = PickTargetMonitor(m_hwnd);
+    if (!mon) return;
 
     MONITORINFO mi{sizeof(mi)};
     if (!GetMonitorInfoW(mon, &mi)) return;
 
-    UINT dpi = GetDpiForWindow(m_hwnd);
-    m_dpiScale = dpi ? dpi / 96.0f : 1.0f;
+    // Query the TARGET monitor's live DPI directly instead of GetDpiForWindow(m_hwnd),
+    // which returns the PREVIOUS monitor's stale DPI while the popup is still hidden or moving.
+    UINT dpi = QueryMonitorDpi(mon, m_hwnd);
+    float nextScale = std::clamp(static_cast<float>(dpi) / 96.0f, 1.0f, 3.0f);
+    bool scaleChanged = (std::fabs(nextScale - m_dpiScale) > 0.01f);
+    m_dpiScale = nextScale;
+    m_layoutMon = mon;
+    m_layoutMonRect = mi.rcMonitor;
+    m_layoutDpi = dpi;
 
     int monW = mi.rcMonitor.right - mi.rcMonitor.left;
     int monH = mi.rcMonitor.bottom - mi.rcMonitor.top;
@@ -294,10 +330,16 @@ void AltTabSwitcher::LayoutAndRegister() {
         s *= 0.9f;
     }
 
+    int prevW = m_winW;
+    int prevH = m_winH;
     int gridW = static_cast<int>(cols) * (cw + gap) - gap;
     int gridH = static_cast<int>(rows) * (ch + gap) - gap;
     m_winW = gridW + pad * 2;
     m_winH = gridH + pad * 2;
+
+    if (scaleChanged || prevW != m_winW || prevH != m_winH) {
+        m_surface.Release();
+    }
 
     int winX = mi.rcMonitor.left + (monW - m_winW) / 2;
     int winY = mi.rcMonitor.top + (monH - m_winH) / 2;
@@ -311,6 +353,10 @@ void AltTabSwitcher::LayoutAndRegister() {
         int x = x0 + static_cast<int>(c) * (cw + gap);
         int y = pad + static_cast<int>(r) * (ch + gap);
         m_entries[i].cardRc = RECT{x, y, x + cw, y + ch};
+        if (scaleChanged && m_entries[i].icon) {
+            DestroyIcon(m_entries[i].icon);
+            m_entries[i].icon = nullptr;
+        }
         if (!m_entries[i].icon) {
             m_entries[i].icon = CopyWindowIcon(m_entries[i].hwnd, Sc(40));
         }
@@ -577,9 +623,28 @@ LRESULT CALLBACK AltTabSwitcher::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
             EndPaint(hWnd, &ps);
             return 0;
         }
+        case WM_DPICHANGED:
+            if (self->m_open && !self->m_inLayout) {
+                self->LayoutAndRegister();
+            }
+            return 0;
+        case WM_DISPLAYCHANGE:
+            if (self->m_open && !self->m_inLayout) {
+                self->LayoutAndRegister();
+            }
+            return 0;
         case WM_TIMER:
             if (wParam == kAltTabClipTimerId) {
                 ClipCursor(nullptr);
+                if (self->m_open && !self->m_inLayout && self->m_layoutMon) {
+                    MONITORINFO curMi{sizeof(curMi)};
+                    if (GetMonitorInfoW(self->m_layoutMon, &curMi)) {
+                        UINT curDpi = QueryMonitorDpi(self->m_layoutMon, hWnd);
+                        if (!SameRect(curMi.rcMonitor, self->m_layoutMonRect) || curDpi != self->m_layoutDpi) {
+                            self->LayoutAndRegister();
+                        }
+                    }
+                }
                 return 0;
             }
             break;

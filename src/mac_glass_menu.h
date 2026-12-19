@@ -16,6 +16,7 @@ struct GlassMenuItem {
     bool checked = false;
     bool isDefault = false;
     bool isDanger = false;
+    std::vector<GlassMenuItem> children;
 };
 
 // Shows a dark Liquid Glass popup menu synchronously at screenPt.

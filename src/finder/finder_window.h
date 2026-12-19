@@ -1,6 +1,10 @@
 #pragma once
 
+#include "finder_archive.h"
+#include "finder_default_fm.h"
+#include "finder_fastops.h"
 #include "finder_shell.h"
+#include "finder_thumbs.h"
 #include "../mac_ui_theme.h"
 
 #include <shellapi.h>
@@ -29,6 +33,8 @@ enum class ColSchema {
     Normal,
     ThisPc,
     RecycleBin,
+    Archive,
+    Search,
 };
 
 struct BreadcrumbSegment {
@@ -43,6 +49,7 @@ struct FinderTab {
     std::vector<std::wstring> history;
     int historyIndex = -1;
     std::wstring searchQuery;
+    bool globalSearchMode = false;
     int sortColumn = 0;
     bool sortAscending = true;
     ViewMode viewMode = ViewMode::Details;
@@ -55,6 +62,7 @@ struct FinderTab {
 };
 
 struct AsyncThumbUpdate {
+    int paneIdx = 0;
     uint64_t gen = 0;
     int itemIndex = -1;
     int sysIconIndex = -1;
@@ -69,6 +77,53 @@ struct AsyncPreviewResult {
     int pxH = 0;
     int origW = 0;
     int origH = 0;
+};
+
+struct AsyncDirResult {
+    int paneIdx = 0;
+    uint64_t gen = 0;
+    std::wstring loadedPath;
+    std::wstring selectName;
+    bool resetScroll = true;
+    bool updatedDrives = false;
+    std::vector<DriveInfo> drives;
+    std::vector<FinderItem> items;
+};
+
+struct AsyncFolderSizeResult {
+    int paneIdx = 0;
+    uint64_t dirGen = 0;
+    std::wstring folderPath;
+    uint64_t totalBytes = 0;
+};
+
+struct FinderPane {
+    HWND list = nullptr;
+    std::vector<FinderTab> tabs;
+    int activeTab = 0;
+    ColSchema colSchema = ColSchema::None;
+    int lastSortCol = -1;
+    bool lastSortAsc = true;
+    bool loading = false;
+    int cacheHintFrom = 0;
+    int cacheHintTo = 64;
+    std::atomic<uint64_t> dirGen{0};
+    std::atomic<uint64_t> thumbGen{0};
+    DirWatcher watcher;
+    std::wstring dispTextBuf;  // scratch storage for LVN_GETDISPINFOW
+
+    FinderTab* ActiveTab() {
+        if (activeTab >= 0 && activeTab < static_cast<int>(tabs.size())) {
+            return &tabs[activeTab];
+        }
+        return nullptr;
+    }
+    const FinderTab* ActiveTab() const {
+        if (activeTab >= 0 && activeTab < static_cast<int>(tabs.size())) {
+            return &tabs[activeTab];
+        }
+        return nullptr;
+    }
 };
 
 class MacFinderWindow {
@@ -107,6 +162,7 @@ private:
         ViewDetails,
         ViewGrid,
         ToggleHidden,
+        ToggleDualPane,
         TogglePreview,
         SidebarPlace,
         SidebarDrive,
@@ -129,28 +185,42 @@ private:
 
     LRESULT OnMessage(UINT msg, WPARAM wParam, LPARAM lParam);
     void CreateChildControls();
+    HWND CreatePaneListView(int paneIdx);
     void LayoutChildren();
     void EnsureD2D();
     void DiscardD2D();
     void RenderChrome(HDC targetDc = nullptr);
 
-    void AddTab(const std::wstring& path, bool switchTo = true);
+    void SetActivePane(int paneIdx, bool focusList = false);
+    void ToggleDualPane();
+    int PaneIndexForList(HWND hList) const;
+    FinderPane& ActivePane() { return m_panes[m_activePane]; }
+    const FinderPane& ActivePane() const { return m_panes[m_activePane]; }
+
+    void AddTab(const std::wstring& path, bool switchTo = true, int paneIdx = -1);
     void CloseTab(int index);
     void SwitchToTab(int index);
     void NavigateCurrent(const std::wstring& path, bool recordHistory = true,
-                         const std::wstring& selectName = L"");
+                         const std::wstring& selectName = L"", int paneIdx = -1);
     void NavigateBack();
     void NavigateForward();
     void NavigateUp();
+    void RefreshPane(int paneIdx, const std::wstring& preserveOrSelectName = L"",
+                     bool refreshDrives = false, bool resetScroll = false);
     void RefreshCurrent(const std::wstring& preserveOrSelectName = L"", bool refreshDrives = false);
+    void ApplyCompletedDirLoads();
+    void ApplyCompletedFolderSizes();
 
-    void RebuildVisibleItems();
-    void SetupListViewColumns(bool force = false);
-    void PopulateListView(const std::wstring& selectName = L"");
+    void RebuildVisibleItems(int paneIdx = -1);
+    void SetupListViewColumns(int paneIdx = -1, bool force = false);
+    void PopulateListView(int paneIdx = -1, const std::wstring& selectName = L"", bool resetScroll = false);
     void ApplyViewMode(ViewMode mode);
     void AdjustZoom(int wheelDelta);
     void ResetZoom();
-    void SelectItemByName(const std::wstring& name);
+    void SelectItemByName(int paneIdx, const std::wstring& name);
+
+    // Search (local filter + USN whole-PC / recursive)
+    void ExecuteSearchQuery(int paneIdx, const std::wstring& rawQuery);
 
     // Async icons, grid thumbnails & preview panel
     void ApplyDetailsZoom();
@@ -158,7 +228,7 @@ private:
     HIMAGELIST PickIconList(int tilePx, HIMAGELIST& fallback) const;
     void EnsureGridImageList();
     int GetOrAddGridIconTile(int sysIconIdx);
-    void StartAsyncItemMediaWorker();
+    void StartAsyncItemMediaWorker(int paneIdx = -1);
     void ApplyCompletedThumbs();
     bool IsPreviewPaneVisible() const;
     void UpdatePreviewForSelection(bool forceReload = false);
@@ -168,23 +238,27 @@ private:
     void CommitAddressEdit();
     void CancelAddressEdit();
     void FocusSearchBox();
+    void RunAddressBarCommand(const std::wstring& cmdLine, const std::wstring& cwd);
 
-    std::vector<FinderItem> GetSelectedItems() const;
-    std::vector<std::wstring> GetSelectedPaths() const;
+    std::vector<FinderItem> GetSelectedItems(int paneIdx = -1) const;
+    std::vector<std::wstring> GetSelectedPaths(int paneIdx = -1) const;
     void OpenSelection();
     void CopySelection(bool cut);
     void PasteIntoCurrent();
     void DeleteSelection(bool permanent);
     void RenameSelection();
+    void BulkRenameSelection();
+    void CalculateSelectedFolderSizes();
     void CreateFolderAndRename();
     void CreateTextFileAndSelect();
     void ShowSelectionProperties();
-    void ShowContextMenuAt(POINT screenPt);
-    void ShowItemMenuAt(const std::vector<FinderItem>& sel, const std::wstring& currentDir, POINT screenPt);
-    void ShowEmptyAreaMenuAt(POINT screenPt);
+    void ShowContextMenuAt(int paneIdx, POINT screenPt);
+    void ShowItemMenuAt(int paneIdx, const std::vector<FinderItem>& sel,
+                        const std::wstring& currentDir, POINT screenPt);
+    void ShowEmptyAreaMenuAt(int paneIdx, POINT screenPt);
     void ExtractArchiveSelection(const std::wstring& archivePath, const std::wstring& destDir);
-    void HandleFileDrop(HDROP hDrop, POINT clientPt, bool fromList);
-    void CompressSelectionToZip();
+    void HandleFileDrop(int paneIdx, HDROP hDrop, POINT clientPt, bool fromList);
+    void CompressSelection(ArchiveFormat fmt);
     void ComputeGeometry(float winW, float winH);
     ChromeHit HitTestChrome(float dipX, float dipY) const;
     void UpdateCursorForHit(const ChromeHit& hit);
@@ -193,7 +267,6 @@ private:
     const FinderTab* ActiveTab() const;
 
     HWND m_hwnd = nullptr;
-    HWND m_list = nullptr;
     HWND m_addressEdit = nullptr;
     HWND m_searchEdit = nullptr;
     HFONT m_editFont = nullptr;
@@ -204,16 +277,20 @@ private:
     WNDPROC m_origAddrProc = nullptr;
     WNDPROC m_origSearchProc = nullptr;
 
+    FinderPane m_panes[2];
+    bool m_dualPane = false;
+    int m_activePane = 0;
+
     IImageList* m_sysSmallIcons = nullptr;
     IImageList* m_sysLargeIcons = nullptr;
     IImageList* m_sysJumboIcons = nullptr;
     HIMAGELIST m_detailsImageList = nullptr;
     int m_detailsIconPx = 0;
-    int m_detailsZoomIdx = 0;  // index into kDetailsZoomLevels (16 DIP default)
+    int m_detailsZoomIdx = 0;
     std::unordered_map<int, int> m_detailsIconMap;
     HIMAGELIST m_gridImageList = nullptr;
     int m_gridTilePx = 0;
-    int m_gridZoomIdx = 2;  // index into kGridZoomDips (96 DIP default)
+    int m_gridZoomIdx = 2;
     int m_wheelAccum = 0;
     std::unordered_map<int, int> m_gridPlaceholderMap;
 
@@ -228,13 +305,6 @@ private:
     ChromeHit m_hoverHit{};
     float m_tlHoverAnim = 0.0f;
     float m_tlHoverTarget = 0.0f;
-
-    ColSchema m_colSchema = ColSchema::None;
-    int m_lastSortCol = -1;
-    bool m_lastSortAsc = true;
-
-    std::vector<FinderTab> m_tabs;
-    int m_activeTab = 0;
 
     std::vector<SidebarPlace> m_places;
     std::vector<DriveInfo> m_drives;
@@ -252,6 +322,7 @@ private:
     D2D1_RECT_F m_viewDetailsRect{};
     D2D1_RECT_F m_viewGridRect{};
     D2D1_RECT_F m_hiddenRect{};
+    D2D1_RECT_F m_dualPaneBtnRect{};
     D2D1_RECT_F m_previewBtnRect{};
     D2D1_RECT_F m_searchRect{};
 
@@ -267,15 +338,20 @@ private:
     bool m_previewLoading = false;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_previewBitmap;
 
+    // Undo / Redo manager
+    UndoManager m_undoStack;
+
     // Async background generation queues
-    std::atomic<uint64_t> m_thumbGen{0};
     std::atomic<uint64_t> m_previewGen{0};
+    std::atomic<uint64_t> m_folderSizeGen{0};
     std::mutex m_thumbMu;
     std::vector<AsyncThumbUpdate> m_pendingThumbs;
     std::mutex m_previewMu;
     AsyncPreviewResult m_pendingPreview;
-
-    DirWatcher m_watcher;
+    std::mutex m_dirMu;
+    std::vector<AsyncDirResult> m_pendingDirs;
+    std::mutex m_folderSizeMu;
+    std::vector<AsyncFolderSizeResult> m_pendingFolderSizes;
 
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
     macui::MacGlassSurface m_glassSurface;

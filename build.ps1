@@ -109,7 +109,7 @@ if ($Target -eq 'all' -or $Target -eq 'shell') {
     }
 
     $shellObjs = @($coreObj) + (Compile-CppUnits @(
-        'windhawk_shim.cpp', 'file_search.cpp', 'mac_glass_menu.cpp', 'shell_context_actions.cpp', 'standalone_dock.cpp', 'alt_tab.cpp',
+        'windhawk_shim.cpp', 'usn_index.cpp', 'file_search.cpp', 'mac_glass_menu.cpp', 'shell_context_actions.cpp', 'standalone_dock.cpp', 'alt_tab.cpp',
         'desktop_icons.cpp', 'run_dialog.cpp', 'shell_host.cpp', 'main.cpp'
     ) 'shell_objs')
 
@@ -142,14 +142,17 @@ if ($Target -eq 'all' -or $Target -eq 'shell') {
 
 if ($Target -eq 'all' -or $Target -eq 'finder') {
     $finderObjs = Compile-CppUnits @(
-        'mac_glass_menu.cpp', 'shell_context_actions.cpp', 'finder\finder_shell.cpp', 'finder\finder_window.cpp', 'finder\main_finder.cpp'
+        'mac_glass_menu.cpp', 'shell_context_actions.cpp', 'usn_index.cpp',
+        'finder\finder_thumbs.cpp', 'finder\finder_neighbors.cpp', 'finder\finder_default_fm.cpp',
+        'finder\finder_fastops.cpp', 'finder\finder_archive.cpp',
+        'finder\finder_shell.cpp', 'finder\finder_window.cpp', 'finder\main_finder.cpp'
     ) 'finder_objs'
 
     $finderOutName = if (Get-Process -Name 'MacFinder' -ErrorAction SilentlyContinue) { 'MacFinder_new.exe' } else { 'MacFinder.exe' }
     $finderExe = Join-Path $buildDir $finderOutName
     $finderLibs = @(
         '-mwindows', '-municode',
-        '-lole32', '-loleaut32', '-lshell32', '-lshlwapi', '-ldwmapi',
+        '-lole32', '-loleaut32', '-lruntimeobject', '-lshell32', '-lshlwapi', '-ldwmapi',
         '-lcomctl32', '-lgdi32', '-ld2d1', '-ldwrite', '-lpropsys', '-lwindowscodecs',
         '-luuid', '-luxtheme', '-luser32', '-ladvapi32', '-lshcore'
     )

@@ -1,4 +1,5 @@
 #include "finder_window.h"
+#include "finder_default_fm.h"
 #include "../mac_ui_theme.h"
 
 #include <commctrl.h>
@@ -60,14 +61,37 @@ std::wstring UnquoteTrim(std::wstring s) {
 }
 
 void ParseInitialLaunchTarget(std::wstring& outDir, std::wstring& outSelectName,
-                              std::wstring& testCtxPath) {
+                              std::wstring& testCtxPath, bool& outForwardedToExplorer,
+                              int& outCliExitCode) {
     outDir = finder::kPathThisPc;
     outSelectName.clear();
     testCtxPath.clear();
+    outForwardedToExplorer = false;
+    outCliExitCode = -1;
 
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv) return;
+
+    if (argc >= 2) {
+        if (_wcsicmp(argv[1], L"--register-default") == 0) {
+            WCHAR exePath[MAX_PATH * 2]{};
+            GetModuleFileNameW(nullptr, exePath, ARRAYSIZE(exePath));
+            outCliExitCode = finder::RegisterDefaultFileManager(exePath) ? 0 : 1;
+            LocalFree(argv);
+            return;
+        }
+        if (_wcsicmp(argv[1], L"--unregister-default") == 0) {
+            outCliExitCode = finder::UnregisterDefaultFileManager() ? 0 : 1;
+            LocalFree(argv);
+            return;
+        }
+        if (_wcsicmp(argv[1], L"--status-default") == 0) {
+            outCliExitCode = finder::IsDefaultFileManagerRegistered() ? 0 : 1;
+            LocalFree(argv);
+            return;
+        }
+    }
 
     if (argc >= 3 && _wcsicmp(argv[1], L"--test-ctxmenu") == 0) {
         testCtxPath = UnquoteTrim(argv[2]);
@@ -99,12 +123,19 @@ void ParseInitialLaunchTarget(std::wstring& outDir, std::wstring& outSelectName,
     }
 
     std::wstring single = UnquoteTrim(arg1);
-    if (_wcsicmp(single.c_str(), L"shell:RecycleBinFolder") == 0) {
+    if (_wcsicmp(single.c_str(), L"shell:RecycleBinFolder") == 0 ||
+        _wcsicmp(single.c_str(), L"::{645FF040-5081-101B-9F08-00AA002F954E}") == 0) {
         outDir = finder::kPathRecycleBin;
         return;
     }
-    if (_wcsicmp(single.c_str(), L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}") == 0) {
+    if (_wcsicmp(single.c_str(), L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}") == 0 ||
+        _wcsicmp(single.c_str(), L"shell:MyComputerFolder") == 0) {
         outDir = finder::kPathThisPc;
+        return;
+    }
+    if (finder::ShouldForwardVirtualArgToExplorer(single)) {
+        ShellExecuteW(nullptr, L"open", L"explorer.exe", trimmed.c_str(), nullptr, SW_SHOWNORMAL);
+        outForwardedToExplorer = true;
         return;
     }
 
@@ -134,7 +165,18 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::wstring initialDir;
     std::wstring selectName;
     std::wstring testCtxPath;
-    ParseInitialLaunchTarget(initialDir, selectName, testCtxPath);
+    bool forwarded = false;
+    int cliExitCode = -1;
+    ParseInitialLaunchTarget(initialDir, selectName, testCtxPath, forwarded, cliExitCode);
+
+    if (cliExitCode >= 0) {
+        OleUninitialize();
+        return cliExitCode;
+    }
+    if (forwarded) {
+        OleUninitialize();
+        return 0;
+    }
 
     if (!testCtxPath.empty()) {
         bool ok = finder::TestNativeShellContextMenu(testCtxPath);

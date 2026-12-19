@@ -1,5 +1,6 @@
 #include "windhawk_api.h"
 #include "mac_i18n.h"
+#include "usn_index.h"
 
 #include <shlobj.h>
 
@@ -180,6 +181,34 @@ size_t WhShim_SearchFiles(PCWSTR query,
     };
 
     std::wstring profileDir;
+    {
+        PWSTR p = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &p)) && p) {
+            profileDir = p;
+            CoTaskMemFree(p);
+        }
+    }
+
+    // Fast path: unprivileged NTFS USN journal whole-PC name index (0% idle CPU).
+    auto& idx = usnindex::GlobalIndex();
+    idx.TriggerRefreshIfStale(30000);
+    if (idx.IsReady()) {
+        auto fastHits = idx.Search(trimmed, L"", cancelGen, expectedGen, maxHits, false);
+        if (cancelled()) return 0;
+        if (!fastHits.empty()) {
+            size_t count = std::min(fastHits.size(), maxHits);
+            for (size_t i = 0; i < count; i++) {
+                const auto& h = fastHits[i];
+                wcsncpy_s(outHits[i].name, h.name.c_str(), _TRUNCATE);
+                wcsncpy_s(outHits[i].path, h.fullPath.c_str(), _TRUNCATE);
+                std::wstring folderStr = FriendlyFolderDisplay(h.dir, profileDir);
+                wcsncpy_s(outHits[i].folder, folderStr.c_str(), _TRUNCATE);
+                outHits[i].isDir = h.isDir ? TRUE : FALSE;
+            }
+            return count;
+        }
+    }
+
     std::deque<SearchNode> queue;
     std::unordered_set<std::wstring> seenDirs;
 

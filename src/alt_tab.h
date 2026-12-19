@@ -48,8 +48,12 @@ class AltTabSwitcher {
     macui::MacGlassSurface m_surface;
     std::atomic<bool>* m_switchingFlag = nullptr;
     bool m_open = false;
+    bool m_inLayout = false;
     bool m_hoverArmed = false;
     POINT m_openCursor{};
+    HMONITOR m_layoutMon = nullptr;
+    RECT m_layoutMonRect{};
+    UINT m_layoutDpi = 96;
     float m_dpiScale = 1.0f;
     int m_winW = 0;
     int m_winH = 0;

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -105,6 +106,12 @@ struct ItemLayout {
 
 struct GlassMenuState {
     HWND hwnd = nullptr;
+    GlassMenuState* root = nullptr;
+    GlassMenuState* parent = nullptr;
+    std::unique_ptr<GlassMenuState> submenu;
+    int openSubmenuIdx = -1;
+    bool hasAnySubmenu = false;
+
     float dpiScale = 1.0f;
     float dipW = 220.0f;
     float dipH = 40.0f;
@@ -121,6 +128,46 @@ struct GlassMenuState {
     bool shown = false;
     bool done = false;
     MacGlassSurface surface;
+
+    GlassMenuState* Root() { return root ? root : this; }
+
+    GlassMenuState* DeepestOpen() {
+        GlassMenuState* cur = this;
+        while (cur->submenu && IsWindow(cur->submenu->hwnd)) {
+            cur = cur->submenu.get();
+        }
+        return cur;
+    }
+
+    bool ContainsScreenPoint(POINT pt) const {
+        if (hwnd && IsWindow(hwnd)) {
+            RECT rc{};
+            GetWindowRect(hwnd, &rc);
+            if (PtInRect(&rc, pt)) return true;
+        }
+        if (submenu && submenu->ContainsScreenPoint(pt)) return true;
+        return false;
+    }
+
+    void CloseSubmenu() {
+        if (!submenu) {
+            openSubmenuIdx = -1;
+            return;
+        }
+        submenu->CloseSubmenu();
+        submenu->surface.Release();
+        if (submenu->hwnd && IsWindow(submenu->hwnd)) {
+            DestroyWindow(submenu->hwnd);
+            submenu->hwnd = nullptr;
+        }
+        submenu.reset();
+        openSubmenuIdx = -1;
+        if (hwnd && IsWindow(hwnd)) {
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+    }
+
+    void OpenSubmenu(int idx, bool selectFirstChild = false);
 
     int HitTest(int pxX, int pxY) const {
         if (!items) return -1;
@@ -159,9 +206,29 @@ struct GlassMenuState {
     }
 
     void HandleKeyVk(WPARAM vk) {
+        GlassMenuState* r = Root();
+        GlassMenuState* active = r->DeepestOpen();
+        if (active != this) {
+            active->HandleKeyVk(vk);
+            return;
+        }
+
         if (vk == VK_ESCAPE || vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU || vk == VK_F10) {
-            selectedId = 0;
-            done = true;
+            r->selectedId = 0;
+            r->done = true;
+            return;
+        }
+        if (vk == VK_LEFT) {
+            if (parent) parent->CloseSubmenu();
+            return;
+        }
+        if (vk == VK_RIGHT) {
+            if (hoverIdx >= 0 && items && hoverIdx < static_cast<int>(items->size())) {
+                const auto& it = (*items)[hoverIdx];
+                if (!it.isSeparator && it.enabled && !it.children.empty()) {
+                    OpenSubmenu(hoverIdx, true);
+                }
+            }
             return;
         }
         if (vk == VK_DOWN) {
@@ -173,12 +240,15 @@ struct GlassMenuState {
             return;
         }
         if (vk == VK_RETURN || vk == VK_SPACE) {
-            if (hoverIdx >= 0 && items &&
-                hoverIdx < static_cast<int>(items->size())) {
+            if (hoverIdx >= 0 && items && hoverIdx < static_cast<int>(items->size())) {
                 const auto& it = (*items)[hoverIdx];
-                if (!it.isSeparator && it.enabled && it.id > 0) {
-                    selectedId = it.id;
-                    done = true;
+                if (!it.isSeparator && it.enabled) {
+                    if (!it.children.empty()) {
+                        OpenSubmenu(hoverIdx, true);
+                    } else if (it.id > 0) {
+                        r->selectedId = it.id;
+                        r->done = true;
+                    }
                 }
             }
         }
@@ -228,7 +298,8 @@ struct GlassMenuState {
                     continue;
                 }
 
-                const bool hovered = (static_cast<int>(i) == hoverIdx) && it.enabled;
+                const bool hasSub = !it.children.empty();
+                const bool hovered = ((static_cast<int>(i) == hoverIdx) || (static_cast<int>(i) == openSubmenuIdx)) && it.enabled;
                 if (hovered) {
                     D2D1_ROUNDED_RECT pill = D2D1::RoundedRect(
                         D2D1::RectF(5.0f, ly.top + 1.5f, dipW - 5.0f, ly.bottom - 1.5f),
@@ -261,11 +332,24 @@ struct GlassMenuState {
                 }
 
                 float textRight = dipW - kRightPad;
-                if (!it.shortcut.empty()) {
+                if (hasAnySubmenu) {
+                    textRight -= 20.0f;
+                }
+                if (hasSub) {
+                    float cx = dipW - kRightPad - 3.0f;
+                    float cy = (ly.top + ly.bottom) * 0.5f;
+                    brush->SetColor(!it.enabled ? D2DColor(0x8E95A6, 0.65f)
+                                                : (hovered ? D2DColor(0xFFFFFF, 0.98f)
+                                                           : D2DColor(0xC2CAD8, 0.90f)));
+                    rt->DrawLine(D2D1::Point2F(cx - 3.2f, cy - 4.2f),
+                                 D2D1::Point2F(cx + 1.4f, cy), brush.Get(), 1.5f);
+                    rt->DrawLine(D2D1::Point2F(cx + 1.4f, cy),
+                                 D2D1::Point2F(cx - 3.2f, cy + 4.2f), brush.Get(), 1.5f);
+                } else if (!it.shortcut.empty()) {
                     brush->SetColor(!it.enabled ? D2DColor(0x8E95A6, 0.65f)
                                                 : (hovered ? D2DColor(0xE8F3FF, 0.96f)
                                                            : D2DColor(0xC2CAD8, 0.90f)));
-                    D2D1_RECT_F scRect = D2D1::RectF(kLeftGutter, ly.top, dipW - kRightPad, ly.bottom);
+                    D2D1_RECT_F scRect = D2D1::RectF(kLeftGutter, ly.top, textRight, ly.bottom);
                     rt->DrawText(it.shortcut.c_str(), static_cast<UINT32>(it.shortcut.size()),
                                  sh.fmtShortcut.Get(), scRect, brush.Get(),
                                  D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -293,9 +377,7 @@ LRESULT CALLBACK GlassMenuMouseHookProc(int nCode, WPARAM wParam, LPARAM lParam)
             wParam == WM_MBUTTONDOWN || wParam == WM_XBUTTONDOWN ||
             wParam == WM_MOUSEWHEEL || wParam == WM_MOUSEHWHEEL) {
             const auto* ms = reinterpret_cast<const MSLLHOOKSTRUCT*>(lParam);
-            RECT rc{};
-            GetWindowRect(g_activeMenu->hwnd, &rc);
-            if (!PtInRect(&rc, ms->pt)) {
+            if (!g_activeMenu->ContainsScreenPoint(ms->pt)) {
                 PostMessageW(g_activeMenu->hwnd, kMsgMenuDismiss, 0, 0);
             }
         }
@@ -308,6 +390,7 @@ LRESULT CALLBACK GlassMenuKeyHookProc(int nCode, WPARAM wParam, LPARAM lParam) {
         (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)) {
         const auto* kb = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
         if (kb->vkCode == VK_ESCAPE || kb->vkCode == VK_UP || kb->vkCode == VK_DOWN ||
+            kb->vkCode == VK_LEFT || kb->vkCode == VK_RIGHT ||
             kb->vkCode == VK_RETURN || kb->vkCode == VK_SPACE || kb->vkCode == VK_MENU ||
             kb->vkCode == VK_LMENU || kb->vkCode == VK_RMENU || kb->vkCode == VK_F10) {
             PostMessageW(g_activeMenu->hwnd, kMsgMenuKey, kb->vkCode, 0);
@@ -382,6 +465,12 @@ LRESULT CALLBACK GlassMenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             int idx = inside ? st->HitTest(mx, my) : -1;
             if (idx != st->hoverIdx) {
                 st->hoverIdx = idx;
+                if (idx >= 0 && st->items && idx < static_cast<int>(st->items->size()) &&
+                    !(*st->items)[idx].children.empty() && (*st->items)[idx].enabled) {
+                    st->OpenSubmenu(idx, false);
+                } else if (idx != st->openSubmenuIdx) {
+                    st->CloseSubmenu();
+                }
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
@@ -389,7 +478,10 @@ LRESULT CALLBACK GlassMenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
 
         case WM_MOUSELEAVE:
             st->trackingMouse = false;
-            if (st->hoverIdx != -1) {
+            if (st->openSubmenuIdx >= 0) {
+                // Keep parent row highlighted while cursor moves into the submenu.
+                st->hoverIdx = st->openSubmenuIdx;
+            } else if (st->hoverIdx != -1) {
                 st->hoverIdx = -1;
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
@@ -400,8 +492,12 @@ LRESULT CALLBACK GlassMenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             int mx = static_cast<short>(LOWORD(lParam));
             int my = static_cast<short>(HIWORD(lParam));
             if (mx < 0 || my < 0 || mx >= st->pxW || my >= st->pxH) {
-                st->selectedId = 0;
-                st->done = true;
+                POINT sc{mx, my};
+                ClientToScreen(hwnd, &sc);
+                if (!st->Root()->ContainsScreenPoint(sc)) {
+                    st->Root()->selectedId = 0;
+                    st->Root()->done = true;
+                }
                 return 0;
             }
             int idx = st->HitTest(mx, my);
@@ -423,9 +519,13 @@ LRESULT CALLBACK GlassMenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                 int idx = inside ? st->HitTest(mx, my) : -1;
                 if (idx >= 0 && st->items && idx < static_cast<int>(st->items->size())) {
                     const auto& it = (*st->items)[idx];
-                    if (!it.isSeparator && it.enabled && it.id > 0) {
-                        st->selectedId = it.id;
-                        st->done = true;
+                    if (!it.isSeparator && it.enabled) {
+                        if (!it.children.empty()) {
+                            st->OpenSubmenu(idx, false);
+                        } else if (it.id > 0) {
+                            st->Root()->selectedId = it.id;
+                            st->Root()->done = true;
+                        }
                     }
                 }
             }
@@ -435,8 +535,8 @@ LRESULT CALLBACK GlassMenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         }
 
         case kMsgMenuDismiss:
-            st->selectedId = 0;
-            st->done = true;
+            st->Root()->selectedId = 0;
+            st->Root()->done = true;
             return 0;
 
         case kMsgMenuKey:
@@ -449,15 +549,15 @@ LRESULT CALLBACK GlassMenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
 
         case WM_SYSKEYDOWN:
             if (wParam == VK_MENU || wParam == VK_F10) {
-                st->selectedId = 0;
-                st->done = true;
+                st->Root()->selectedId = 0;
+                st->Root()->done = true;
                 return 0;
             }
             break;
 
         case WM_CLOSE:
-            st->selectedId = 0;
-            st->done = true;
+            st->Root()->selectedId = 0;
+            st->Root()->done = true;
             return 0;
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -476,34 +576,19 @@ void EnsureClassRegistered(HINSTANCE hInst) {
     registered = true;
 }
 
-}  // namespace
-
-int ShowMacGlassMenu(HWND owner, POINT screenPt, const std::vector<GlassMenuItem>& items) {
-    if (items.empty() || g_activeMenu != nullptr) return 0;
+void MeasureAndLayout(GlassMenuState& state, float dpiScale, const std::vector<GlassMenuItem>& items) {
     auto& sh = GetShared();
-    if (!sh.Ensure()) return 0;
-
-    HMONITOR mon = MonitorFromPoint(screenPt, MONITOR_DEFAULTTONEAREST);
-    MONITORINFO mi{sizeof(mi)};
-    if (!GetMonitorInfoW(mon, &mi)) {
-        mi.rcWork = RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
-    }
-    UINT dx = 96, dy = 96;
-    if (FAILED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy)) || dx == 0) {
-        dx = owner ? GetDpiForWindow(owner) : 96;
-        if (dx == 0) dx = 96;
-    }
-
-    GlassMenuState state;
-    state.dpiScale = static_cast<float>(dx) / 96.0f;
+    state.dpiScale = dpiScale;
     state.items = &items;
     state.layout.resize(items.size());
+    state.hasAnySubmenu = false;
 
     float curY = kPadY;
     float maxLabelW = 0.0f;
     float maxShortcutW = 0.0f;
     for (size_t i = 0; i < items.size(); i++) {
         const auto& it = items[i];
+        if (!it.children.empty()) state.hasAnySubmenu = true;
         state.layout[i].top = curY;
         if (it.isSeparator) {
             curY += kSepH;
@@ -525,7 +610,7 @@ int ShowMacGlassMenu(HWND owner, POINT screenPt, const std::vector<GlassMenuItem
                 }
             }
         }
-        if (!it.shortcut.empty()) {
+        if (it.children.empty() && !it.shortcut.empty()) {
             ComPtr<IDWriteTextLayout> tl;
             if (SUCCEEDED(sh.dwrite->CreateTextLayout(it.shortcut.c_str(),
                                                       static_cast<UINT32>(it.shortcut.size()),
@@ -539,12 +624,98 @@ int ShowMacGlassMenu(HWND owner, POINT screenPt, const std::vector<GlassMenuItem
     }
     curY += kPadY;
 
-    float contentW = kLeftGutter + maxLabelW + (maxShortcutW > 0.0f ? (kShortcutGap + maxShortcutW) : 12.0f) + kRightPad;
+    float extraRight = state.hasAnySubmenu ? 20.0f : 0.0f;
+    float contentW = kLeftGutter + maxLabelW +
+                     (maxShortcutW > 0.0f ? (kShortcutGap + maxShortcutW) : 12.0f) +
+                     extraRight + kRightPad;
     state.shortcutReserve = maxShortcutW > 0.0f ? (maxShortcutW + 12.0f) : 0.0f;
     state.dipW = std::clamp(std::ceil(contentW), kMinWidthDip, kMaxWidthDip);
     state.dipH = curY;
     state.pxW = std::max(80, DipToPx(state.dipW, state.dpiScale));
     state.pxH = std::max(32, DipToPx(state.dipH, state.dpiScale));
+}
+
+void GlassMenuState::OpenSubmenu(int idx, bool selectFirstChild) {
+    if (!items || idx < 0 || idx >= static_cast<int>(items->size())) return;
+    const auto& item = (*items)[idx];
+    if (item.children.empty() || !item.enabled) return;
+
+    if (openSubmenuIdx == idx && submenu && IsWindow(submenu->hwnd)) {
+        if (selectFirstChild && submenu->hoverIdx < 0) submenu->StepHover(1);
+        return;
+    }
+
+    CloseSubmenu();
+
+    auto sub = std::make_unique<GlassMenuState>();
+    sub->root = Root();
+    sub->parent = this;
+    MeasureAndLayout(*sub, dpiScale, item.children);
+
+    RECT parentRc{};
+    GetWindowRect(hwnd, &parentRc);
+    HMONITOR mon = MonitorFromRect(&parentRc, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(mon, &mi)) {
+        mi.rcWork = RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    }
+
+    // Overlap 2 px horizontally so cursor crosses seamlessly without dismissing.
+    int x = parentRc.right - 2;
+    if (x + sub->pxW > mi.rcWork.right - 4) {
+        x = std::max<int>(mi.rcWork.left + 4, parentRc.left - sub->pxW + 2);
+    }
+    int y = parentRc.top + DipToPx(layout[idx].top - kPadY, dpiScale);
+    if (y + sub->pxH > mi.rcWork.bottom - 4) {
+        y = std::max<int>(mi.rcWork.top + 4, mi.rcWork.bottom - 4 - sub->pxH);
+    }
+    y = std::max<int>(mi.rcWork.top + 4, y);
+
+    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    EnsureClassRegistered(hInst);
+    HWND subHwnd = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        kGlassMenuClass, L"", WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN,
+        x, y, sub->pxW, sub->pxH,
+        hwnd, nullptr, hInst, sub.get());
+    if (!subHwnd) return;
+
+    ApplyMacLiquidGlassBackdrop(subHwnd, MARGINS{-1, -1, -1, -1});
+    COLORREF rim = RGB(78, 84, 98);
+    DwmSetWindowAttribute(subHwnd, static_cast<DWMWINDOWATTRIBUTE>(34), &rim, sizeof(rim));
+    SetWindowPos(subHwnd, HWND_TOPMOST, x, y, sub->pxW, sub->pxH,
+                 SWP_FRAMECHANGED | SWP_NOACTIVATE);
+    ShowWindow(subHwnd, SW_SHOWNA);
+    UpdateWindow(subHwnd);
+    sub->shown = true;
+    if (selectFirstChild) sub->StepHover(1);
+
+    openSubmenuIdx = idx;
+    submenu = std::move(sub);
+    InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+}  // namespace
+
+int ShowMacGlassMenu(HWND owner, POINT screenPt, const std::vector<GlassMenuItem>& items) {
+    if (items.empty() || g_activeMenu != nullptr) return 0;
+    auto& sh = GetShared();
+    if (!sh.Ensure()) return 0;
+
+    HMONITOR mon = MonitorFromPoint(screenPt, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(mon, &mi)) {
+        mi.rcWork = RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    }
+    UINT dx = 96, dy = 96;
+    if (FAILED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy)) || dx == 0) {
+        dx = owner ? GetDpiForWindow(owner) : 96;
+        if (dx == 0) dx = 96;
+    }
+
+    GlassMenuState state;
+    state.root = &state;
+    MeasureAndLayout(state, static_cast<float>(dx) / 96.0f, items);
 
     int x = screenPt.x;
     int y = screenPt.y;
@@ -589,6 +760,7 @@ int ShowMacGlassMenu(HWND owner, POINT screenPt, const std::vector<GlassMenuItem
         PostQuitMessage(static_cast<int>(msg.wParam));
     }
 
+    state.CloseSubmenu();
     state.surface.Release();
     if (IsWindow(hwnd)) {
         DestroyWindow(hwnd);
