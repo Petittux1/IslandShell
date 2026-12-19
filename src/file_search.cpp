@@ -674,6 +674,24 @@ struct RankedSetting {
     int score;
 };
 
+maci18n::UiLang UiLangFromInt(int uiLang) {
+    if (uiLang == static_cast<int>(maci18n::UiLang::Fr)) return maci18n::UiLang::Fr;
+    if (uiLang == static_cast<int>(maci18n::UiLang::Zh)) return maci18n::UiLang::Zh;
+    return maci18n::UiLang::En;
+}
+
+void FillSettingHit(const SettingEntry& e, maci18n::UiLang lang, WH_SETTING_SEARCH_HIT& out) {
+    PCWSTR title = PickEntryTitle(e, lang);
+    PCWSTR subtitle = e.isTool
+        ? maci18n::Pick(lang, L"System Tool", L"Outil syst\u00e8me", L"\u7cfb\u7edf\u5de5\u5177")
+        : maci18n::Pick(lang, L"Windows Settings", L"Param\u00e8tres Windows", L"Windows \u8bbe\u7f6e");
+    wcsncpy_s(out.title, title, _TRUNCATE);
+    wcsncpy_s(out.subtitle, subtitle, _TRUNCATE);
+    wcsncpy_s(out.target, e.target, _TRUNCATE);
+    wcsncpy_s(out.args, e.args ? e.args : L"", _TRUNCATE);
+    out.glyph = e.glyph;
+}
+
 }  // namespace
 
 size_t WhShim_SearchSettings(PCWSTR query,
@@ -689,9 +707,7 @@ size_t WhShim_SearchSettings(PCWSTR query,
     std::vector<std::wstring> words = SplitWords(trimmed);
     if (words.empty()) return 0;
 
-    maci18n::UiLang lang = maci18n::UiLang::En;
-    if (uiLang == static_cast<int>(maci18n::UiLang::Fr)) lang = maci18n::UiLang::Fr;
-    else if (uiLang == static_cast<int>(maci18n::UiLang::Zh)) lang = maci18n::UiLang::Zh;
+    const maci18n::UiLang lang = UiLangFromInt(uiLang);
 
     const bool queryHasCpl = ContainsLinguistic(trimmed, L".cpl");
     std::vector<RankedSetting> matches;
@@ -777,19 +793,31 @@ size_t WhShim_SearchSettings(PCWSTR query,
                       PickEntryTitle(kSettingsCatalog[b.idx], lang)) < 0;
     });
 
-    PCWSTR subtitle = nullptr;
     size_t count = std::min(matches.size(), maxHits);
     for (size_t i = 0; i < count; i++) {
-        const auto& e = kSettingsCatalog[matches[i].idx];
-        PCWSTR title = PickEntryTitle(e, lang);
-        subtitle = e.isTool
-            ? maci18n::Pick(lang, L"System Tool", L"Outil syst\u00e8me", L"\u7cfb\u7edf\u5de5\u5177")
-            : maci18n::Pick(lang, L"Windows Settings", L"Param\u00e8tres Windows", L"Windows \u8bbe\u7f6e");
-        wcsncpy_s(outHits[i].title, title, _TRUNCATE);
-        wcsncpy_s(outHits[i].subtitle, subtitle, _TRUNCATE);
-        wcsncpy_s(outHits[i].target, e.target, _TRUNCATE);
-        wcsncpy_s(outHits[i].args, e.args ? e.args : L"", _TRUNCATE);
-        outHits[i].glyph = e.glyph;
+        FillSettingHit(kSettingsCatalog[matches[i].idx], lang, outHits[i]);
     }
     return count;
+}
+
+BOOL WhShim_FindSettingByKey(PCWSTR settingKey,
+                             int uiLang,
+                             WH_SETTING_SEARCH_HIT* outHit) {
+    if (!settingKey || !settingKey[0] || !outHit) return FALSE;
+    const std::wstring key(settingKey);
+    const size_t sep = key.find(L'|');
+    const std::wstring wantTarget = (sep == std::wstring::npos) ? key : key.substr(0, sep);
+    const std::wstring wantArgs = (sep == std::wstring::npos) ? std::wstring() : key.substr(sep + 1);
+    const maci18n::UiLang lang = UiLangFromInt(uiLang);
+
+    for (size_t i = 0; i < ARRAYSIZE(kSettingsCatalog); i++) {
+        const auto& e = kSettingsCatalog[i];
+        PCWSTR eArgs = e.args ? e.args : L"";
+        if (_wcsicmp(e.target, wantTarget.c_str()) == 0 &&
+            _wcsicmp(eArgs, wantArgs.c_str()) == 0) {
+            FillSettingHit(e, lang, *outHit);
+            return TRUE;
+        }
+    }
+    return FALSE;
 }

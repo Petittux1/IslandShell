@@ -44,7 +44,10 @@ constexpr UINT WM_APP_DOCK_RELOAD = WM_APP + 202;
 bool IsIslandPanelOpen() {
     HWND prev = nullptr;
     while (HWND w = FindWindowExW(nullptr, prev, L"WindhawkMacIslandDockPanel", nullptr)) {
-        if (IsWindowVisible(w)) {
+        // The launcher panel is a tool window. The settings window (WS_EX_APPWINDOW)
+        // or a minimized panel must not hold the Dock open.
+        if (IsWindowVisible(w) && !IsIconic(w) &&
+            !(GetWindowLongPtrW(w, GWL_EXSTYLE) & WS_EX_APPWINDOW)) {
             RECT r{};
             if (GetWindowRect(w, &r) && (r.right - r.left) > 40 && (r.bottom - r.top) > 40) {
                 return true;
@@ -668,6 +671,7 @@ bool StandaloneDock::Start() {
     RegisterClassExW(&tipWc);
 
     m_monitor = TargetMonitor();
+    ApplyMonitorIconSize(m_monitor);
     m_hwnd = CreateWindowExW(
         WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         L"MacIslandDock_Bar", L"", WS_POPUP,
@@ -757,25 +761,36 @@ void StandaloneDock::ReloadSettings() {
         m_gfx->iconCache.clear();
     }
     m_dockTargetVisible = !m_cfg.autoHide || m_mouseInside;
-    if (m_dockTargetVisible) {
-        m_dockVisible = true;
-        ShowWindow(m_hwnd, SW_SHOWNA);
-    }
     RebuildItems();
     UpdateTriggerWindow();
-    StartAnimTimer();
+    // Resize and lay out before showing the window, so it never appears with
+    // the previous monitor's geometry.
     UpdateGeometryAndRender(true);
+    if (m_dockTargetVisible && !m_dockVisible) {
+        m_showT = 0.0f;
+        m_dockVisible = true;
+        Render();
+        DwmFlush();
+        ShowWindow(m_hwnd, SW_SHOWNA);
+    }
+    StartAnimTimer();
+    if (m_cfg.autoHide && m_dockVisible) {
+        SetTimer(m_hwnd, kTriggerHidePollId, 180, nullptr);
+    }
 }
 
 void StandaloneDock::OnDisplayChange() {
     m_monitor = TargetMonitor();
+    ApplyMonitorIconSize(m_monitor);
     RefreshDxgiOutput();
     UpdateTriggerWindow();
     UpdateGeometryAndRender(true);
 }
 
 void StandaloneDock::LoadSettings() {
-    m_cfg.iconSize = std::clamp(WhShim_GetSettingInt(L"dock.iconSize", 44), 24, 64);
+    m_cfg.baseIconSize = std::clamp(WhShim_GetSettingInt(L"dock.iconSize", 44), 24, 64);
+    m_cfg.iconSize = m_cfg.baseIconSize;
+    ApplyMonitorIconSize(m_monitor);
     m_cfg.iconGap = std::clamp(WhShim_GetSettingInt(L"dock.iconGap", 10), 0, 32);
     m_cfg.bottomGap = std::clamp(WhShim_GetSettingInt(L"dock.bottomGap", 2), 0, 24);
     m_cfg.cornerRadius = std::clamp(WhShim_GetSettingInt(L"dock.cornerRadius", 22), 0, 32);
@@ -1454,7 +1469,23 @@ bool StandaloneDock::EnsureSwapChain(int width, int height) {
     } else {
         if (FAILED(m_gfx->swapChain->ResizeBuffers(2, static_cast<UINT>(width), static_cast<UINT>(height),
                                                    DXGI_FORMAT_B8G8R8A8_UNORM, 0))) {
-            return false;
+            // Recreate the swap chain instead of leaving the Dock blank.
+            m_gfx->swapChain.Reset();
+            m_gfx->targetBitmap.Reset();
+            DXGI_SWAP_CHAIN_DESC1 desc{};
+            desc.Width = static_cast<UINT>(width);
+            desc.Height = static_cast<UINT>(height);
+            desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            desc.SampleDesc.Count = 1;
+            desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+            desc.BufferCount = 2;
+            desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+            desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+            if (FAILED(m_gfx->dxgiFactory->CreateSwapChainForComposition(
+                    m_gfx->dxgiDevice.Get(), &desc, nullptr, &m_gfx->swapChain))) {
+                return false;
+            }
+            m_gfx->dcompVisual->SetContent(m_gfx->swapChain.Get());
         }
     }
 
@@ -1967,6 +1998,29 @@ HMONITOR StandaloneDock::TargetMonitor() const {
     return MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
 }
 
+void StandaloneDock::ApplyMonitorIconSize(HMONITOR mon) {
+    int size = m_cfg.baseIconSize;
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (mon && GetMonitorInfoW(mon, &mi) && mi.szDevice[0]) {
+        std::wstring dev = mi.szDevice;
+        size_t slash = dev.find_last_of(L"\\/");
+        std::wstring id = slash == std::wstring::npos ? dev : dev.substr(slash + 1);
+        if (!id.empty()) {
+            std::wstring key = L"dock.iconSize." + id;
+            int perScreen = WhShim_GetSettingInt(key.c_str(), 0);
+            if (perScreen >= 24 && perScreen <= 64) {
+                size = perScreen;
+            }
+        }
+    }
+    if (size != m_cfg.iconSize) {
+        m_cfg.iconSize = size;
+        // Keep the bitmap cache: icons are drawn scaled to iconSize, so
+        // switching screens does not need to re-extract every icon.
+    }
+}
+
 bool StandaloneDock::IsFullscreenOnMonitor(HMONITOR mon) const {
     if (!m_cfg.fullscreenGuard || !mon) return false;
     if (IsIslandPanelOpen()) return false;
@@ -2077,22 +2131,55 @@ void StandaloneDock::OnStartKeyPressed() {
 }
 
 void StandaloneDock::ShowDock(bool bypassFullscreen) {
-    KillTimer(m_hwnd, kHideDelayTimerId);
     HMONITOR prevMon = m_monitor;
-    m_monitor = TargetMonitor();
-    if (!bypassFullscreen && IsFullscreenOnMonitor(m_monitor)) {
+    HMONITOR targetMon = TargetMonitor();
+    if (!bypassFullscreen && IsFullscreenOnMonitor(targetMon)) {
         return;
     }
-    RefreshDxgiOutput();
-    if (m_dirtyLayout || m_monitor != prevMon) {
-        if (m_dirtyLayout) RebuildItems();
-        ResizeWindowEnvelope();
-        m_dirtyLayout = false;
+    KillTimer(m_hwnd, kHideDelayTimerId);
+    const bool monitorChanged = targetMon != prevMon;
+    m_monitor = targetMon;
+    if (monitorChanged) {
+        ApplyMonitorIconSize(m_monitor);
     }
-    m_dockTargetVisible = true;
-    if (!m_dockVisible) {
+    RefreshDxgiOutput();
+
+    const bool wasVisible = m_dockVisible;
+    const bool freshShow = !wasVisible || monitorChanged;
+    if (monitorChanged && wasVisible) {
+        // Never move a live window from one monitor to another: hide it at
+        // once, then slide it in cleanly on the new monitor.
+        m_dockVisible = false;
+        m_dockTargetVisible = false;
+        m_showT = 0.0f;
+        HideTooltip();
+        ShowWindow(m_hwnd, SW_HIDE);
+    }
+    if (freshShow) {
+        if (m_dirtyLayout) {
+            RebuildItems();
+            m_dirtyLayout = false;
+        }
+        m_showT = 0.0f;
+        m_mouseInside = false;
+        m_hoverIdx = -1;
+        m_mouseX = -10000.0f;
+        m_dockTargetVisible = true;
         m_dockVisible = true;
+        // Size and place the window while it is hidden, draw one fully
+        // transparent frame, and only then show it: no stale frame can flash
+        // and the slide-in animation always starts from zero.
+        ResizeWindowEnvelope();
+        Render();
+        DwmFlush();
         ShowWindow(m_hwnd, SW_SHOWNA);
+    } else {
+        m_dockTargetVisible = true;
+        if (m_dirtyLayout) {
+            RebuildItems();
+            m_dirtyLayout = false;
+            ResizeWindowEnvelope();
+        }
     }
     SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     StartAnimTimer();
@@ -3125,8 +3212,10 @@ void StandaloneDock::OnRightClick(int x, int y) {
             PostQuitMessage(0);
             break;
     }
-    if (m_cfg.autoHide && !m_mouseInside) {
-        ScheduleHide();
+    if (m_cfg.autoHide) {
+        // The cursor moved over the menu, not over the Dock: let the poll
+        // timer check the real cursor position and schedule the hide.
+        SetTimer(m_hwnd, kTriggerHidePollId, 180, nullptr);
     }
 }
 

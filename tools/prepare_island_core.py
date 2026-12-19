@@ -835,8 +835,10 @@ text = replace_exact(
     f"        m_icons.ForgetBitmaps();{nl}"
     f"        m_icons.ForgetFailed();{nl}"
     f"        m_fileTypeIcons.clear();{nl}"
+    f"        m_favSettings.clear();{nl}"
     f"        m_settingResults.clear();{nl}"
     f"        m_fileResults.clear();{nl}"
+    f"        m_entries.clear();{nl}"
     f"        m_fileSearching = false;{nl}"
     f"        InterlockedIncrement(m_fileSearchGen.get());{nl}"
     f"        m_query.clear();{nl}"
@@ -851,8 +853,10 @@ text = replace_exact(
     f"    void OnClose() override {{{nl}"
     f"        if (m_hwnd) KillTimer(m_hwnd, kLauncherFileSearchTimerId);{nl}"
     f"        InterlockedIncrement(m_fileSearchGen.get());{nl}"
+    f"        m_favSettings.clear();{nl}"
     f"        m_settingResults.clear();{nl}"
     f"        m_fileResults.clear();{nl}"
+    f"        m_entries.clear();{nl}"
     f"        m_fileSearching = false;{nl}"
     f"        m_fileTypeIcons.clear();{nl}"
     f"    }}",
@@ -878,29 +882,34 @@ text = replace_exact(
     f"        }}{nl}"
     f"        return true;{nl}"
     f"    }}",
-    f"        if (hit.entry < 0) {{{nl}"
+    f"        if (hit.entry < 0 || hit.entry >= (int)m_entries.size()) {{{nl}"
     f"            return false;{nl}"
     f"        }}{nl}"
-    f"        if (hit.entry >= (int)m_shown.size()) {{{nl}"
-    f"            const size_t appsN = m_shown.size();{nl}"
-    f"            const size_t settingsEnd = appsN + m_settingResults.size();{nl}"
-    f"            if ((size_t)hit.entry < settingsEnd) {{{nl}"
-    f"                Open(hit.entry);{nl}"
-    f"            }} else {{{nl}"
-    f"                const size_t fi = (size_t)hit.entry - settingsEnd;{nl}"
-    f"                if (fi < m_fileResults.size()) {{{nl}"
-    f"                    if (hit.part == Part::Folder) {{{nl}"
-    f"                        if (ShowFileInExplorer(m_fileResults[fi].path)) {{{nl}"
-    f"                            Close();{nl}"
-    f"                        }}{nl}"
-    f"                    }} else {{{nl}"
-    f"                        Open(hit.entry);{nl}"
-    f"                    }}{nl}"
+    f"        const DisplayEntry& ent = m_entries[hit.entry];{nl}"
+    f"        if (ent.kind == EntryKind::FavSetting || ent.kind == EntryKind::SearchSetting) {{{nl}"
+    f"            const auto& vec = (ent.kind == EntryKind::FavSetting) ? m_favSettings : m_settingResults;{nl}"
+    f"            if (ent.index < vec.size()) {{{nl}"
+    f"                if (hit.part == Part::Star) {{{nl}"
+    f"                    ToggleFavorite(SettingFavoriteId(vec[ent.index]));{nl}"
+    f"                }} else {{{nl}"
+    f"                    Open(hit.entry);{nl}"
     f"                }}{nl}"
     f"            }}{nl}"
     f"            return true;{nl}"
     f"        }}{nl}"
-    f"        const LauncherApp app = m_apps[m_shown[hit.entry]];{nl}"
+    f"        if (ent.kind == EntryKind::File) {{{nl}"
+    f"            if (ent.index < m_fileResults.size()) {{{nl}"
+    f"                if (hit.part == Part::Folder) {{{nl}"
+    f"                    if (ShowFileInExplorer(m_fileResults[ent.index].path)) {{{nl}"
+    f"                        Close();{nl}"
+    f"                    }}{nl}"
+    f"                }} else {{{nl}"
+    f"                    Open(hit.entry);{nl}"
+    f"                }}{nl}"
+    f"            }}{nl}"
+    f"            return true;{nl}"
+    f"        }}{nl}"
+    f"        const LauncherApp app = m_apps[ent.index];{nl}"
     f"        if (hit.part == Part::Star) {{{nl}"
     f"            ToggleFavorite(app.id);{nl}"
     f"        }} else if (hit.part == Part::Folder) {{{nl}"
@@ -978,6 +987,7 @@ text = replace_exact(
     f"            if (job && job->gen == curGen) {{{nl}"
     f"                m_fileSearching = false;{nl}"
     f"                m_fileResults = std::move(job->hits);{nl}"
+    f"                RebuildEntries();{nl}"
     f"                m_selected = std::clamp(m_selected, 0, std::max(0, (int)TotalShown() - 1));{nl}"
     f"                Layout();{nl}"
     f"            }}{nl}"
@@ -1023,8 +1033,10 @@ text = replace_exact(
     f"        m_fileTypeIcons.clear();{nl}"
     f"        m_apps.clear();{nl}"
     f"        m_shown.clear();{nl}"
+    f"        m_favSettings.clear();{nl}"
     f"        m_settingResults.clear();{nl}"
     f"        m_fileResults.clear();{nl}"
+    f"        m_entries.clear();{nl}"
     f"        m_fileSearching = false;{nl}"
     f"        m_rows.clear();{nl}"
     f"        m_headers.clear();{nl}"
@@ -1036,6 +1048,7 @@ text = replace_exact(
     f"    void Filter(bool keepPlace) {{{nl}"
     f"        m_shown ={nl}"
     f"            LauncherResults(m_apps, m_favorites, m_query, &m_favoritesShown);{nl}"
+    f"        RebuildFavSettings();{nl}"
     f"        if (!Typed()) {{{nl}"
     f"            m_settingResults.clear();{nl}"
     f"        }} else if (!keepPlace) {{{nl}"
@@ -1060,6 +1073,7 @@ text = replace_exact(
     f"                if (m_hwnd) SetTimer(m_hwnd, kLauncherFileSearchTimerId, 85, nullptr);{nl}"
     f"            }}{nl}"
     f"        }}{nl}"
+    f"        RebuildEntries();{nl}"
     f"        m_selected ={nl}"
     f"            std::clamp(m_selected, 0, std::max(0, (int)TotalShown() - 1));{nl}"
     f"        Layout();{nl}"
@@ -1092,40 +1106,44 @@ text = replace_exact(
     f"    void Select(int entry) {{{nl}"
     f"        m_selected = std::clamp(entry, 0, (int)m_shown.size() - 1);",
     f"    void Open(int entry) {{{nl}"
-    f"        if (entry < 0 || entry >= (int)TotalShown()) {{{nl}"
+    f"        if (entry < 0 || entry >= (int)m_entries.size()) {{{nl}"
     f"            return;{nl}"
     f"        }}{nl}"
-    f"        if (entry >= (int)m_shown.size()) {{{nl}"
-    f"            const size_t appsN = m_shown.size();{nl}"
-    f"            const size_t settingsEnd = appsN + m_settingResults.size();{nl}"
-    f"            if ((size_t)entry < settingsEnd) {{{nl}"
-    f"                const size_t si = (size_t)entry - appsN;{nl}"
-    f"                if (OpenLauncherSetting(m_settingResults[si])) {{{nl}"
-    f"                    Close();{nl}"
-    f"                }}{nl}"
-    f"                return;{nl}"
-    f"            }}{nl}"
-    f"            const size_t fi = (size_t)entry - settingsEnd;{nl}"
-    f"            if (fi < m_fileResults.size() && OpenLauncherFilePath(m_fileResults[fi].path)) {{{nl}"
+    f"        const DisplayEntry& ent = m_entries[entry];{nl}"
+    f"        if (ent.kind == EntryKind::FavSetting) {{{nl}"
+    f"            if (ent.index < m_favSettings.size() && OpenLauncherSetting(m_favSettings[ent.index])) {{{nl}"
     f"                Close();{nl}"
     f"            }}{nl}"
     f"            return;{nl}"
     f"        }}{nl}"
-    f"        if (StartLauncherApp(m_apps[m_shown[entry]])) {{{nl}"
+    f"        if (ent.kind == EntryKind::SearchSetting) {{{nl}"
+    f"            if (ent.index < m_settingResults.size() && OpenLauncherSetting(m_settingResults[ent.index])) {{{nl}"
+    f"                Close();{nl}"
+    f"            }}{nl}"
+    f"            return;{nl}"
+    f"        }}{nl}"
+    f"        if (ent.kind == EntryKind::File) {{{nl}"
+    f"            if (ent.index < m_fileResults.size() && OpenLauncherFilePath(m_fileResults[ent.index].path)) {{{nl}"
+    f"                Close();{nl}"
+    f"            }}{nl}"
+    f"            return;{nl}"
+    f"        }}{nl}"
+    f"        if (StartLauncherApp(m_apps[ent.index])) {{{nl}"
     f"            Close();{nl}"
     f"        }} else {{{nl}"
     f"            IslandLog(L\"An app of the launcher couldn't start\");{nl}"
     f"        }}{nl}"
     f"    }}{nl}"
     f"    void OpenAsAdmin(int entry) {{{nl}"
-    f"        if (entry < 0 || entry >= (int)TotalShown()) {{{nl}"
+    f"        if (entry < 0 || entry >= (int)m_entries.size()) {{{nl}"
     f"            return;{nl}"
     f"        }}{nl}"
-    f"        if (entry >= (int)m_shown.size()) {{{nl}"
+    f"        const DisplayEntry& ent = m_entries[entry];{nl}"
+    f"        if (ent.kind != EntryKind::App) {{{nl}"
     f"            Open(entry);{nl}"
     f"            return;{nl}"
     f"        }}{nl}"
-    f"        if (StartLauncherAppAsAdmin(m_apps[m_shown[entry]])) {{{nl}"
+    f"        if (StartLauncherAppAsAdmin(m_apps[ent.index])) {{{nl}"
     f"            Close();{nl}"
     f"        }}{nl}"
     f"    }}{nl}{nl}"
@@ -1164,60 +1182,78 @@ text = replace_exact(
     f"            m_rows.push_back({{(int)i, rect, star, folder, admin}});{nl}"
     f"            listY += rowHeight;{nl}"
     f"        }}",
-    f"        for (size_t i = 0; i < m_shown.size(); i++) {{{nl}"
-    f"            // (With nothing typed: the favorites' name over theirs, if{nl}"
-    f"            // any, then \"All apps\".){nl}"
-    f"            if (!typed) {{{nl}"
-    f"                if (i == 0 && m_favoritesShown > 0) {{{nl}"
-    f"                    m_headers.push_back({{{{padding, listY, width - padding, listY + header}},{nl}"
-    f"                                         HeaderKind::Favorites}});{nl}"
-    f"                    listY += header;{nl}"
-    f"                }}{nl}"
-    f"                if (i == m_favoritesShown) {{{nl}"
-    f"                    m_headers.push_back({{{{padding, listY, width - padding, listY + header}},{nl}"
-    f"                                         HeaderKind::AllApps}});{nl}"
-    f"                    listY += header;{nl}"
-    f"                }}{nl}"
-    f"            }} else if (i == 0 && (!m_settingResults.empty() || !m_fileResults.empty())) {{{nl}"
-    f"                m_headers.push_back({{{{padding, listY, width - padding, listY + header}},{nl}"
-    f"                                     HeaderKind::Apps}});{nl}"
-    f"                listY += header;{nl}"
-    f"            }}{nl}"
-    f"            const D2D1_RECT_F rect{{padding, listY, width - padding,{nl}"
-    f"                                   listY + rowHeight}};{nl}"
+    f"        int entryIdx = 0;{nl}"
+    f"        auto pushAppRow = [&](size_t appIdx) {{{nl}"
+    f"            const D2D1_RECT_F rect{{padding, listY, width - padding, listY + rowHeight}};{nl}"
     f"            const float middle = listY + rowHeight / 2;{nl}"
     f"            const float right = rect.right - std::round(6 * s);{nl}"
-    f"            const D2D1_RECT_F star{{right - button, middle - button / 2, right,{nl}"
-    f"                                   middle + button / 2}};{nl}"
+    f"            const D2D1_RECT_F star{{right - button, middle - button / 2, right, middle + button / 2}};{nl}"
     f"            const float gap = std::round(2 * s);{nl}"
-    f"            const D2D1_RECT_F folder{{star.left - gap - button, star.top,{nl}"
-    f"                                     star.left - gap, star.bottom}};{nl}"
-    f"            const float adminRight = (!m_apps[m_shown[i]].file.empty() ? folder.left : star.left) - gap;{nl}"
+    f"            const D2D1_RECT_F folder{{star.left - gap - button, star.top, star.left - gap, star.bottom}};{nl}"
+    f"            const float adminRight = (!m_apps[appIdx].file.empty() ? folder.left : star.left) - gap;{nl}"
     f"            const D2D1_RECT_F admin{{adminRight - button, star.top, adminRight, star.bottom}};{nl}"
-    f"            m_rows.push_back({{(int)i, rect, star, folder, admin}});{nl}"
+    f"            m_rows.push_back({{entryIdx++, rect, star, folder, admin}});{nl}"
     f"            listY += rowHeight;{nl}"
-    f"        }}{nl}"
-    f"        if (typed && !m_settingResults.empty()) {{{nl}"
-    f"            m_headers.push_back({{{{padding, listY, width - padding, listY + header}},{nl}"
-    f"                                 HeaderKind::Settings}});{nl}"
-    f"            listY += header;{nl}"
-    f"            for (size_t si = 0; si < m_settingResults.size(); si++) {{{nl}"
-    f"                const D2D1_RECT_F rect{{padding, listY, width - padding, listY + rowHeight}};{nl}"
-    f"                m_rows.push_back({{(int)(m_shown.size() + si), rect, {{}}, {{}}, {{}}}});{nl}"
-    f"                listY += rowHeight;{nl}"
+    f"        }};{nl}"
+    f"        auto pushSettingRow = [&]() {{{nl}"
+    f"            const D2D1_RECT_F rect{{padding, listY, width - padding, listY + rowHeight}};{nl}"
+    f"            const float middle = listY + rowHeight / 2;{nl}"
+    f"            const float right = rect.right - std::round(6 * s);{nl}"
+    f"            const D2D1_RECT_F star{{right - button, middle - button / 2, right, middle + button / 2}};{nl}"
+    f"            m_rows.push_back({{entryIdx++, rect, star, {{}}, {{}}}});{nl}"
+    f"            listY += rowHeight;{nl}"
+    f"        }};{nl}"
+    f"        if (!typed) {{{nl}"
+    f"            if (m_favoritesShown > 0 || !m_favSettings.empty()) {{{nl}"
+    f"                m_headers.push_back({{{{padding, listY, width - padding, listY + header}},{nl}"
+    f"                                     HeaderKind::Favorites}});{nl}"
+    f"                listY += header;{nl}"
+    f"                for (size_t i = 0; i < m_favoritesShown && i < m_shown.size(); i++) {{{nl}"
+    f"                    pushAppRow(m_shown[i]);{nl}"
+    f"                }}{nl}"
+    f"                for (size_t si = 0; si < m_favSettings.size(); si++) {{{nl}"
+    f"                    pushSettingRow();{nl}"
+    f"                }}{nl}"
     f"            }}{nl}"
-    f"        }}{nl}"
-    f"        if (typed && !m_fileResults.empty()) {{{nl}"
-    f"            m_headers.push_back({{{{padding, listY, width - padding, listY + header}},{nl}"
-    f"                                 HeaderKind::Files}});{nl}"
-    f"            listY += header;{nl}"
-    f"            for (size_t fi = 0; fi < m_fileResults.size(); fi++) {{{nl}"
-    f"                const D2D1_RECT_F rect{{padding, listY, width - padding, listY + rowHeight}};{nl}"
-    f"                const float middle = listY + rowHeight / 2;{nl}"
-    f"                const float right = rect.right - std::round(6 * s);{nl}"
-    f"                const D2D1_RECT_F folder{{right - button, middle - button / 2, right, middle + button / 2}};{nl}"
-    f"                m_rows.push_back({{(int)(m_shown.size() + m_settingResults.size() + fi), rect, {{}}, folder, {{}}}});{nl}"
-    f"                listY += rowHeight;{nl}"
+    f"            if (m_shown.size() > m_favoritesShown) {{{nl}"
+    f"                m_headers.push_back({{{{padding, listY, width - padding, listY + header}},{nl}"
+    f"                                     HeaderKind::AllApps}});{nl}"
+    f"                listY += header;{nl}"
+    f"                for (size_t i = m_favoritesShown; i < m_shown.size(); i++) {{{nl}"
+    f"                    pushAppRow(m_shown[i]);{nl}"
+    f"                }}{nl}"
+    f"            }}{nl}"
+    f"        }} else {{{nl}"
+    f"            if (!m_shown.empty()) {{{nl}"
+    f"                if (!m_settingResults.empty() || !m_fileResults.empty()) {{{nl}"
+    f"                    m_headers.push_back({{{{padding, listY, width - padding, listY + header}},{nl}"
+    f"                                         HeaderKind::Apps}});{nl}"
+    f"                    listY += header;{nl}"
+    f"                }}{nl}"
+    f"                for (size_t i = 0; i < m_shown.size(); i++) {{{nl}"
+    f"                    pushAppRow(m_shown[i]);{nl}"
+    f"                }}{nl}"
+    f"            }}{nl}"
+    f"            if (!m_settingResults.empty()) {{{nl}"
+    f"                m_headers.push_back({{{{padding, listY, width - padding, listY + header}},{nl}"
+    f"                                     HeaderKind::Settings}});{nl}"
+    f"                listY += header;{nl}"
+    f"                for (size_t si = 0; si < m_settingResults.size(); si++) {{{nl}"
+    f"                    pushSettingRow();{nl}"
+    f"                }}{nl}"
+    f"            }}{nl}"
+    f"            if (!m_fileResults.empty()) {{{nl}"
+    f"                m_headers.push_back({{{{padding, listY, width - padding, listY + header}},{nl}"
+    f"                                     HeaderKind::Files}});{nl}"
+    f"                listY += header;{nl}"
+    f"                for (size_t fi = 0; fi < m_fileResults.size(); fi++) {{{nl}"
+    f"                    const D2D1_RECT_F rect{{padding, listY, width - padding, listY + rowHeight}};{nl}"
+    f"                    const float middle = listY + rowHeight / 2;{nl}"
+    f"                    const float right = rect.right - std::round(6 * s);{nl}"
+    f"                    const D2D1_RECT_F folder{{right - button, middle - button / 2, right, middle + button / 2}};{nl}"
+    f"                    m_rows.push_back({{entryIdx++, rect, {{}}, folder, {{}}}});{nl}"
+    f"                    listY += rowHeight;{nl}"
+    f"                }}{nl}"
     f"            }}{nl}"
     f"        }}",
     "Launcher_LayoutFiles"
@@ -1245,9 +1281,18 @@ text = replace_exact(
     f"            if (!PointInRect(inList, row.rect)) {{{nl}"
     f"                continue;{nl}"
     f"            }}{nl}"
-    f"            if (row.entry >= (int)m_shown.size()) {{{nl}"
-    f"                const size_t settingsEnd = m_shown.size() + m_settingResults.size();{nl}"
-    f"                if ((size_t)row.entry >= settingsEnd && PointInRect(inList, row.folder)) {{{nl}"
+    f"            if (row.entry < 0 || row.entry >= (int)m_entries.size()) {{{nl}"
+    f"                continue;{nl}"
+    f"            }}{nl}"
+    f"            const DisplayEntry& ent = m_entries[row.entry];{nl}"
+    f"            if (ent.kind == EntryKind::FavSetting || ent.kind == EntryKind::SearchSetting) {{{nl}"
+    f"                if (PointInRect(inList, row.star)) {{{nl}"
+    f"                    return {{Part::Star, row.entry}};{nl}"
+    f"                }}{nl}"
+    f"                return {{Part::Row, row.entry}};{nl}"
+    f"            }}{nl}"
+    f"            if (ent.kind == EntryKind::File) {{{nl}"
+    f"                if (PointInRect(inList, row.folder)) {{{nl}"
     f"                    return {{Part::Folder, row.entry}};{nl}"
     f"                }}{nl}"
     f"                return {{Part::Row, row.entry}};{nl}"
@@ -1255,7 +1300,7 @@ text = replace_exact(
     f"            if (PointInRect(inList, row.star)) {{{nl}"
     f"                return {{Part::Star, row.entry}};{nl}"
     f"            }}{nl}"
-    f"            if (!m_apps[m_shown[row.entry]].file.empty() &&{nl}"
+    f"            if (!m_apps[ent.index].file.empty() &&{nl}"
     f"                PointInRect(inList, row.folder)) {{{nl}"
     f"                return {{Part::Folder, row.entry}};{nl}"
     f"            }}{nl}"
@@ -1271,10 +1316,62 @@ text = replace_exact(
     text,
     f"    // The sections' names over their rows (true: the favorites').{nl}"
     f"    std::vector<std::pair<D2D1_RECT_F, bool>> m_headers;",
-    f"    size_t TotalShown() const {{ return m_shown.size() + m_settingResults.size() + m_fileResults.size(); }}{nl}"
+    f"    enum class EntryKind {{ App, FavSetting, SearchSetting, File }};{nl}"
+    f"    struct DisplayEntry {{{nl}"
+    f"        EntryKind kind = EntryKind::App;{nl}"
+    f"        size_t index = 0;{nl}"
+    f"    }};{nl}"
+    f"    static std::wstring SettingFavoriteId(const WH_SETTING_SEARCH_HIT& hit) {{{nl}"
+    f"        std::wstring id = L\"setting:\";{nl}"
+    f"        id += hit.target;{nl}"
+    f"        if (hit.args[0]) {{{nl}"
+    f"            id.push_back(L'|');{nl}"
+    f"            id += hit.args;{nl}"
+    f"        }}{nl}"
+    f"        return id;{nl}"
+    f"    }}{nl}"
+    f"    void RebuildFavSettings() {{{nl}"
+    f"        m_favSettings.clear();{nl}"
+    f"        const int langCode = LauncherUiLangCode();{nl}"
+    f"        for (const auto& fav : m_favorites) {{{nl}"
+    f"            if (fav.size() > 8 && fav.compare(0, 8, L\"setting:\") == 0) {{{nl}"
+    f"                WH_SETTING_SEARCH_HIT hit{{}};{nl}"
+    f"                if (WhShim_FindSettingByKey(fav.c_str() + 8, langCode, &hit)) {{{nl}"
+    f"                    m_favSettings.push_back(hit);{nl}"
+    f"                }}{nl}"
+    f"            }}{nl}"
+    f"        }}{nl}"
+    f"    }}{nl}"
+    f"    void RebuildEntries() {{{nl}"
+    f"        m_entries.clear();{nl}"
+    f"        if (!Typed()) {{{nl}"
+    f"            for (size_t i = 0; i < m_favoritesShown && i < m_shown.size(); i++) {{{nl}"
+    f"                m_entries.push_back({{EntryKind::App, m_shown[i]}});{nl}"
+    f"            }}{nl}"
+    f"            for (size_t i = 0; i < m_favSettings.size(); i++) {{{nl}"
+    f"                m_entries.push_back({{EntryKind::FavSetting, i}});{nl}"
+    f"            }}{nl}"
+    f"            for (size_t i = m_favoritesShown; i < m_shown.size(); i++) {{{nl}"
+    f"                m_entries.push_back({{EntryKind::App, m_shown[i]}});{nl}"
+    f"            }}{nl}"
+    f"        }} else {{{nl}"
+    f"            for (size_t i = 0; i < m_shown.size(); i++) {{{nl}"
+    f"                m_entries.push_back({{EntryKind::App, m_shown[i]}});{nl}"
+    f"            }}{nl}"
+    f"            for (size_t i = 0; i < m_settingResults.size(); i++) {{{nl}"
+    f"                m_entries.push_back({{EntryKind::SearchSetting, i}});{nl}"
+    f"            }}{nl}"
+    f"            for (size_t i = 0; i < m_fileResults.size(); i++) {{{nl}"
+    f"                m_entries.push_back({{EntryKind::File, i}});{nl}"
+    f"            }}{nl}"
+    f"        }}{nl}"
+    f"    }}{nl}"
+    f"    size_t TotalShown() const {{ return m_entries.size(); }}{nl}"
     f"    enum class HeaderKind {{ Favorites, AllApps, Apps, Settings, Files }};{nl}"
+    f"    std::vector<WH_SETTING_SEARCH_HIT> m_favSettings;{nl}"
     f"    std::vector<WH_SETTING_SEARCH_HIT> m_settingResults;{nl}"
     f"    std::vector<WH_FILE_SEARCH_HIT> m_fileResults;{nl}"
+    f"    std::vector<DisplayEntry> m_entries;{nl}"
     f"    std::shared_ptr<volatile LONG> m_fileSearchGen = std::make_shared<volatile LONG>(0);{nl}"
     f"    bool m_fileSearching = false;{nl}"
     f"    std::unordered_map<std::wstring, winrt::com_ptr<ID2D1Bitmap>> m_fileTypeIcons;{nl}"
@@ -1402,7 +1499,7 @@ text = replace_exact(
     f"                          rect.bottom}},{nl}"
     f"                         brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);{nl}"
     f"    }}{nl}"
-    f"    if (m_shown.empty() && m_settingResults.empty() && m_fileResults.empty()) {{{nl}"
+    f"    if (m_entries.empty()) {{{nl}"
     f"        PCWSTR text = (m_thread && m_apps.empty()) || m_fileSearching{nl}"
     f"                          ? LauncherLangPick(L\"Searching...\", L\"Recherche...\", L\"\\u6b63\\u5728\\u641c\\u7d22...\"){nl}"
     f"                          : LauncherLangPick(L\"No results\", L\"Aucun r\\u00e9sultat\", L\"\\u672a\\u627e\\u5230\\u7ed3\\u679c\");{nl}"
@@ -1419,6 +1516,9 @@ text = replace_exact(
     f"        if (row.rect.bottom < top || row.rect.top > bottom) {{{nl}"
     f"            continue;{nl}"
     f"        }}{nl}"
+    f"        if (row.entry < 0 || row.entry >= (int)m_entries.size()) {{{nl}"
+    f"            continue;{nl}"
+    f"        }}{nl}"
     f"        const bool hover = m_hover.entry == row.entry;{nl}"
     f"        const float lit = Hover(row.rect, row.entry == m_selected);{nl}"
     f"        if (lit > 0.01f) {{{nl}"
@@ -1430,38 +1530,47 @@ text = replace_exact(
     f"        const float left = row.rect.left + std::round(8 * s);{nl}"
     f"        const D2D1_RECT_F icon{{left, middle - iconSize / 2, left + iconSize,{nl}"
     f"                               middle + iconSize / 2}};{nl}"
-    f"        if (row.entry >= (int)m_shown.size()) {{{nl}"
-    f"            const size_t appsN = m_shown.size();{nl}"
-    f"            const size_t settingsEnd = appsN + m_settingResults.size();{nl}"
-    f"            if ((size_t)row.entry < settingsEnd) {{{nl}"
-    f"                const WH_SETTING_SEARCH_HIT& shit = m_settingResults[(size_t)row.entry - appsN];{nl}"
-    f"                const float rIco = std::round(6 * s);{nl}"
-    f"                brush->SetColor(Accent(0.18f));{nl}"
-    f"                GlassFill(target, {{icon, rIco, rIco}}, brush);{nl}"
-    f"                const WCHAR sg = shit.glyph ? shit.glyph : (WCHAR)0xE713;{nl}"
-    f"                brush->SetColor(Accent(0.95f));{nl}"
-    f"                DrawGlyph(target, &sg, 1, m_iconFormat.get(), icon, brush);{nl}"
-    f"                const float rightLimit = row.rect.right - std::round(8 * s);{nl}"
-    f"                float titleRight = rightLimit;{nl}"
-    f"                if (shit.subtitle[0]) {{{nl}"
-    f"                    const float subW = std::round(108 * s);{nl}"
-    f"                    if (rightLimit - (icon.right + std::round(10 * s)) > subW + std::round(80 * s)) {{{nl}"
-    f"                        titleRight = rightLimit - subW - std::round(6 * s);{nl}"
-    f"                        brush->SetColor(Fg(0.42f));{nl}"
-    f"                        DrawAlignedText(target, brush, m_smallFormat.get(), DWRITE_TEXT_ALIGNMENT_TRAILING,{nl}"
-    f"                                        shit.subtitle, {{titleRight + std::round(6 * s), middle - std::round(8 * s), rightLimit, middle + std::round(9 * s)}},{nl}"
-    f"                                        D2D1_DRAW_TEXT_OPTIONS_CLIP);{nl}"
-    f"                    }}{nl}"
+    f"        const DisplayEntry& ent = m_entries[row.entry];{nl}"
+    f"        if (ent.kind == EntryKind::FavSetting || ent.kind == EntryKind::SearchSetting) {{{nl}"
+    f"            const auto& vec = (ent.kind == EntryKind::FavSetting) ? m_favSettings : m_settingResults;{nl}"
+    f"            if (ent.index >= vec.size()) continue;{nl}"
+    f"            const WH_SETTING_SEARCH_HIT& shit = vec[ent.index];{nl}"
+    f"            const float rIco = std::round(6 * s);{nl}"
+    f"            brush->SetColor(Accent(0.18f));{nl}"
+    f"            GlassFill(target, {{icon, rIco, rIco}}, brush);{nl}"
+    f"            const WCHAR sg = shit.glyph ? shit.glyph : (WCHAR)0xE713;{nl}"
+    f"            brush->SetColor(Accent(0.95f));{nl}"
+    f"            DrawGlyph(target, &sg, 1, m_iconFormat.get(), icon, brush);{nl}"
+    f"            const bool favorite = IsFavorite(SettingFavoriteId(shit));{nl}"
+    f"            const float rightLimit = ((hover || favorite) ? row.star.left : row.rect.right - std::round(4 * s)) - std::round(4 * s);{nl}"
+    f"            float titleRight = rightLimit;{nl}"
+    f"            if (shit.subtitle[0]) {{{nl}"
+    f"                const float subW = std::round(108 * s);{nl}"
+    f"                if (rightLimit - (icon.right + std::round(10 * s)) > subW + std::round(80 * s)) {{{nl}"
+    f"                    titleRight = rightLimit - subW - std::round(6 * s);{nl}"
+    f"                    brush->SetColor(Fg(0.42f));{nl}"
+    f"                    DrawAlignedText(target, brush, m_smallFormat.get(), DWRITE_TEXT_ALIGNMENT_TRAILING,{nl}"
+    f"                                    shit.subtitle, {{titleRight + std::round(6 * s), middle - std::round(8 * s), rightLimit, middle + std::round(9 * s)}},{nl}"
+    f"                                    D2D1_DRAW_TEXT_OPTIONS_CLIP);{nl}"
     f"                }}{nl}"
-    f"                brush->SetColor(Fg(0.95f));{nl}"
-    f"                target->DrawText(shit.title, (UINT32)wcslen(shit.title), m_textFormat.get(),{nl}"
-    f"                                 {{icon.right + std::round(10 * s), middle - std::round(9 * s), titleRight, middle + std::round(10 * s)}},{nl}"
-    f"                                 brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);{nl}"
-    f"                continue;{nl}"
     f"            }}{nl}"
-    f"            const size_t fi = (size_t)row.entry - settingsEnd;{nl}"
-    f"            if (fi >= m_fileResults.size()) continue;{nl}"
-    f"            const WH_FILE_SEARCH_HIT& fhit = m_fileResults[fi];{nl}"
+    f"            brush->SetColor(Fg(0.95f));{nl}"
+    f"            target->DrawText(shit.title, (UINT32)wcslen(shit.title), m_textFormat.get(),{nl}"
+    f"                             {{icon.right + std::round(10 * s), middle - std::round(9 * s), titleRight, middle + std::round(10 * s)}},{nl}"
+    f"                             brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);{nl}"
+    f"            if (hover || favorite) {{{nl}"
+    f"                const WCHAR star = favorite ? (WCHAR)0xE735 : (WCHAR)0xE734;{nl}"
+    f"                brush->SetColor(favorite ? Accent(0.95f){nl}"
+    f"                                : hover && m_hover.part == Part::Star{nl}"
+    f"                                    ? Fg(0.95f){nl}"
+    f"                                    : Fg(0.5f));{nl}"
+    f"                DrawGlyph(target, &star, 1, m_iconFormat.get(), row.star, brush);{nl}"
+    f"            }}{nl}"
+    f"            continue;{nl}"
+    f"        }}{nl}"
+    f"        if (ent.kind == EntryKind::File) {{{nl}"
+    f"            if (ent.index >= m_fileResults.size()) continue;{nl}"
+    f"            const WH_FILE_SEARCH_HIT& fhit = m_fileResults[ent.index];{nl}"
     f"            std::wstring extKey = L\"\\\\\";{nl}"
     f"            if (!fhit.isDir) {{{nl}"
     f"                PCWSTR ext = PathFindExtensionW(fhit.name);{nl}"
@@ -1504,7 +1613,7 @@ text = replace_exact(
     f"            }}{nl}"
     f"            continue;{nl}"
     f"        }}{nl}"
-    f"        const LauncherApp& app = m_apps[m_shown[row.entry]];{nl}"
+    f"        const LauncherApp& app = m_apps[ent.index];{nl}"
     f"        const int iconFetchPx = std::max(128, (int)std::round(iconSize * 4.0f));{nl}"
     f"        if (ID2D1Bitmap* bitmap ={nl}"
     f"                app.remote ? nullptr{nl}"
@@ -2293,6 +2402,175 @@ new_click_windhawk = (
     f"            }} else if (hit.index == kPageCopyLogs) {{"
 )
 text = replace_exact(text, old_click_windhawk, new_click_windhawk, "Dock_ClickActions")
+
+# 6c2. Per-screen Dock icon size: one slider per connected display
+# (setting key dock.iconSize.<DISPLAYn>, 0 = use the shared dock.iconSize).
+def _dock_text(s):
+    return s.replace("\r\n", "\n").replace("\n", nl)
+
+_dock_helpers = r'''    static inline int g_dockScreenCount = -1;
+    static constexpr int kDockScreenMax = 8;
+    struct DockScreenStore {
+        WCHAR keys[kDockScreenMax][64]{};
+        WCHAR en[kDockScreenMax][128]{};
+        WCHAR zh[kDockScreenMax][128]{};
+        WCHAR fr[kDockScreenMax][128]{};
+        WCHAR descEn[kDockScreenMax][256]{};
+        WCHAR descZh[kDockScreenMax][256]{};
+        WCHAR descFr[kDockScreenMax][256]{};
+    };
+    struct DockScreenMon { int num; int w; int h; std::wstring id; };
+    static inline void EnsureDockSliders() {
+        if (g_dockScreenCount >= 0) return;
+        g_dockScreenCount = 0;
+        std::vector<DockScreenMon> mons;
+        EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR mon, HDC, LPRECT, LPARAM lp) -> BOOL {
+            auto* list = reinterpret_cast<std::vector<DockScreenMon>*>(lp);
+            MONITORINFOEXW mi{};
+            mi.cbSize = sizeof(mi);
+            if (!GetMonitorInfoW(mon, &mi)) return TRUE;
+            std::wstring dev = mi.szDevice;
+            size_t slash = dev.find_last_of(L"\\/");
+            std::wstring id = slash == std::wstring::npos ? dev : dev.substr(slash + 1);
+            int num = (int)list->size() + 1;
+            if (id.size() > 7 && id.compare(0, 7, L"DISPLAY") == 0) {
+                int parsed = 0;
+                for (const WCHAR* p = id.c_str() + 7; *p >= L'0' && *p <= L'9'; p++) {
+                    parsed = parsed * 10 + (*p - L'0');
+                }
+                if (parsed > 0) num = parsed;
+            }
+            list->push_back({num, (int)(mi.rcMonitor.right - mi.rcMonitor.left),
+                             (int)(mi.rcMonitor.bottom - mi.rcMonitor.top), id});
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&mons));
+        std::sort(mons.begin(), mons.end(), [](const DockScreenMon& a, const DockScreenMon& b) {
+            return a.num < b.num;
+        });
+        static DockScreenStore store{};
+        const int count = std::min<int>((int)mons.size(), kDockScreenMax);
+        for (int i = 0; i < count; i++) {
+            const auto& m = mons[i];
+            wsprintfW(store.keys[i], L"dock.iconSize.%s", m.id.c_str());
+            wsprintfW(store.en[i], L"Screen %d icon size (%dx%d)", m.num, m.w, m.h);
+            wsprintfW(store.zh[i], L"\u5c4f\u5e55 %d \u56fe\u6807\u5927\u5c0f (%dx%d)", m.num, m.w, m.h);
+            wsprintfW(store.fr[i], L"Taille \u00e9cran %d (%dx%d)", m.num, m.w, m.h);
+            wsprintfW(store.descEn[i], L"Base icon size on screen %d (%dx%d).", m.num, m.w, m.h);
+            wsprintfW(store.descZh[i], L"\u5c4f\u5e55 %d (%dx%d) \u4e0a\u7684\u57fa\u7840\u56fe\u6807\u5927\u5c0f\u3002", m.num, m.w, m.h);
+            wsprintfW(store.descFr[i], L"Taille de base des ic\u00f4nes sur l'\u00e9cran %d (%dx%d).", m.num, m.w, m.h);
+            auto& spec = kDockSliders[kDockSliderCount + i];
+            spec.key = store.keys[i];
+            spec.min = 24; spec.max = 64; spec.usual = 44; spec.step = 2;
+            spec.unit = L" px"; spec.glyph = 0xE7F4;
+            spec.en = store.en[i]; spec.zh = store.zh[i]; spec.fr = store.fr[i];
+            spec.descEn = store.descEn[i]; spec.descZh = store.descZh[i]; spec.descFr = store.descFr[i];
+        }
+        g_dockScreenCount = count;
+    }
+    static inline int DockSliderCount() {
+        EnsureDockSliders();
+        return kDockSliderCount + g_dockScreenCount;
+    }
+'''
+text = replace_exact(
+    text,
+    "    static constexpr int kDockSliderCount = 10;",
+    "    static constexpr int kDockSliderCount = 10;" + nl +
+    "    static constexpr int kDockSliderMaxCount = 18;",
+    "Dock_SliderMaxCount"
+)
+text = replace_exact(
+    text,
+    "        m_dockSliderRow[kDockSliderCount]{}, m_dockSlider[kDockSliderCount]{}," + nl +
+    "        m_dockReset[kDockSliderCount]{};",
+    "        m_dockSliderRow[kDockSliderMaxCount]{}, m_dockSlider[kDockSliderMaxCount]{}," + nl +
+    "        m_dockReset[kDockSliderMaxCount]{};",
+    "Dock_SliderArrays"
+)
+text = replace_exact(
+    text,
+    "    static constexpr DockSliderSpec kDockSliders[kDockSliderCount] = {",
+    "    static inline DockSliderSpec kDockSliders[kDockSliderMaxCount] = {",
+    "Dock_SlidersMutable"
+)
+text = replace_exact(
+    text,
+    "    static inline bool GetDockToggleValue(int idx) {",
+    _dock_text(_dock_helpers) + "    static inline bool GetDockToggleValue(int idx) {",
+    "Dock_EnsureSliders"
+)
+text = replace_exact(
+    text,
+    "        if (idx < 0 || idx >= kDockSliderCount) return 0;" + nl +
+    "        const auto& sl = kDockSliders[idx];" + nl +
+    "        return std::clamp(WhShim_GetSettingInt(sl.key, sl.usual), sl.min, sl.max);",
+    "        if (idx < 0 || idx >= DockSliderCount()) return 0;" + nl +
+    "        const auto& sl = kDockSliders[idx];" + nl +
+    "        int v = WhShim_GetSettingInt(sl.key, idx >= kDockSliderCount ? 0 : sl.usual);" + nl +
+    "        if (idx >= kDockSliderCount && (v < sl.min || v > sl.max)) {" + nl +
+    "            v = WhShim_GetSettingInt(L\"dock.iconSize\", 44);" + nl +
+    "        }" + nl +
+    "        return std::clamp(v, sl.min, sl.max);",
+    "Dock_GetSliderBounds"
+)
+text = replace_exact(
+    text,
+    "        for (const auto& sl : kDockSliders) WhShim_SetSettingInt(sl.key, sl.usual);",
+    "        EnsureDockSliders();" + nl +
+    "        for (int si = 0; si < DockSliderCount(); si++) WhShim_SetSettingInt(kDockSliders[si].key, kDockSliders[si].usual);",
+    "Dock_ResetAllSliders"
+)
+text = replace_exact(
+    text,
+    "                name += L\" \\u00B7 \" + std::to_wstring(GetDockSliderValue(si)) + sl.unit;",
+    "                const int sliderVal = GetDockSliderValue(si);" + nl +
+    "                if (si >= kDockSliderCount && sliderVal == 0) {" + nl +
+    "                    name += L\" \\u00B7 \" + std::wstring(StandaloneDockText(L\"Auto\", L\"\\u81ea\\u52a8\", L\"Auto\"));" + nl +
+    "                } else {" + nl +
+    "                    name += L\" \\u00B7 \" + std::to_wstring(sliderVal) + sl.unit;" + nl +
+    "                }",
+    "Dock_SliderNameAuto"
+)
+text = replace_exact(
+    text,
+    "    if (si < 0 || si >= kDockSliderCount) return;",
+    "    if (si < 0 || si >= DockSliderCount()) return;",
+    "Dock_SetSliderAtBounds"
+)
+text = replace_exact(
+    text,
+    "            if (si >= 0 && si < kDockSliderCount) {",
+    "            if (si >= 0 && si < DockSliderCount()) {",
+    "Dock_ResetClickBounds"
+)
+text = replace_exact(
+    text,
+    "        for (const auto& spec : kSpecs) {" + nl +
+    "            m_settings.push_back(" + nl +
+    "                {(SettingKind)spec.kind, spec.value, spec.section});" + nl +
+    "        }",
+    "        EnsureDockSliders();" + nl +
+    "        for (const auto& spec : kSpecs) {" + nl +
+    "            if ((SettingKind)spec.kind == SettingKind::Dock &&" + nl +
+    "                spec.value == 200) {" + nl +
+    "                for (int di = 0; di < g_dockScreenCount; di++) {" + nl +
+    "                    m_settings.push_back({SettingKind::Dock," + nl +
+    "                                          100 + kDockSliderCount + di," + nl +
+    "                                          kSectionDock});" + nl +
+    "                }" + nl +
+    "            }" + nl +
+    "            if ((SettingKind)spec.kind == SettingKind::Dock &&" + nl +
+    "                spec.value == 100) {" + nl +
+    "                continue;" + nl +
+    "            }" + nl +
+    "            m_settings.push_back(" + nl +
+    "                {(SettingKind)spec.kind, spec.value, spec.section});" + nl +
+    "        }",
+    "Dock_InsertScreenSpecs"
+)
+_old_range = "entry.value >= 100 && entry.value < 100 + kDockSliderCount"
+assert _old_range in text, "Dock slider range checks not found"
+text = text.replace(_old_range, "entry.value >= 100 && entry.value < 100 + DockSliderCount()")
 
 # 6d. Broadcast language changes immediately to StandaloneDock, DesktopIcons, MacFinder, MacActivityMonitor
 old_set_lang = (

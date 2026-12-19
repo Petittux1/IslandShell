@@ -5,6 +5,7 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <shellapi.h>
+#include <wincodec.h>
 #include <wrl/client.h>
 
 #include <atomic>
@@ -697,6 +698,158 @@ bool QueryDefenderMenuTextForTest(const std::wstring& path, std::wstring& outTex
     std::wstring n = NormalizeFsPath(path);
     if (n.empty()) return false;
     return RunDefenderExtension(clsid, {std::move(n)}, false, &outText);
+}
+
+UINT GetWallpaperChangedMessage() {
+    static const UINT msg = RegisterWindowMessageW(L"MacIslandDock_WallpaperChanged");
+    return msg;
+}
+
+bool IsWallpaperImageFile(const std::wstring& path) {
+    if (path.empty()) return false;
+    size_t dot = path.find_last_of(L'.');
+    size_t sep = path.find_last_of(L"\\/");
+    if (dot == std::wstring::npos || (sep != std::wstring::npos && dot < sep)) {
+        return false;
+    }
+    static constexpr PCWSTR kExts[] = {
+        L".jpg", L".jpeg", L".png", L".bmp", L".webp",
+        L".gif", L".tif", L".tiff", L".jfif", L".heic",
+        L".heif", L".avif", L".dib"
+    };
+    const wchar_t* ext = path.c_str() + dot;
+    for (PCWSTR e : kExts) {
+        if (_wcsicmp(ext, e) == 0) return true;
+    }
+    return false;
+}
+
+namespace {
+
+bool TranscodeImageToWallpaperPng(const std::wstring& srcPath, std::wstring& outPngPath) {
+    PWSTR localApp = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &localApp)) || !localApp) {
+        return false;
+    }
+    std::wstring dir = std::wstring(localApp) + L"\\MacIslandDock";
+    CoTaskMemFree(localApp);
+    CreateDirectoryW(dir.c_str(), nullptr);
+    std::wstring dstPath = dir + L"\\wallpaper.png";
+
+    ComPtr<IWICImagingFactory> wic;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&wic))) || !wic) {
+        return false;
+    }
+    ComPtr<IWICBitmapDecoder> dec;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICFormatConverter> conv;
+    if (FAILED(wic->CreateDecoderFromFilename(srcPath.c_str(), nullptr, GENERIC_READ,
+                                              WICDecodeMetadataCacheOnLoad, &dec)) || !dec ||
+        FAILED(dec->GetFrame(0, &frame)) || !frame ||
+        FAILED(wic->CreateFormatConverter(&conv)) || !conv) {
+        return false;
+    }
+    if (FAILED(conv->Initialize(frame.Get(), GUID_WICPixelFormat24bppBGR,
+                                WICBitmapDitherTypeNone, nullptr, 0.0,
+                                WICBitmapPaletteTypeMedianCut))) {
+        return false;
+    }
+
+    UINT w = 0, h = 0;
+    if (FAILED(frame->GetSize(&w, &h)) || w == 0 || h == 0) {
+        return false;
+    }
+
+    ComPtr<IWICStream> stream;
+    ComPtr<IWICBitmapEncoder> enc;
+    ComPtr<IWICBitmapFrameEncode> encFrame;
+    if (FAILED(wic->CreateStream(&stream)) || !stream ||
+        FAILED(stream->InitializeFromFilename(dstPath.c_str(), GENERIC_WRITE)) ||
+        FAILED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) || !enc ||
+        FAILED(enc->Initialize(stream.Get(), WICBitmapEncoderNoCache)) ||
+        FAILED(enc->CreateNewFrame(&encFrame, nullptr)) || !encFrame ||
+        FAILED(encFrame->Initialize(nullptr)) ||
+        FAILED(encFrame->SetSize(w, h))) {
+        return false;
+    }
+    WICPixelFormatGUID fmt = GUID_WICPixelFormat24bppBGR;
+    if (FAILED(encFrame->SetPixelFormat(&fmt)) ||
+        FAILED(encFrame->WriteSource(conv.Get(), nullptr)) ||
+        FAILED(encFrame->Commit()) ||
+        FAILED(enc->Commit())) {
+        return false;
+    }
+
+    outPngPath = std::move(dstPath);
+    return true;
+}
+
+bool NeedsWallpaperTranscode(const std::wstring& path) {
+    return EndsWithCaseInsensitive(path, L".webp") ||
+           EndsWithCaseInsensitive(path, L".heic") ||
+           EndsWithCaseInsensitive(path, L".heif") ||
+           EndsWithCaseInsensitive(path, L".avif");
+}
+
+}  // namespace
+
+bool SetDesktopWallpaper(const std::wstring& imagePath) {
+    if (imagePath.empty()) return false;
+    WCHAR fullBuf[MAX_PATH * 4]{};
+    DWORD n = GetFullPathNameW(imagePath.c_str(), ARRAYSIZE(fullBuf), fullBuf, nullptr);
+    std::wstring absPath = (n > 0 && n < ARRAYSIZE(fullBuf)) ? std::wstring(fullBuf) : NormalizeFsPath(imagePath);
+
+    DWORD attr = GetFileAttributesW(absPath.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return false;
+    }
+
+    HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool needUninit = SUCCEEDED(hrInit);
+    bool applied = false;
+    {
+        std::wstring applyPath = absPath;
+        if (NeedsWallpaperTranscode(absPath)) {
+            std::wstring pngPath;
+            if (TranscodeImageToWallpaperPng(absPath, pngPath)) {
+                applyPath = std::move(pngPath);
+            }
+        }
+
+        if (SystemParametersInfoW(
+                SPI_SETDESKWALLPAPER, 0, const_cast<LPWSTR>(applyPath.c_str()),
+                SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) != FALSE) {
+            applied = true;
+        } else if (applyPath == absPath) {
+            std::wstring pngPath;
+            if (TranscodeImageToWallpaperPng(absPath, pngPath) &&
+                SystemParametersInfoW(
+                    SPI_SETDESKWALLPAPER, 0, const_cast<LPWSTR>(pngPath.c_str()),
+                    SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) != FALSE) {
+                applied = true;
+            }
+        }
+    }
+    if (needUninit) CoUninitialize();
+
+    if (applied) {
+        PostMessageW(HWND_BROADCAST, GetWallpaperChangedMessage(), 0, 0);
+    }
+    return applied;
+}
+
+bool SetDesktopWallpaperAsync(const std::wstring& imagePath) {
+    if (imagePath.empty()) return false;
+    DWORD attr = GetFileAttributesW(imagePath.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return false;
+    }
+    std::wstring copy = imagePath;
+    std::thread([copy = std::move(copy)]() {
+        SetDesktopWallpaper(copy);
+    }).detach();
+    return true;
 }
 
 }  // namespace shellact

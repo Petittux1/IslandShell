@@ -17,6 +17,11 @@ bool InvokeXiaomiShareAsync(const std::vector<std::wstring>& paths);
 bool IsMicrosoftDefenderScanAvailable();
 bool InvokeMicrosoftDefenderScanAsync(const std::vector<std::wstring>& paths);
 
+UINT GetWallpaperChangedMessage();
+bool IsWallpaperImageFile(const std::wstring& path);
+bool SetDesktopWallpaper(const std::wstring& imagePath);
+bool SetDesktopWallpaperAsync(const std::wstring& imagePath);
+
 bool ResolveXiaomiShareClsidForTest(CLSID& clsidOut, std::wstring* clsidStrOut = nullptr);
 bool ResolveDefenderClsidForTest(CLSID& clsidOut, std::wstring* clsidStrOut = nullptr);
 bool QueryDefenderMenuTextForTest(const std::wstring& path, std::wstring& outText);

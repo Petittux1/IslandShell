@@ -4,6 +4,7 @@
 #include <atomic>
 #include <functional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "alt_tab.h"
@@ -39,6 +40,10 @@ class ShellHost {
     void DestroyWallpaperWindows();
     void ReleaseWallpaperCache();
     bool EnsureWallpaperLoaded();
+    void ReloadWallpaperNow(bool force = false);
+    void ScheduleWallpaperReload();
+    void StartWallpaperWatcher();
+    void StopWallpaperWatcher();
     void PaintWallpaper(HWND hwnd, HDC hdc);
 
     static LRESULT CALLBACK TrayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -77,6 +82,15 @@ class ShellHost {
     HBITMAP m_wpBitmap = nullptr;
     UINT m_wpWidth = 0;
     UINT m_wpHeight = 0;
+    FILETIME m_wpLoadedMtime{};
+    ULONGLONG m_wpLoadedSize = 0;
+    int m_wpStyle = 10;
+    int m_wpTile = 0;
+    COLORREF m_wpBgColor = RGB(18, 20, 26);
+    bool m_wpSolidOnly = false;
+    UINT m_msgWallpaperChanged = 0;
+    HANDLE m_wpWatchStopEvent = nullptr;
+    std::thread m_wpWatchThread;
     UINT m_msgSendTrayIcons = 0;
     UINT m_msgTaskbarCreated = 0;
 };

@@ -1,6 +1,7 @@
 #include "shell_host.h"
 #include "island_core.h"
 #include "mac_i18n.h"
+#include "shell_context_actions.h"
 
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -26,6 +27,8 @@ ShellHost* g_shellHost = nullptr;
 std::atomic<bool> g_altTabSwitching{false};
 
 constexpr UINT_PTR kTrayBroadcastTimerId = 1;
+constexpr UINT_PTR kWallpaperReloadTimerId = 2;
+constexpr UINT_PTR kWallpaperFollowupTimerId = 3;
 constexpr UINT WM_APP_OPEN_START = WM_APP + 211;
 constexpr UINT WM_APP_ALTTAB_STEP = WM_APP + 212;
 constexpr UINT WM_APP_ALTTAB_DONE = WM_APP + 213;
@@ -39,6 +42,92 @@ constexpr UINT WM_APP_CYCLE_LANG = WM_APP + 220;
 constexpr UINT WM_APP_VOLUME_KEY = WM_APP + 221;
 constexpr UINT WM_APP_SYNC_WALLPAPER = WM_APP + 222;
 constexpr UINT WM_APP_OPEN_MONITOR = WM_APP + 223;
+constexpr UINT WM_APP_RELOAD_WALLPAPER = WM_APP + 224;
+
+bool IsWallpaperSettingChange(WPARAM wParam, LPARAM lParam) {
+    if (wParam == SPI_SETDESKWALLPAPER) return true;
+    if (wParam != 0) return false;
+    if (!lParam) return true;
+    PCWSTR section = reinterpret_cast<PCWSTR>(lParam);
+    return _wcsicmp(section, L"Control Panel\\Desktop") == 0 ||
+           _wcsicmp(section, L"Control Panel\\Colors") == 0 ||
+           _wcsicmp(section, L"WindowsThemeElement") == 0 ||
+           _wcsicmp(section, L"ImmersiveColorSet") == 0;
+}
+
+COLORREF ParseDesktopBgColor() {
+    WCHAR buf[64]{};
+    DWORD sz = sizeof(buf);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Colors", L"Background",
+                     RRF_RT_REG_SZ, nullptr, buf, &sz) == ERROR_SUCCESS && buf[0]) {
+        int r = 18, g = 20, b = 26;
+        if (swscanf_s(buf, L"%d %d %d", &r, &g, &b) == 3) {
+            return RGB(std::clamp(r, 0, 255), std::clamp(g, 0, 255), std::clamp(b, 0, 255));
+        }
+    }
+    return RGB(18, 20, 26);
+}
+
+int ParseRegIntString(HKEY root, PCWSTR subkey, PCWSTR name, int fallback) {
+    WCHAR buf[32]{};
+    DWORD sz = sizeof(buf);
+    if (RegGetValueW(root, subkey, name, RRF_RT_REG_SZ, nullptr, buf, &sz) == ERROR_SUCCESS && buf[0]) {
+        return _wtoi(buf);
+    }
+    return fallback;
+}
+
+void ResolveActiveWallpaperState(
+    std::wstring& wpPathOut,
+    FILETIME& mtimeOut,
+    ULONGLONG& sizeOut,
+    int& styleOut,
+    int& tileOut,
+    COLORREF& bgColorOut,
+    bool& solidOnlyOut) {
+    wpPathOut.clear();
+    mtimeOut = {};
+    sizeOut = 0;
+    bgColorOut = ParseDesktopBgColor();
+    styleOut = ParseRegIntString(HKEY_CURRENT_USER, L"Control Panel\\Desktop", L"WallpaperStyle", 10);
+    tileOut = ParseRegIntString(HKEY_CURRENT_USER, L"Control Panel\\Desktop", L"TileWallpaper", 0);
+    solidOnlyOut = false;
+
+    WCHAR regPath[MAX_PATH * 4]{};
+    DWORD sz = sizeof(regPath);
+    LSTATUS st = RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Desktop", L"WallPaper",
+                              RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, nullptr, regPath, &sz);
+    if (st == ERROR_SUCCESS) {
+        if (!regPath[0]) {
+            solidOnlyOut = true;
+            return;
+        }
+        DWORD attr = GetFileAttributesW(regPath);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            wpPathOut = regPath;
+        }
+    }
+
+    if (wpPathOut.empty()) {
+        PWSTR appData = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appData)) && appData) {
+            std::wstring transcoded = std::wstring(appData) + L"\\Microsoft\\Windows\\Themes\\TranscodedWallpaper";
+            CoTaskMemFree(appData);
+            DWORD attr = GetFileAttributesW(transcoded.c_str());
+            if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                wpPathOut = std::move(transcoded);
+            }
+        }
+    }
+
+    if (!wpPathOut.empty()) {
+        WIN32_FILE_ATTRIBUTE_DATA fad{};
+        if (GetFileAttributesExW(wpPathOut.c_str(), GetFileExInfoStandard, &fad)) {
+            mtimeOut = fad.ftLastWriteTime;
+            sizeOut = (static_cast<ULONGLONG>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+        }
+    }
+}
 
 void LaunchSiblingOrFallback(PCWSTR siblingExe, PCWSTR args, PCWSTR fallbackExe, PCWSTR fallbackArgs) {
     WCHAR mod[MAX_PATH]{};
@@ -282,6 +371,7 @@ bool ShellHost::Start(bool shellMode, bool hideStockTaskbar) {
     m_taskbarBroadcastDone = false;
     m_msgSendTrayIcons = RegisterWindowMessageW(L"WindhawkMacIslandDock_SendTrayIcons");
     m_msgTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    m_msgWallpaperChanged = shellact::GetWallpaperChangedMessage();
 
     if (HWND existing = FindWindowW(L"Shell_TrayWnd", nullptr)) {
         DWORD pid = 0;
@@ -302,6 +392,7 @@ bool ShellHost::Start(bool shellMode, bool hideStockTaskbar) {
         m_strayHook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, nullptr,
                                       StrayWindowProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         EnsureInputMethodHostAsync();
+        StartWallpaperWatcher();
     } else {
         if (m_hideTaskbar) {
             HideStockTaskbars();
@@ -312,6 +403,7 @@ bool ShellHost::Start(bool shellMode, bool hideStockTaskbar) {
 }
 
 void ShellHost::Stop() {
+    StopWallpaperWatcher();
     StandaloneIslandKeepTrayIcons();
     ReleaseWallpaperCache();
     g_altTabSwitching.store(false, std::memory_order_release);
@@ -623,28 +715,36 @@ void ShellHost::ReleaseWallpaperCache() {
         m_wpBitmap = nullptr;
     }
     m_wpLoadedPath.clear();
+    m_wpLoadedMtime = {};
+    m_wpLoadedSize = 0;
     m_wpWidth = 0;
     m_wpHeight = 0;
 }
 
 bool ShellHost::EnsureWallpaperLoaded() {
-    WCHAR wpPath[MAX_PATH * 2]{};
-    DWORD sz = sizeof(wpPath);
-    if (RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Desktop", L"WallPaper",
-                     RRF_RT_REG_SZ, nullptr, wpPath, &sz) != ERROR_SUCCESS ||
-        !wpPath[0] || GetFileAttributesW(wpPath) == INVALID_FILE_ATTRIBUTES) {
-        PWSTR appData = nullptr;
-        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appData)) && appData) {
-            std::wstring transcoded = std::wstring(appData) + L"\\Microsoft\\Windows\\Themes\\TranscodedWallpaper";
-            CoTaskMemFree(appData);
-            if (GetFileAttributesW(transcoded.c_str()) != INVALID_FILE_ATTRIBUTES) {
-                wcsncpy_s(wpPath, transcoded.c_str(), _TRUNCATE);
-            }
-        }
-    }
-    if (!wpPath[0]) return false;
+    std::wstring wpPath;
+    FILETIME mtime{};
+    ULONGLONG size = 0;
+    int style = 10;
+    int tile = 0;
+    COLORREF bgColor = RGB(18, 20, 26);
+    bool solidOnly = false;
+    ResolveActiveWallpaperState(wpPath, mtime, size, style, tile, bgColor, solidOnly);
 
-    if (m_wpBitmap && m_wpLoadedPath == wpPath && m_wpWidth > 0 && m_wpHeight > 0) {
+    m_wpStyle = style;
+    m_wpTile = tile;
+    m_wpBgColor = bgColor;
+    m_wpSolidOnly = solidOnly;
+
+    if (solidOnly || wpPath.empty()) {
+        ReleaseWallpaperCache();
+        return false;
+    }
+
+    if (m_wpBitmap && m_wpWidth > 0 && m_wpHeight > 0 &&
+        _wcsicmp(m_wpLoadedPath.c_str(), wpPath.c_str()) == 0 &&
+        CompareFileTime(&m_wpLoadedMtime, &mtime) == 0 &&
+        m_wpLoadedSize == size) {
         return true;
     }
 
@@ -658,7 +758,7 @@ bool ShellHost::EnsureWallpaperLoaded() {
     ComPtr<IWICBitmapDecoder> dec;
     ComPtr<IWICBitmapFrameDecode> frame;
     ComPtr<IWICFormatConverter> conv;
-    if (FAILED(wic->CreateDecoderFromFilename(wpPath, nullptr, GENERIC_READ,
+    if (FAILED(wic->CreateDecoderFromFilename(wpPath.c_str(), nullptr, GENERIC_READ,
                                               WICDecodeMetadataCacheOnLoad, &dec)) ||
         FAILED(dec->GetFrame(0, &frame)) ||
         FAILED(wic->CreateFormatConverter(&conv))) {
@@ -730,7 +830,158 @@ bool ShellHost::EnsureWallpaperLoaded() {
     m_wpWidth = iw;
     m_wpHeight = ih;
     m_wpLoadedPath = wpPath;
+    m_wpLoadedMtime = mtime;
+    m_wpLoadedSize = size;
     return true;
+}
+
+void ShellHost::ReloadWallpaperNow(bool force) {
+    std::wstring wpPath;
+    FILETIME mtime{};
+    ULONGLONG size = 0;
+    int style = 10;
+    int tile = 0;
+    COLORREF bgColor = RGB(18, 20, 26);
+    bool solidOnly = false;
+    ResolveActiveWallpaperState(wpPath, mtime, size, style, tile, bgColor, solidOnly);
+
+    const bool sameMeta =
+        !force &&
+        (solidOnly == m_wpSolidOnly) &&
+        (bgColor == m_wpBgColor) &&
+        (style == m_wpStyle) &&
+        (tile == m_wpTile) &&
+        (solidOnly ||
+         (m_wpBitmap != nullptr &&
+          _wcsicmp(m_wpLoadedPath.c_str(), wpPath.c_str()) == 0 &&
+          CompareFileTime(&m_wpLoadedMtime, &mtime) == 0 &&
+          m_wpLoadedSize == size));
+
+    if (sameMeta) {
+        return;
+    }
+
+    if (force) {
+        ReleaseWallpaperCache();
+    }
+    EnsureWallpaperLoaded();
+    for (HWND hw : m_wallpaperWnds) {
+        if (hw && IsWindow(hw)) {
+            RedrawWindow(hw, nullptr, nullptr,
+                         RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        }
+    }
+}
+
+void ShellHost::ScheduleWallpaperReload() {
+    if (m_trayWnd && IsWindow(m_trayWnd)) {
+        SetTimer(m_trayWnd, kWallpaperReloadTimerId, 120, nullptr);
+        SetTimer(m_trayWnd, kWallpaperFollowupTimerId, 500, nullptr);
+    } else {
+        ReloadWallpaperNow(false);
+    }
+}
+
+void ShellHost::StartWallpaperWatcher() {
+    StopWallpaperWatcher();
+    if (!m_trayWnd || !IsWindow(m_trayWnd)) return;
+
+    m_wpWatchStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!m_wpWatchStopEvent) return;
+
+    HWND notifyWnd = m_trayWnd;
+    HANDLE stopEv = m_wpWatchStopEvent;
+    m_wpWatchThread = std::thread([notifyWnd, stopEv]() {
+        HKEY hDesktop = nullptr;
+        HKEY hColors = nullptr;
+        RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\Desktop", 0, KEY_NOTIFY, &hDesktop);
+        RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\Colors", 0, KEY_NOTIFY, &hColors);
+
+        HANDLE evDesktop = hDesktop ? CreateEventW(nullptr, FALSE, FALSE, nullptr) : nullptr;
+        HANDLE evColors = hColors ? CreateEventW(nullptr, FALSE, FALSE, nullptr) : nullptr;
+
+        if (hDesktop && evDesktop) {
+            RegNotifyChangeKeyValue(hDesktop, FALSE, REG_NOTIFY_CHANGE_LAST_SET, evDesktop, TRUE);
+        }
+        if (hColors && evColors) {
+            RegNotifyChangeKeyValue(hColors, FALSE, REG_NOTIFY_CHANGE_LAST_SET, evColors, TRUE);
+        }
+
+        HANDLE hThemesDir = INVALID_HANDLE_VALUE;
+        PWSTR appData = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appData)) && appData) {
+            std::wstring themesDir = std::wstring(appData) + L"\\Microsoft\\Windows\\Themes";
+            CoTaskMemFree(appData);
+            if (GetFileAttributesW(themesDir.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                hThemesDir = FindFirstChangeNotificationW(
+                    themesDir.c_str(), FALSE,
+                    FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE);
+            }
+        }
+
+        HANDLE handles[4]{};
+        int kinds[4]{};  // 0=stop, 1=desktop, 2=colors, 3=themes
+        DWORD count = 0;
+        handles[count] = stopEv;
+        kinds[count++] = 0;
+        if (evDesktop) {
+            handles[count] = evDesktop;
+            kinds[count++] = 1;
+        }
+        if (evColors) {
+            handles[count] = evColors;
+            kinds[count++] = 2;
+        }
+        if (hThemesDir != INVALID_HANDLE_VALUE) {
+            handles[count] = hThemesDir;
+            kinds[count++] = 3;
+        }
+
+        if (count > 1) {
+            while (true) {
+                DWORD w = WaitForMultipleObjects(count, handles, FALSE, INFINITE);
+                if (w == WAIT_FAILED) break;
+                if (w < WAIT_OBJECT_0 || w >= WAIT_OBJECT_0 + count) break;
+                DWORD idx = w - WAIT_OBJECT_0;
+                if (kinds[idx] == 0) break;
+
+                if (kinds[idx] == 1 && hDesktop && evDesktop) {
+                    RegNotifyChangeKeyValue(hDesktop, FALSE, REG_NOTIFY_CHANGE_LAST_SET, evDesktop, TRUE);
+                } else if (kinds[idx] == 2 && hColors && evColors) {
+                    RegNotifyChangeKeyValue(hColors, FALSE, REG_NOTIFY_CHANGE_LAST_SET, evColors, TRUE);
+                } else if (kinds[idx] == 3 && hThemesDir != INVALID_HANDLE_VALUE) {
+                    FindNextChangeNotification(hThemesDir);
+                }
+
+                if (IsWindow(notifyWnd)) {
+                    PostMessageW(notifyWnd, WM_APP_RELOAD_WALLPAPER, 0, 0);
+                } else {
+                    break;
+                }
+            }
+        } else {
+            WaitForSingleObject(stopEv, INFINITE);
+        }
+
+        if (hThemesDir != INVALID_HANDLE_VALUE) FindCloseChangeNotification(hThemesDir);
+        if (evDesktop) CloseHandle(evDesktop);
+        if (evColors) CloseHandle(evColors);
+        if (hDesktop) RegCloseKey(hDesktop);
+        if (hColors) RegCloseKey(hColors);
+    });
+}
+
+void ShellHost::StopWallpaperWatcher() {
+    if (m_wpWatchStopEvent) {
+        SetEvent(m_wpWatchStopEvent);
+    }
+    if (m_wpWatchThread.joinable()) {
+        m_wpWatchThread.join();
+    }
+    if (m_wpWatchStopEvent) {
+        CloseHandle(m_wpWatchStopEvent);
+        m_wpWatchStopEvent = nullptr;
+    }
 }
 
 void ShellHost::PaintWallpaper(HWND hwnd, HDC hdc) {
@@ -740,11 +991,14 @@ void ShellHost::PaintWallpaper(HWND hwnd, HDC hdc) {
     int dstH = rc.bottom - rc.top;
     if (dstW <= 0 || dstH <= 0) return;
 
-    HBRUSH dark = CreateSolidBrush(RGB(18, 20, 26));
-    FillRect(hdc, &rc, dark);
-    DeleteObject(dark);
+    const bool hasImg = EnsureWallpaperLoaded() && !m_wpSolidOnly &&
+                        m_wpBitmap != nullptr && m_wpWidth > 0 && m_wpHeight > 0;
 
-    if (!EnsureWallpaperLoaded() || !m_wpBitmap || m_wpWidth == 0 || m_wpHeight == 0) {
+    HBRUSH bgBrush = CreateSolidBrush(m_wpBgColor);
+    FillRect(hdc, &rc, bgBrush);
+    DeleteObject(bgBrush);
+
+    if (!hasImg) {
         return;
     }
 
@@ -754,20 +1008,51 @@ void ShellHost::PaintWallpaper(HWND hwnd, HDC hdc) {
     SetStretchBltMode(hdc, HALFTONE);
     SetBrushOrgEx(hdc, 0, 0, nullptr);
 
-    // Aspect-fill (cover, centered crop) for this monitor window
-    double imgAspect = static_cast<double>(m_wpWidth) / static_cast<double>(m_wpHeight);
-    double monAspect = static_cast<double>(dstW) / static_cast<double>(dstH);
-    int srcX = 0, srcY = 0;
-    int srcW = static_cast<int>(m_wpWidth);
-    int srcH = static_cast<int>(m_wpHeight);
-    if (imgAspect > monAspect) {
-        srcW = std::max(1, static_cast<int>(std::lround(m_wpHeight * monAspect)));
-        srcX = std::max(0, (static_cast<int>(m_wpWidth) - srcW) / 2);
-    } else if (monAspect > imgAspect) {
-        srcH = std::max(1, static_cast<int>(std::lround(m_wpWidth / monAspect)));
-        srcY = std::max(0, (static_cast<int>(m_wpHeight) - srcH) / 2);
+    if (m_wpStyle == 2) {
+        // Stretch
+        StretchBlt(hdc, 0, 0, dstW, dstH, memDc, 0, 0, m_wpWidth, m_wpHeight, SRCCOPY);
+    } else if (m_wpStyle == 6) {
+        // Fit
+        double scale = std::min(static_cast<double>(dstW) / static_cast<double>(m_wpWidth),
+                                static_cast<double>(dstH) / static_cast<double>(m_wpHeight));
+        int fitW = std::max(1, static_cast<int>(std::lround(m_wpWidth * scale)));
+        int fitH = std::max(1, static_cast<int>(std::lround(m_wpHeight * scale)));
+        int dx = (dstW - fitW) / 2;
+        int dy = (dstH - fitH) / 2;
+        StretchBlt(hdc, dx, dy, fitW, fitH, memDc, 0, 0, m_wpWidth, m_wpHeight, SRCCOPY);
+    } else if (m_wpStyle == 0 && m_wpTile != 0) {
+        // Tile
+        const int tw = static_cast<int>(m_wpWidth);
+        const int th = static_cast<int>(m_wpHeight);
+        for (int y = 0; y < dstH; y += th) {
+            int ch = std::min(th, dstH - y);
+            for (int x = 0; x < dstW; x += tw) {
+                int cw = std::min(tw, dstW - x);
+                BitBlt(hdc, x, y, cw, ch, memDc, 0, 0, SRCCOPY);
+            }
+        }
+    } else if (m_wpStyle == 0) {
+        // Center
+        int dx = (dstW - static_cast<int>(m_wpWidth)) / 2;
+        int dy = (dstH - static_cast<int>(m_wpHeight)) / 2;
+        BitBlt(hdc, dx, dy, static_cast<int>(m_wpWidth), static_cast<int>(m_wpHeight),
+               memDc, 0, 0, SRCCOPY);
+    } else {
+        // Aspect-fill (cover, centered crop) for Fill (10) / Span (22) / default
+        double imgAspect = static_cast<double>(m_wpWidth) / static_cast<double>(m_wpHeight);
+        double monAspect = static_cast<double>(dstW) / static_cast<double>(dstH);
+        int srcX = 0, srcY = 0;
+        int srcW = static_cast<int>(m_wpWidth);
+        int srcH = static_cast<int>(m_wpHeight);
+        if (imgAspect > monAspect) {
+            srcW = std::max(1, static_cast<int>(std::lround(m_wpHeight * monAspect)));
+            srcX = std::max(0, (static_cast<int>(m_wpWidth) - srcW) / 2);
+        } else if (monAspect > imgAspect) {
+            srcH = std::max(1, static_cast<int>(std::lround(m_wpWidth / monAspect)));
+            srcY = std::max(0, (static_cast<int>(m_wpHeight) - srcH) / 2);
+        }
+        StretchBlt(hdc, 0, 0, dstW, dstH, memDc, srcX, srcY, srcW, srcH, SRCCOPY);
     }
-    StretchBlt(hdc, 0, 0, dstW, dstH, memDc, srcX, srcY, srcW, srcH, SRCCOPY);
 
     SelectObject(memDc, oldBmp);
     DeleteDC(memDc);
@@ -1098,6 +1383,10 @@ LRESULT CALLBACK ShellHost::TrayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
         StandaloneIslandSendTrayIcons();
         return 0;
     }
+    if (msg == self->m_msgWallpaperChanged && self->m_msgWallpaperChanged) {
+        self->ReloadWallpaperNow(true);
+        return 0;
+    }
 
     switch (msg) {
         case WM_APP_OPEN_START:
@@ -1144,10 +1433,23 @@ LRESULT CALLBACK ShellHost::TrayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
         case WM_APP_SYNC_WALLPAPER:
             self->SyncWallpaperWindows();
             return 0;
+        case WM_APP_RELOAD_WALLPAPER:
+            self->ScheduleWallpaperReload();
+            return 0;
+        case WM_SETTINGCHANGE:
+            if (IsWallpaperSettingChange(wParam, lParam)) {
+                self->ScheduleWallpaperReload();
+            }
+            return 0;
         case WM_TIMER:
             if (wParam == kTrayBroadcastTimerId) {
                 KillTimer(hWnd, kTrayBroadcastTimerId);
                 self->BroadcastTaskbarCreated();
+                return 0;
+            }
+            if (wParam == kWallpaperReloadTimerId || wParam == kWallpaperFollowupTimerId) {
+                KillTimer(hWnd, wParam);
+                self->ReloadWallpaperNow(false);
                 return 0;
             }
             break;
@@ -1218,6 +1520,11 @@ LRESULT CALLBACK ShellHost::WallpaperWndProc(HWND hWnd, UINT msg, WPARAM wParam,
     }
     if (!self) return DefWindowProcW(hWnd, msg, wParam, lParam);
 
+    if (msg == self->m_msgWallpaperChanged && self->m_msgWallpaperChanged) {
+        self->ReloadWallpaperNow(true);
+        return 0;
+    }
+
     if (hWnd == self->m_primaryWallpaperWnd) {
         if (msg == maci18n::GetLangChangedMessage()) {
             self->m_desktopIcons.Refresh();
@@ -1248,7 +1555,12 @@ LRESULT CALLBACK ShellHost::WallpaperWndProc(HWND hWnd, UINT msg, WPARAM wParam,
             return 0;
         }
         case WM_SIZE:
-            if (hWnd == self->m_primaryWallpaperWnd) {
+            if (msg == self->m_msgWallpaperChanged && self->m_msgWallpaperChanged) {
+        self->ReloadWallpaperNow(true);
+        return 0;
+    }
+
+    if (hWnd == self->m_primaryWallpaperWnd) {
                 self->m_desktopIcons.Resize();
             }
             return 0;
@@ -1260,9 +1572,8 @@ LRESULT CALLBACK ShellHost::WallpaperWndProc(HWND hWnd, UINT msg, WPARAM wParam,
             }
             return 0;
         case WM_SETTINGCHANGE:
-            self->ReleaseWallpaperCache();
-            for (HWND hw : self->m_wallpaperWnds) {
-                if (hw && IsWindow(hw)) InvalidateRect(hw, nullptr, TRUE);
+            if (IsWallpaperSettingChange(wParam, lParam)) {
+                self->ScheduleWallpaperReload();
             }
             return 0;
         case WM_WINDOWPOSCHANGING: {

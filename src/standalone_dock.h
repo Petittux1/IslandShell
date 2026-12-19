@@ -57,6 +57,7 @@ class StandaloneDock {
 
     struct Settings {
         int iconSize = 44;
+        int baseIconSize = 44;
         int iconGap = 10;
         int bottomGap = 2;
         int cornerRadius = 22;
@@ -108,6 +109,7 @@ class StandaloneDock {
     std::wstring GetUwpDisplayName(const std::wstring& aumid);
 
     HMONITOR TargetMonitor() const;
+    void ApplyMonitorIconSize(HMONITOR mon);
     bool IsFullscreenOnMonitor(HMONITOR mon) const;
     void UpdateTriggerWindow();
     void ShowDock(bool bypassFullscreen = false);

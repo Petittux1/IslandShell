@@ -2178,6 +2178,7 @@ void MacFinderWindow::ShowItemMenuAt(const std::vector<FinderItem>& sel, const s
         kItemOpenNewTab,
         kItemOpenAdmin,
         kItemOpenWith,
+        kItemSetWallpaper,
         kItemOpenTerminal,
         kItemCut,
         kItemCopy,
@@ -2243,6 +2244,13 @@ void MacFinderWindow::ShowItemMenuAt(const std::vector<FinderItem>& sel, const s
                 items.push_back({kItemOpenAdmin, maci18n::Pick(lang, L"Run as administrator", L"Ex\u00e9cuter en tant qu'administrateur", L"\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u8fd0\u884c")});
             }
             items.push_back({kItemOpenWith, maci18n::Pick(lang, L"Open with\u2026", L"Ouvrir avec\u2026", L"\u6253\u5f00\u65b9\u5f0f\u2026")});
+            if (shellact::IsWallpaperImageFile(lead.fullPath)) {
+                items.push_back({kItemSetWallpaper, maci18n::Pick(
+                    lang,
+                    L"Set as desktop background",
+                    L"D\u00e9finir en tant qu'arri\u00e8re-plan du Bureau",
+                    L"\u8bbe\u7f6e\u4e3a\u684c\u9762\u80cc\u666f")});
+            }
         }
         items.push_back({0, L"", L"", true});
         items.push_back({kItemCut, maci18n::Pick(lang, L"Cut", L"Couper", L"\u526a\u5207"), L"Ctrl+X"});
@@ -2302,6 +2310,9 @@ void MacFinderWindow::ShowItemMenuAt(const std::vector<FinderItem>& sel, const s
             break;
         case kItemOpenWith:
             if (single && !lead.fullPath.empty()) OpenWithDialog(lead.fullPath);
+            break;
+        case kItemSetWallpaper:
+            if (single && !lead.fullPath.empty()) shellact::SetDesktopWallpaperAsync(lead.fullPath);
             break;
         case kItemOpenTerminal:
             if (single && !lead.fullPath.empty()) OpenPathInTerminal(lead.fullPath);

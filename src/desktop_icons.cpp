@@ -1170,6 +1170,7 @@ void DesktopIcons::ShowItemContextMenu(const std::vector<int>& indices, POINT sc
         kCmdProperties = 9,
         kCmdXiaomiShare = 10,
         kCmdDefenderScan = 11,
+        kCmdSetWallpaper = 12,
     };
 
     bool single = (indices.size() == 1);
@@ -1202,6 +1203,13 @@ void DesktopIcons::ShowItemContextMenu(const std::vector<int>& indices, POINT sc
             L"Open file location",
             L"Ouvrir l'emplacement du fichier",
             L"\u6253\u5f00\u6587\u4ef6\u4f4d\u7f6e")});
+        if (!lead.isFolder && shellact::IsWallpaperImageFile(lead.fullPath)) {
+            items.push_back({kCmdSetWallpaper, maci18n::Pick(
+                lang,
+                L"Set as desktop background",
+                L"D\u00e9finir en tant qu'arri\u00e8re-plan du Bureau",
+                L"\u8bbe\u7f6e\u4e3a\u684c\u9762\u80cc\u666f")});
+        }
     }
     items.push_back({0, L"", L"", true});
     items.push_back({kCmdCut, maci18n::Pick(lang, L"Cut", L"Couper", L"\u526a\u5207"), L"Ctrl+X"});
@@ -1254,6 +1262,9 @@ void DesktopIcons::ShowItemContextMenu(const std::vector<int>& indices, POINT sc
             break;
         case kCmdOpenLocation:
             if (single) OpenItemLocation(lead);
+            break;
+        case kCmdSetWallpaper:
+            if (single && !lead.fullPath.empty()) shellact::SetDesktopWallpaperAsync(lead.fullPath);
             break;
         case kCmdCut:
             CopySelectedToClipboard(true);

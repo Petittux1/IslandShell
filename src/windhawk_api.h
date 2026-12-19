@@ -81,6 +81,10 @@ size_t WhShim_SearchSettings(PCWSTR query,
                              WH_SETTING_SEARCH_HIT* outHits,
                              size_t maxHits);
 
+BOOL WhShim_FindSettingByKey(PCWSTR settingKey,
+                             int uiLang,
+                             WH_SETTING_SEARCH_HIT* outHit);
+
 typedef struct tagWH_FILE_SEARCH_HIT {
     WCHAR name[260];
     WCHAR path[520];
