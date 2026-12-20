@@ -379,6 +379,7 @@ HWND MacFinderWindow::CreatePaneListView(int paneIdx) {
                                 macui::DipToPx(tileDip + 38.0f, m_dpiScale));
     }
     macui::StyleDarkListView(lv);
+    macui::InstallResizeBorderPassThrough(lv, m_hwnd);
     SetWindowSubclass(lv, ListWheelSubclassProc, 0x4D414357 + paneIdx, reinterpret_cast<DWORD_PTR>(this));
     DragAcceptFiles(lv, TRUE);
     if (m_listFont) SendMessageW(lv, WM_SETFONT, reinterpret_cast<WPARAM>(m_listFont), TRUE);
@@ -1794,6 +1795,7 @@ void MacFinderWindow::SetupListViewColumns(int paneIdx, bool force) {
     }
 
     if (HWND hdr = ListView_GetHeader(pane.list)) {
+        macui::InstallResizeBorderPassThrough(hdr, m_hwnd);
         for (int i = 0; i < 4; i++) {
             HDITEMW hdi{};
             hdi.mask = HDI_FORMAT;
@@ -3220,6 +3222,8 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             float dipX = macui::PxToDip(pt.x, m_dpiScale);
             float dipY = macui::PxToDip(pt.y, m_dpiScale);
             if (dipY < kTitlebarH && HitTestChrome(dipX, dipY).kind == ChromeHitKind::None) return HTCAPTION;
+            if (dipX <= kSidebarW && dipY >= kTopChromeH &&
+                HitTestChrome(dipX, dipY).kind == ChromeHitKind::None) return HTCAPTION;
             return HTCLIENT;
         }
         case WM_ACTIVATE:

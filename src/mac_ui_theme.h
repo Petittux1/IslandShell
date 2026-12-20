@@ -462,6 +462,45 @@ inline LRESULT CALLBACK DarkListViewHeaderSubclassProc(
     return DefSubclassProc(hWnd, uMsg, wParam, lParam);
 }
 
+inline LRESULT CALLBACK ResizeBorderPassThroughSubclassProc(
+    HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam,
+    UINT_PTR uIdSubclass, DWORD_PTR dwRefData) {
+    if (uMsg == WM_NCHITTEST) {
+        HWND topWnd = reinterpret_cast<HWND>(dwRefData);
+        if (topWnd && IsWindow(topWnd) && !IsZoomed(topWnd)) {
+            POINT pt{
+                static_cast<int>(static_cast<short>(LOWORD(lParam))),
+                static_cast<int>(static_cast<short>(HIWORD(lParam)))
+            };
+            RECT wr{};
+            if (GetWindowRect(topWnd, &wr)) {
+                const int b = DipToPx(7.0f, GetWindowDpiScale(topWnd));
+                if (pt.x < wr.left + b || pt.x >= wr.right - b ||
+                    pt.y < wr.top + b || pt.y >= wr.bottom - b) {
+                    return HTTRANSPARENT;
+                }
+            }
+        }
+    } else if (uMsg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hWnd, ResizeBorderPassThroughSubclassProc, uIdSubclass);
+    }
+    return DefSubclassProc(hWnd, uMsg, wParam, lParam);
+}
+
+inline void InstallResizeBorderPassThrough(HWND child, HWND topWindow) {
+    if (!child || !topWindow) return;
+    constexpr UINT_PTR kResizePassThroughId = 0x4D414352;
+    SetWindowSubclass(child, ResizeBorderPassThroughSubclassProc,
+                      kResizePassThroughId, reinterpret_cast<DWORD_PTR>(topWindow));
+    WCHAR cls[32]{};
+    if (GetClassNameW(child, cls, ARRAYSIZE(cls)) > 0 && _wcsicmp(cls, WC_LISTVIEWW) == 0) {
+        if (HWND hdr = ListView_GetHeader(child)) {
+            SetWindowSubclass(hdr, ResizeBorderPassThroughSubclassProc,
+                              kResizePassThroughId, reinterpret_cast<DWORD_PTR>(topWindow));
+        }
+    }
+}
+
 inline void StyleDarkListView(HWND lv) {
     if (!lv) return;
     if (HMODULE ux = GetModuleHandleW(L"uxtheme.dll")) {

@@ -226,6 +226,7 @@ void MacMonitorWindow::CreateChildControls() {
             }
         }
     }
+    macui::InstallResizeBorderPassThrough(m_procList, m_hwnd);
 
     // Startup apps ListView
     m_startupList = CreateWindowExW(
@@ -250,6 +251,7 @@ void MacMonitorWindow::CreateChildControls() {
         lvc.iSubItem = i;
         ListView_InsertColumn(m_startupList, i, &lvc);
     }
+    macui::InstallResizeBorderPassThrough(m_startupList, m_hwnd);
 
     int fontPx = -macui::DipToPx(13.0f, m_dpiScale);
     m_editFont = CreateFontW(fontPx, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
@@ -1439,6 +1441,9 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             float dipX = macui::PxToDip(pt.x, m_dpiScale);
             float dipY = macui::PxToDip(pt.y, m_dpiScale);
             if (dipY < kTitlebarH) {
+                if (HitTest(dipX, dipY).kind == HitKind::None) return HTCAPTION;
+            }
+            if (m_tab == MonitorTab::Performance && dipX <= kRailW && dipY >= kTitlebarH) {
                 if (HitTest(dipX, dipY).kind == HitKind::None) return HTCAPTION;
             }
             return HTCLIENT;

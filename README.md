@@ -1,4 +1,4 @@
-# Mac Island & Dock Standalone
+﻿# Mac Island & Dock Standalone
 
 A lightweight, native **C++23 + Win32 / Direct2D** standalone macOS-inspired desktop shell and dark **Liquid Glass** system suite for **Windows 11 (x64)**.
 
@@ -44,7 +44,7 @@ This repository cleanly separates **adapted upstream components** from **origina
 ## Quick Setup (Prebuilt Release — Recommended)
 
 ### 1. Download and Extract
-1. Go to the [Releases](https://github.com/Petittux1/mac-island-dock-standalone/releases) page and download `MacIslandDock-Standalone-v2.7.0-win64.zip`.
+1. Go to the [Releases](https://github.com/Petittux1/mac-island-dock-standalone/releases) page and download `MacIslandDock-Standalone-v2.7.1-win64.zip`.
 2. Extract it to a permanent folder (for example `C:\Tools\MacIslandDock\`). You should have:
    - `MacIslandDock.exe`
    - `MacIslandLauncher.exe`
