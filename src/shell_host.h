@@ -36,7 +36,9 @@ class ShellHost {
     void ToggleDesktop();
     void CycleKeyboardLayout(bool backwards);
     void AdjustSystemVolume(int action);
-    void SyncWallpaperWindows();
+    void SyncWallpaperWindows(bool forceRebuild = false);
+    void ScheduleDisplayLayoutSync(bool forceRebuild = true);
+    uint64_t ComputeMonitorLayoutSignature() const;
     void DestroyWallpaperWindows();
     void ReleaseWallpaperCache();
     bool EnsureWallpaperLoaded();
@@ -88,6 +90,8 @@ class ShellHost {
     int m_wpTile = 0;
     COLORREF m_wpBgColor = RGB(18, 20, 26);
     bool m_wpSolidOnly = false;
+    uint64_t m_wpLayoutSig = 0;
+    bool m_pendingForceSync = false;
     UINT m_msgWallpaperChanged = 0;
     HANDLE m_wpWatchStopEvent = nullptr;
     std::thread m_wpWatchThread;

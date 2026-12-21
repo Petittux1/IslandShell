@@ -29,6 +29,8 @@ std::atomic<bool> g_altTabSwitching{false};
 constexpr UINT_PTR kTrayBroadcastTimerId = 1;
 constexpr UINT_PTR kWallpaperReloadTimerId = 2;
 constexpr UINT_PTR kWallpaperFollowupTimerId = 3;
+constexpr UINT_PTR kDisplaySyncTimerId = 4;
+constexpr UINT_PTR kDisplaySyncFollowupTimerId = 5;
 constexpr UINT WM_APP_OPEN_START = WM_APP + 211;
 constexpr UINT WM_APP_ALTTAB_STEP = WM_APP + 212;
 constexpr UINT WM_APP_ALTTAB_DONE = WM_APP + 213;
@@ -550,7 +552,7 @@ void ShellHost::DestroyWallpaperWindows() {
     m_monitorLayouts.clear();
 }
 
-void ShellHost::SyncWallpaperWindows() {
+uint64_t ShellHost::ComputeMonitorLayoutSignature() const {
     std::vector<WallpaperMonitorLayout> current;
     EnumDisplayMonitors(
         nullptr, nullptr,
@@ -571,7 +573,57 @@ void ShellHost::SyncWallpaperWindows() {
         },
         reinterpret_cast<LPARAM>(&current));
 
-    if (!m_wallpaperWnds.empty() && current.size() == m_monitorLayouts.size()) {
+    uint64_t hash = 14695981039346656037ULL;
+    auto mix = [&hash](uint64_t v) {
+        hash ^= v;
+        hash *= 1099511628211ULL;
+    };
+    mix(static_cast<uint64_t>(current.size()));
+    for (const auto& m : current) {
+        mix(static_cast<uint64_t>(static_cast<uint32_t>(m.rect.left)));
+        mix(static_cast<uint64_t>(static_cast<uint32_t>(m.rect.top)));
+        mix(static_cast<uint64_t>(static_cast<uint32_t>(m.rect.right)));
+        mix(static_cast<uint64_t>(static_cast<uint32_t>(m.rect.bottom)));
+        mix(static_cast<uint64_t>(m.dpi));
+        mix(m.primary ? 1ULL : 0ULL);
+    }
+    return hash;
+}
+
+void ShellHost::ScheduleDisplayLayoutSync(bool forceRebuild) {
+    if (forceRebuild) {
+        m_pendingForceSync = true;
+    }
+    if (m_trayWnd && IsWindow(m_trayWnd)) {
+        SetTimer(m_trayWnd, kDisplaySyncTimerId, 150, nullptr);
+        SetTimer(m_trayWnd, kDisplaySyncFollowupTimerId, 650, nullptr);
+    } else {
+        SyncWallpaperWindows(forceRebuild);
+    }
+}
+
+void ShellHost::SyncWallpaperWindows(bool forceRebuild) {
+    std::vector<WallpaperMonitorLayout> current;
+    EnumDisplayMonitors(
+        nullptr, nullptr,
+        [](HMONITOR hMon, HDC, LPRECT rc, LPARAM lp) -> BOOL {
+            if (!rc) return TRUE;
+            int w = rc->right - rc->left;
+            int h = rc->bottom - rc->top;
+            if (w <= 0 || h <= 0) return TRUE;
+            auto* out = reinterpret_cast<std::vector<WallpaperMonitorLayout>*>(lp);
+            UINT dx = 96, dy = 96;
+            if (FAILED(GetDpiForMonitor(hMon, MDT_EFFECTIVE_DPI, &dx, &dy)) || dx == 0) {
+                dx = 96;
+            }
+            MONITORINFO mi{sizeof(mi)};
+            bool isPrimary = (GetMonitorInfoW(hMon, &mi) && (mi.dwFlags & MONITORINFOF_PRIMARY));
+            out->push_back(WallpaperMonitorLayout{hMon, *rc, dx, isPrimary});
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&current));
+
+    if (!forceRebuild && !m_wallpaperWnds.empty() && current.size() == m_monitorLayouts.size()) {
         bool same = true;
         for (size_t i = 0; i < current.size(); i++) {
             const auto& a = current[i];
@@ -625,6 +677,7 @@ void ShellHost::SyncWallpaperWindows() {
         }
     }
     m_monitorLayouts = std::move(current);
+    m_wpLayoutSig = ComputeMonitorLayoutSignature();
 
     HWND target = primaryHwnd ? primaryHwnd : fallbackHwnd;
     float targetDpi = primaryHwnd ? primaryDpi : fallbackDpi;
@@ -836,6 +889,12 @@ bool ShellHost::EnsureWallpaperLoaded() {
 }
 
 void ShellHost::ReloadWallpaperNow(bool force) {
+    const uint64_t layoutSig = ComputeMonitorLayoutSignature();
+    if (layoutSig != m_wpLayoutSig) {
+        SyncWallpaperWindows(true);
+        return;
+    }
+
     std::wstring wpPath;
     FILETIME mtime{};
     ULONGLONG size = 0;
@@ -847,6 +906,7 @@ void ShellHost::ReloadWallpaperNow(bool force) {
 
     const bool sameMeta =
         !force &&
+        (layoutSig == m_wpLayoutSig) &&
         (solidOnly == m_wpSolidOnly) &&
         (bgColor == m_wpBgColor) &&
         (style == m_wpStyle) &&
@@ -1431,10 +1491,14 @@ LRESULT CALLBACK ShellHost::TrayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
             self->AdjustSystemVolume(static_cast<int>(wParam));
             return 0;
         case WM_APP_SYNC_WALLPAPER:
-            self->SyncWallpaperWindows();
+            self->SyncWallpaperWindows(wParam != 0);
             return 0;
         case WM_APP_RELOAD_WALLPAPER:
             self->ScheduleWallpaperReload();
+            return 0;
+        case WM_DISPLAYCHANGE:
+        case WM_DPICHANGED:
+            self->ScheduleDisplayLayoutSync(true);
             return 0;
         case WM_SETTINGCHANGE:
             if (IsWallpaperSettingChange(wParam, lParam)) {
@@ -1450,6 +1514,18 @@ LRESULT CALLBACK ShellHost::TrayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
             if (wParam == kWallpaperReloadTimerId || wParam == kWallpaperFollowupTimerId) {
                 KillTimer(hWnd, wParam);
                 self->ReloadWallpaperNow(false);
+                return 0;
+            }
+            if (wParam == kDisplaySyncTimerId) {
+                KillTimer(hWnd, kDisplaySyncTimerId);
+                bool force = self->m_pendingForceSync;
+                self->m_pendingForceSync = false;
+                self->SyncWallpaperWindows(force);
+                return 0;
+            }
+            if (wParam == kDisplaySyncFollowupTimerId) {
+                KillTimer(hWnd, kDisplaySyncFollowupTimerId);
+                self->SyncWallpaperWindows(true);
                 return 0;
             }
             break;
@@ -1555,21 +1631,13 @@ LRESULT CALLBACK ShellHost::WallpaperWndProc(HWND hWnd, UINT msg, WPARAM wParam,
             return 0;
         }
         case WM_SIZE:
-            if (msg == self->m_msgWallpaperChanged && self->m_msgWallpaperChanged) {
-        self->ReloadWallpaperNow(true);
-        return 0;
-    }
-
-    if (hWnd == self->m_primaryWallpaperWnd) {
+            if (hWnd == self->m_primaryWallpaperWnd) {
                 self->m_desktopIcons.Resize();
             }
             return 0;
         case WM_DPICHANGED:
-            return 0;
         case WM_DISPLAYCHANGE:
-            if (!self->m_wallpaperWnds.empty() && hWnd == self->m_wallpaperWnds[0] && self->m_trayWnd) {
-                PostMessageW(self->m_trayWnd, WM_APP_SYNC_WALLPAPER, 0, 0);
-            }
+            self->ScheduleDisplayLayoutSync(true);
             return 0;
         case WM_SETTINGCHANGE:
             if (IsWallpaperSettingChange(wParam, lParam)) {
