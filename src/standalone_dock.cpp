@@ -104,6 +104,30 @@ std::wstring ResolveSiblingActivityMonitor() {
     return ResolveSiblingExe(L"MacActivityMonitor.exe");
 }
 
+std::wstring ResolveWindowsExplorerPath() {
+    WCHAR winDir[MAX_PATH]{};
+    UINT n = GetWindowsDirectoryW(winDir, ARRAYSIZE(winDir));
+    if (n > 0 && n < ARRAYSIZE(winDir)) {
+        std::wstring p = std::wstring(winDir) + L"\\explorer.exe";
+        if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            return p;
+        }
+    }
+    return L"explorer.exe";
+}
+
+std::wstring ResolveSystemTaskmgrPath() {
+    WCHAR sysDir[MAX_PATH]{};
+    UINT n = GetSystemDirectoryW(sysDir, ARRAYSIZE(sysDir));
+    if (n > 0 && n < ARRAYSIZE(sysDir)) {
+        std::wstring p = std::wstring(sysDir) + L"\\Taskmgr.exe";
+        if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            return p;
+        }
+    }
+    return L"Taskmgr.exe";
+}
+
 std::wstring StripExeExt(const std::wstring& name) {
     if (name.size() > 4 && _wcsicmp(name.c_str() + name.size() - 4, L".exe") == 0) {
         return name.substr(0, name.size() - 4);
@@ -1168,13 +1192,14 @@ void StandaloneDock::RebuildItems() {
     }
 
     auto addLeadingSystemShortcut = [&](PCWSTR key, const std::wstring& name,
-                                        const std::wstring& exePath, PCWSTR matchExeName) {
+                                        const std::wstring& exePath, PCWSTR matchExeName,
+                                        const std::wstring& iconPathOverride = {}) {
         if (exePath.empty()) return;
         DockItem di;
         di.key = key;
         di.name = name;
         di.target = exePath;
-        di.iconPath = exePath;
+        di.iconPath = iconPathOverride.empty() ? exePath : iconPathOverride;
         di.isPinned = true;
         di.isSystemShortcut = true;
         for (size_t i = 0; i < ctx.list.size(); i++) {
@@ -1199,14 +1224,16 @@ void StandaloneDock::RebuildItems() {
             L"__sys_finder__",
             maci18n::Pick(uiLang, L"Finder", L"Finder", L"\u8bbf\u8fbe"),
             ResolveSiblingMacFinder(),
-            L"macfinder.exe");
+            L"macfinder.exe",
+            ResolveWindowsExplorerPath());
     }
     if (m_cfg.showTaskManager && !hasTaskMgrPin) {
         addLeadingSystemShortcut(
             L"__sys_taskmgr__",
             maci18n::Pick(uiLang, L"Activity Monitor", L"Moniteur d'activit\u00e9", L"\u6d3b\u52a8\u76d1\u89c6\u5668"),
             ResolveSiblingActivityMonitor(),
-            L"macactivitymonitor.exe");
+            L"macactivitymonitor.exe",
+            ResolveSystemTaskmgrPath());
     }
 
     // Pass 1: exact key match & directory-scoped match (prevents cross-app stealing)
@@ -1591,6 +1618,7 @@ bool StandaloneDock::EnsureSwapChain(int width, int height) {
 
 HICON StandaloneDock::ExtractItemHicon(const DockItem& item, int pxSize, bool* outIsFallback) {
     if (outIsFallback) *outIsFallback = false;
+    int reqPx = m_cfg.squircleIcons ? 256 : pxSize;
     if (item.isRecycleBin) {
         SHQUERYRBINFO rbInfo{sizeof(rbInfo)};
         bool hasItems = SUCCEEDED(SHQueryRecycleBinW(nullptr, &rbInfo)) && rbInfo.i64NumItems > 0;
@@ -1611,6 +1639,18 @@ HICON StandaloneDock::ExtractItemHicon(const DockItem& item, int pxSize, bool* o
                 }
             }
         }
+        WCHAR sysDir[MAX_PATH]{};
+        UINT sysLen = GetSystemDirectoryW(sysDir, ARRAYSIZE(sysDir));
+        if (sysLen > 0 && sysLen < ARRAYSIZE(sysDir)) {
+            std::wstring imageres = std::wstring(sysDir) + L"\\imageres.dll";
+            HICON hIcon = nullptr;
+            UINT id = 0;
+            const int resId = hasItems ? -54 : -55;
+            if (PrivateExtractIconsW(imageres.c_str(), resId, reqPx, reqPx,
+                                     &hIcon, &id, 1, LR_LOADFROMFILE) > 0 && hIcon) {
+                return hIcon;
+            }
+        }
         SHSTOCKICONINFO siiIcon{sizeof(siiIcon)};
         if (SUCCEEDED(SHGetStockIconInfo(siid, SHGSI_ICON | SHGSI_LARGEICON, &siiIcon)) && siiIcon.hIcon) {
             return siiIcon.hIcon;
@@ -1618,7 +1658,6 @@ HICON StandaloneDock::ExtractItemHicon(const DockItem& item, int pxSize, bool* o
         if (outIsFallback) *outIsFallback = true;
         return LoadIconW(nullptr, IDI_APPLICATION);
     }
-    int reqPx = m_cfg.squircleIcons ? 256 : pxSize;
 
     auto extractFromPath = [&](const std::wstring& path, int iconIdx) -> HICON {
         if (!FileExistsW(path)) return nullptr;
@@ -1664,6 +1703,16 @@ HICON StandaloneDock::ExtractItemHicon(const DockItem& item, int pxSize, bool* o
         if (!h) h = reinterpret_cast<HICON>(GetClassLongPtrW(w, GCLP_HICON));
         if (!h) h = reinterpret_cast<HICON>(SendMessageW(w, WM_GETICON, ICON_SMALL2, 0));
         if (h) return CopyIcon(h);
+    }
+    const std::wstring targetFile = ToLower(FileNameFromPath(item.target));
+    if (targetFile == L"macfinder.exe") {
+        if (HICON h = extractFromPath(ResolveWindowsExplorerPath(), 0)) {
+            return h;
+        }
+    } else if (targetFile == L"macactivitymonitor.exe") {
+        if (HICON h = extractFromPath(ResolveSystemTaskmgrPath(), 0)) {
+            return h;
+        }
     }
     if (outIsFallback) *outIsFallback = true;
     return LoadIconW(nullptr, IDI_APPLICATION);
