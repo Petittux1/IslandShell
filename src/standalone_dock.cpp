@@ -81,19 +81,27 @@ std::wstring FileNameFromPath(const std::wstring& path) {
     return pos == std::wstring::npos ? path : path.substr(pos + 1);
 }
 
-std::wstring ResolveSiblingMacFinder() {
+std::wstring ResolveSiblingExe(PCWSTR exeName) {
     WCHAR mod[MAX_PATH]{};
     DWORD n = GetModuleFileNameW(nullptr, mod, ARRAYSIZE(mod));
     if (n > 0 && n < ARRAYSIZE(mod)) {
         if (WCHAR* slash = wcsrchr(mod, L'\\')) {
             *(slash + 1) = L'\0';
-            std::wstring cand = std::wstring(mod) + L"MacFinder.exe";
+            std::wstring cand = std::wstring(mod) + exeName;
             if (GetFileAttributesW(cand.c_str()) != INVALID_FILE_ATTRIBUTES) {
                 return cand;
             }
         }
     }
     return L"";
+}
+
+std::wstring ResolveSiblingMacFinder() {
+    return ResolveSiblingExe(L"MacFinder.exe");
+}
+
+std::wstring ResolveSiblingActivityMonitor() {
+    return ResolveSiblingExe(L"MacActivityMonitor.exe");
 }
 
 std::wstring StripExeExt(const std::wstring& name) {
@@ -809,6 +817,9 @@ void StandaloneDock::LoadSettings() {
     m_cfg.fullscreenGuard = WhShim_GetSettingInt(L"hiding.fullscreenGuard", 1) != 0;
     m_cfg.locked = WhShim_GetSettingInt(L"dock.locked", 0) != 0;
     m_cfg.squircleIcons = WhShim_GetSettingInt(L"dock.squircleIcons", 1) != 0;
+    m_cfg.showFinder = WhShim_GetSettingInt(L"dock.showFinder", 1) != 0;
+    m_cfg.showTaskManager = WhShim_GetSettingInt(L"dock.showTaskManager", 0) != 0;
+    m_cfg.showRecycleBin = WhShim_GetSettingInt(L"dock.showRecycleBin", 0) != 0;
 }
 
 void StandaloneDock::LoadOrImportPins() {
@@ -1144,6 +1155,60 @@ void StandaloneDock::RebuildItems() {
     }
 
     std::vector<bool> winMatched(ctx.list.size(), false);
+    const maci18n::UiLang uiLang = maci18n::GetUiLang();
+    bool hasFinderPin = false;
+    bool hasTaskMgrPin = false;
+    for (const auto& st : pinStates) {
+        if (st.isExplorerPin || st.pinFile == L"macfinder.exe") {
+            hasFinderPin = true;
+        }
+        if (st.pinFile == L"macactivitymonitor.exe") {
+            hasTaskMgrPin = true;
+        }
+    }
+
+    auto addLeadingSystemShortcut = [&](PCWSTR key, const std::wstring& name,
+                                        const std::wstring& exePath, PCWSTR matchExeName) {
+        if (exePath.empty()) return;
+        DockItem di;
+        di.key = key;
+        di.name = name;
+        di.target = exePath;
+        di.iconPath = exePath;
+        di.isPinned = true;
+        di.isSystemShortcut = true;
+        for (size_t i = 0; i < ctx.list.size(); i++) {
+            if (winMatched[i]) continue;
+            std::wstring winFile = ToLower(FileNameFromPath(ctx.list[i].exePath));
+            if (winFile == matchExeName) {
+                di.windows.push_back(ctx.list[i].hwnd);
+                winMatched[i] = true;
+            }
+        }
+        di.isActive = !di.windows.empty();
+        if (auto it = prevAnim.find(di.key); it != prevAnim.end()) {
+            di.currentScale = it->second.scale;
+            di.bounceStart = it->second.bounce;
+            di.slideOffsetX = it->second.slide;
+        }
+        m_items.push_back(std::move(di));
+    };
+
+    if (m_cfg.showFinder && !hasFinderPin) {
+        addLeadingSystemShortcut(
+            L"__sys_finder__",
+            maci18n::Pick(uiLang, L"Finder", L"Finder", L"\u8bbf\u8fbe"),
+            ResolveSiblingMacFinder(),
+            L"macfinder.exe");
+    }
+    if (m_cfg.showTaskManager && !hasTaskMgrPin) {
+        addLeadingSystemShortcut(
+            L"__sys_taskmgr__",
+            maci18n::Pick(uiLang, L"Activity Monitor", L"Moniteur d'activit\u00e9", L"\u6d3b\u52a8\u76d1\u89c6\u5668"),
+            ResolveSiblingActivityMonitor(),
+            L"macactivitymonitor.exe");
+    }
+
     // Pass 1: exact key match & directory-scoped match (prevents cross-app stealing)
     for (size_t p = 0; p < m_pins.size(); p++) {
         auto& st = pinStates[p];
@@ -1308,6 +1373,26 @@ void StandaloneDock::RebuildItems() {
     });
     for (auto& di : unpinned) {
         m_items.push_back(std::move(di));
+    }
+
+    if (m_cfg.showRecycleBin) {
+        DockItem rb;
+        rb.key = L"__sys_recyclebin__";
+        rb.name = maci18n::Pick(uiLang, L"Recycle Bin", L"Corbeille", L"\u56de\u6536\u7ad9");
+        rb.target = ResolveSiblingMacFinder();
+        if (rb.target.empty()) {
+            rb.target = L"explorer.exe";
+        }
+        rb.args = L"shell:RecycleBinFolder";
+        rb.isPinned = false;
+        rb.isSystemShortcut = true;
+        rb.isRecycleBin = true;
+        if (auto it = prevAnim.find(rb.key); it != prevAnim.end()) {
+            rb.currentScale = it->second.scale;
+            rb.bounceStart = it->second.bounce;
+            rb.slideOffsetX = it->second.slide;
+        }
+        m_items.push_back(std::move(rb));
     }
 }
 
@@ -1506,6 +1591,33 @@ bool StandaloneDock::EnsureSwapChain(int width, int height) {
 
 HICON StandaloneDock::ExtractItemHicon(const DockItem& item, int pxSize, bool* outIsFallback) {
     if (outIsFallback) *outIsFallback = false;
+    if (item.isRecycleBin) {
+        SHQUERYRBINFO rbInfo{sizeof(rbInfo)};
+        bool hasItems = SUCCEEDED(SHQueryRecycleBinW(nullptr, &rbInfo)) && rbInfo.i64NumItems > 0;
+        SHSTOCKICONID siid = hasItems ? SIID_RECYCLERFULL : SIID_RECYCLER;
+        SHSTOCKICONINFO sii{sizeof(sii)};
+        if (SUCCEEDED(SHGetStockIconInfo(siid, SHGSI_SYSICONINDEX, &sii))) {
+            HICON hIcon = nullptr;
+            ComPtr<IImageList> sysIl;
+            if (SUCCEEDED(SHGetImageList(0x4 /*SHIL_JUMBO*/, IID_PPV_ARGS(&sysIl))) && sysIl) {
+                if (SUCCEEDED(sysIl->GetIcon(sii.iSysImageIndex, ILD_TRANSPARENT, &hIcon)) && hIcon) {
+                    return hIcon;
+                }
+            }
+            ComPtr<IImageList> extraIl;
+            if (SUCCEEDED(SHGetImageList(0x2 /*SHIL_EXTRALARGE*/, IID_PPV_ARGS(&extraIl))) && extraIl) {
+                if (SUCCEEDED(extraIl->GetIcon(sii.iSysImageIndex, ILD_TRANSPARENT, &hIcon)) && hIcon) {
+                    return hIcon;
+                }
+            }
+        }
+        SHSTOCKICONINFO siiIcon{sizeof(siiIcon)};
+        if (SUCCEEDED(SHGetStockIconInfo(siid, SHGSI_ICON | SHGSI_LARGEICON, &siiIcon)) && siiIcon.hIcon) {
+            return siiIcon.hIcon;
+        }
+        if (outIsFallback) *outIsFallback = true;
+        return LoadIconW(nullptr, IDI_APPLICATION);
+    }
     int reqPx = m_cfg.squircleIcons ? 256 : pxSize;
 
     auto extractFromPath = [&](const std::wstring& path, int iconIdx) -> HICON {
@@ -2755,7 +2867,8 @@ void StandaloneDock::OnLButtonDown(int x, int y) {
 
     if (m_cfg.locked) return;
     int idx = HitTestItem(x, y);
-    if (idx < 0 || idx >= static_cast<int>(m_items.size()) || m_items[idx].isStartButton) {
+    if (idx < 0 || idx >= static_cast<int>(m_items.size()) ||
+        m_items[idx].isStartButton || m_items[idx].isSystemShortcut) {
         return;
     }
 
@@ -2777,10 +2890,14 @@ void StandaloneDock::UpdateDragPosition(int x) {
     m_dragCursorDipX = x / m_dpiScale;
     float dragCenterX = m_dragCursorDipX + m_dragGrabOffsetX;
 
-    int firstPinIdx = (!m_items.empty() && m_items[0].isStartButton) ? 1 : 0;
+    int firstPinIdx = 0;
+    while (firstPinIdx < static_cast<int>(m_items.size()) &&
+           (m_items[firstPinIdx].isStartButton || m_items[firstPinIdx].isSystemShortcut)) {
+        firstPinIdx++;
+    }
     int pinnedCount = 0;
     for (int i = firstPinIdx; i < static_cast<int>(m_items.size()); i++) {
-        if (m_items[i].isPinned) pinnedCount++;
+        if (m_items[i].isPinned && !m_items[i].isSystemShortcut) pinnedCount++;
     }
     int lastPinIdx = firstPinIdx + pinnedCount - 1;
 
@@ -2852,6 +2969,9 @@ void StandaloneDock::UpdateDragPosition(int x) {
             }
         }
         secEnd = static_cast<int>(m_items.size()) - 1;
+        while (secEnd >= secStart && m_items[secEnd].isSystemShortcut) {
+            secEnd--;
+        }
     }
 
     while (m_dragItemIdx > secStart && dragCenterX < m_items[m_dragItemIdx - 1].centerX) {
@@ -2883,7 +3003,7 @@ void StandaloneDock::CommitDragOrder() {
     std::vector<DockPin> newPins;
     std::vector<std::wstring> newRunning;
     for (const auto& item : m_items) {
-        if (item.isStartButton) continue;
+        if (item.isStartButton || item.isSystemShortcut) continue;
         if (item.isPinned) {
             DockPin pin;
             pin.name = item.name;
@@ -3050,6 +3170,8 @@ void StandaloneDock::OnRightClick(int x, int y) {
         kCmdAutoHide = 4,
         kCmdLockDock = 8,
         kCmdSquircleIcons = 9,
+        kCmdEmptyRecycleBin = 10,
+        kCmdHideSystemShortcut = 11,
         kCmdReload = 5,
         kCmdQuit = 6
     };
@@ -3059,20 +3181,51 @@ void StandaloneDock::OnRightClick(int x, int y) {
     if (idx >= 0 && idx < static_cast<int>(m_items.size()) && !m_items[idx].isStartButton) {
         const auto& item = m_items[idx];
         items.push_back({kCmdLaunch, item.name, L"", false, true, false, true, false});
-        items.push_back({kCmdLaunchAdmin, maci18n::Pick(
-            lang,
-            L"Run as administrator",
-            L"Ex\u00e9cuter en tant qu'administrateur",
-            L"\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u8fd0\u884c")});
-        items.push_back({kCmdTogglePin, item.isPinned
-            ? maci18n::Pick(lang, L"Unpin from Dock", L"D\u00e9tacher du Dock", L"\u4ece\u7a0b\u5e8f\u575e\u53d6\u6d88\u56fa\u5b9a")
-            : maci18n::Pick(lang, L"Pin to Dock", L"\u00c9pingler au Dock", L"\u56fa\u5b9a\u5230\u7a0b\u5e8f\u575e")});
-        if (!item.windows.empty()) {
-            items.push_back({kCmdCloseAll, maci18n::Pick(
+        if (item.isRecycleBin) {
+            items.push_back({kCmdEmptyRecycleBin, maci18n::Pick(
                 lang,
-                L"Close window",
-                L"Fermer la fen\u00eatre",
-                L"\u5173\u95ed\u7a97\u53e3"), L"", false, true, false, false, true});
+                L"Empty Recycle Bin",
+                L"Vider la corbeille",
+                L"\u6e05\u7a7a\u56de\u6536\u7ad9"), L"", false, true, false, false, true});
+            items.push_back({kCmdHideSystemShortcut, maci18n::Pick(
+                lang,
+                L"Remove from Dock",
+                L"Retirer du Dock",
+                L"\u4ece\u7a0b\u5e8f\u575e\u79fb\u9664")});
+        } else if (item.isSystemShortcut) {
+            items.push_back({kCmdLaunchAdmin, maci18n::Pick(
+                lang,
+                L"Run as administrator",
+                L"Ex\u00e9cuter en tant qu'administrateur",
+                L"\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u8fd0\u884c")});
+            if (!item.windows.empty()) {
+                items.push_back({kCmdCloseAll, maci18n::Pick(
+                    lang,
+                    L"Close window",
+                    L"Fermer la fen\u00eatre",
+                    L"\u5173\u95ed\u7a97\u53e3"), L"", false, true, false, false, true});
+            }
+            items.push_back({kCmdHideSystemShortcut, maci18n::Pick(
+                lang,
+                L"Remove from Dock",
+                L"Retirer du Dock",
+                L"\u4ece\u7a0b\u5e8f\u575e\u79fb\u9664")});
+        } else {
+            items.push_back({kCmdLaunchAdmin, maci18n::Pick(
+                lang,
+                L"Run as administrator",
+                L"Ex\u00e9cuter en tant qu'administrateur",
+                L"\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u8fd0\u884c")});
+            items.push_back({kCmdTogglePin, item.isPinned
+                ? maci18n::Pick(lang, L"Unpin from Dock", L"D\u00e9tacher du Dock", L"\u4ece\u7a0b\u5e8f\u575e\u53d6\u6d88\u56fa\u5b9a")
+                : maci18n::Pick(lang, L"Pin to Dock", L"\u00c9pingler au Dock", L"\u56fa\u5b9a\u5230\u7a0b\u5e8f\u575e")});
+            if (!item.windows.empty()) {
+                items.push_back({kCmdCloseAll, maci18n::Pick(
+                    lang,
+                    L"Close window",
+                    L"Fermer la fen\u00eatre",
+                    L"\u5173\u95ed\u7a97\u53e3"), L"", false, true, false, false, true});
+            }
         }
         items.push_back({0, L"", L"", true});
     }
@@ -3199,6 +3352,26 @@ void StandaloneDock::OnRightClick(int x, int y) {
             if (m_gfx) m_gfx->iconCache.clear();
             StartAnimTimer();
             UpdateGeometryAndRender(false);
+            break;
+        case kCmdEmptyRecycleBin:
+            SHEmptyRecycleBinW(m_hwnd, nullptr, 0);
+            if (m_gfx) {
+                m_gfx->iconCache.erase(L"__sys_recyclebin__");
+            }
+            UpdateGeometryAndRender(true);
+            break;
+        case kCmdHideSystemShortcut:
+            if (idx >= 0 && idx < static_cast<int>(m_items.size())) {
+                const auto& key = m_items[idx].key;
+                if (key == L"__sys_finder__") {
+                    WhShim_SetSettingInt(L"dock.showFinder", 0);
+                } else if (key == L"__sys_taskmgr__") {
+                    WhShim_SetSettingInt(L"dock.showTaskManager", 0);
+                } else if (key == L"__sys_recyclebin__") {
+                    WhShim_SetSettingInt(L"dock.showRecycleBin", 0);
+                }
+                ReloadSettings();
+            }
             break;
         case kCmdReload:
             StandaloneIslandReloadSettings();

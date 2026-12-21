@@ -43,6 +43,8 @@ class StandaloneDock {
         std::wstring matchExe;
         std::wstring aumid;
         bool isStartButton = false;
+        bool isSystemShortcut = false;
+        bool isRecycleBin = false;
         bool isPinned = false;
         bool isActive = false;
         std::vector<HWND> windows;
@@ -76,6 +78,9 @@ class StandaloneDock {
         bool fullscreenGuard = true;
         bool locked = false;
         bool squircleIcons = true;
+        bool showFinder = true;
+        bool showTaskManager = false;
+        bool showRecycleBin = false;
     };
 
     void LoadSettings();
