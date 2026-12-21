@@ -2586,6 +2586,364 @@ new_set_lang = (
 )
 text = replace_exact(text, old_set_lang, new_set_lang, "SetTextLanguage_Broadcast")
 
+# 6e. Yield Island & TrayListPanel topmost Z-order when opening a tray app context menu
+#     (MacIslandDock.exe runs with uiAccess="true" / ZBID_UIACCESS, which otherwise stays
+#     composited above normal apps' #32768 / WS_EX_TOPMOST tray menus in ZBID_DESKTOP.)
+text = replace_exact(
+    text,
+    f"    void FollowOwner();{nl}",
+    f"    void FollowOwner();{nl}"
+    f"    void DemoteNotTopmost();{nl}"
+    f"    void RestoreTopmost();{nl}",
+    "GlassLayer_YieldDecl"
+)
+
+text = replace_exact(
+    text,
+    f"void GlassLayer::FollowOwner() {{{nl}"
+    f"    if (m_visible && m_hwnd && m_owner &&{nl}"
+    f"        GetWindow(m_owner, GW_HWNDNEXT) != m_hwnd) {{{nl}"
+    f"        SetWindowPos(m_hwnd, m_owner, 0, 0, 0, 0,{nl}"
+    f"                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);{nl}"
+    f"    }}{nl}"
+    f"}}",
+    f"void GlassLayer::FollowOwner() {{{nl}"
+    f"    if (m_visible && m_hwnd && m_owner &&{nl}"
+    f"        GetWindow(m_owner, GW_HWNDNEXT) != m_hwnd) {{{nl}"
+    f"        SetWindowPos(m_hwnd, m_owner, 0, 0, 0, 0,{nl}"
+    f"                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);{nl}"
+    f"    }}{nl}"
+    f"}}{nl}{nl}"
+    f"void GlassLayer::DemoteNotTopmost() {{{nl}"
+    f"    if (m_visible && m_hwnd) {{{nl}"
+    f"        SetWindowPos(m_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,{nl}"
+    f"                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);{nl}"
+    f"        FollowOwner();{nl}"
+    f"    }}{nl}"
+    f"}}{nl}{nl}"
+    f"void GlassLayer::RestoreTopmost() {{{nl}"
+    f"    if (m_visible && m_hwnd) {{{nl}"
+    f"        SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0,{nl}"
+    f"                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);{nl}"
+    f"        FollowOwner();{nl}"
+    f"    }}{nl}"
+    f"}}",
+    "GlassLayer_YieldImpl"
+)
+
+text = replace_exact(
+    text,
+    f"    int m_raiseTicks = 0;{nl}",
+    f"    int m_raiseTicks = 0;{nl}"
+    f"    static constexpr UINT_PTR kTrayMenuYieldTimerId = 99;{nl}"
+    f"    bool m_yieldedForTrayMenu = false;{nl}"
+    f"    double m_trayMenuYieldStart = 0.0;{nl}"
+    f"    double m_trayMenuYieldUntil = 0.0;{nl}"
+    f"    DWORD m_trayMenuTargetPid = 0;{nl}"
+    f"    void YieldForTrayMenu(DWORD targetPid) {{{nl}"
+    f"        m_yieldedForTrayMenu = true;{nl}"
+    f"        m_trayMenuYieldStart = NowSeconds();{nl}"
+    f"        m_trayMenuYieldUntil = m_trayMenuYieldStart + 30.0;{nl}"
+    f"        m_trayMenuTargetPid = targetPid;{nl}"
+    f"        if (m_hwnd) {{{nl}"
+    f"            SetWindowPos(m_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,{nl}"
+    f"                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);{nl}"
+    f"            if (m_glassStrip && IsWindowVisible(m_glassStrip)) {{{nl}"
+    f"                SetWindowPos(m_glassStrip, HWND_NOTOPMOST, 0, 0, 0, 0,{nl}"
+    f"                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);{nl}"
+    f"                SetWindowPos(m_glassStrip, m_hwnd, 0, 0, 0, 0,{nl}"
+    f"                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);{nl}"
+    f"            }}{nl}"
+    f"            m_liquid.DemoteNotTopmost();{nl}"
+    f"            SetTimer(m_hwnd, kTrayMenuYieldTimerId, 120, nullptr);{nl}"
+    f"        }}{nl}"
+    f"    }}{nl}"
+    f"    bool IsTrayMenuLikelyActive() const {{{nl}"
+    f"        HWND menuWnd = FindWindowW(L\"#32768\", nullptr);{nl}"
+    f"        if (menuWnd && IsWindowVisible(menuWnd)) return true;{nl}"
+    f"        GUITHREADINFO gti{{sizeof(gti)}};{nl}"
+    f"        if (GetGUIThreadInfo(0, &gti) && (gti.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE))) return true;{nl}"
+    f"        HWND fg = GetForegroundWindow();{nl}"
+    f"        if (fg) {{{nl}"
+    f"            DWORD fgPid = 0;{nl}"
+    f"            GetWindowThreadProcessId(fg, &fgPid);{nl}"
+    f"            if (fgPid != 0 && fgPid != GetCurrentProcessId()) {{{nl}"
+    f"                LONG_PTR style = GetWindowLongPtrW(fg, GWL_STYLE);{nl}"
+    f"                LONG_PTR exStyle = GetWindowLongPtrW(fg, GWL_EXSTYLE);{nl}"
+    f"                RECT pr{{}};{nl}"
+    f"                GetWindowRect(fg, &pr);{nl}"
+    f"                const bool smallPopup ={nl}"
+    f"                    (pr.right - pr.left) * 2 < (m_monitor.right - m_monitor.left) &&{nl}"
+    f"                    (pr.bottom - pr.top) * 2 < (m_monitor.bottom - m_monitor.top);{nl}"
+    f"                if (m_trayMenuTargetPid != 0 && fgPid == m_trayMenuTargetPid &&{nl}"
+    f"                    (smallPopup || (style & WS_CAPTION) != WS_CAPTION || (exStyle & WS_EX_TOPMOST) != 0)) {{{nl}"
+    f"                    return true;{nl}"
+    f"                }}{nl}"
+    f"                if ((exStyle & WS_EX_TOPMOST) != 0 && smallPopup && (style & WS_CAPTION) != WS_CAPTION) {{{nl}"
+    f"                    return true;{nl}"
+    f"                }}{nl}"
+    f"            }}{nl}"
+    f"        }}{nl}"
+    f"        return false;{nl}"
+    f"    }}{nl}"
+    f"    void RestoreFromTrayMenu() {{{nl}"
+    f"        if (!m_yieldedForTrayMenu) return;{nl}"
+    f"        m_yieldedForTrayMenu = false;{nl}"
+    f"        m_trayMenuTargetPid = 0;{nl}"
+    f"        if (m_hwnd) {{{nl}"
+    f"            KillTimer(m_hwnd, kTrayMenuYieldTimerId);{nl}"
+    f"            SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0,{nl}"
+    f"                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);{nl}"
+    f"            if (m_glassStrip && IsWindowVisible(m_glassStrip)) {{{nl}"
+    f"                SetWindowPos(m_glassStrip, HWND_TOPMOST, 0, 0, 0, 0,{nl}"
+    f"                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);{nl}"
+    f"                SetWindowPos(m_glassStrip, m_hwnd, 0, 0, 0, 0,{nl}"
+    f"                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);{nl}"
+    f"            }}{nl}"
+    f"            m_liquid.RestoreTopmost();{nl}"
+    f"        }}{nl}"
+    f"    }}{nl}"
+    f"    void CheckTrayMenuYield() {{{nl}"
+    f"        if (!m_yieldedForTrayMenu) {{{nl}"
+    f"            if (m_hwnd) KillTimer(m_hwnd, kTrayMenuYieldTimerId);{nl}"
+    f"            return;{nl}"
+    f"        }}{nl}"
+    f"        const double now = NowSeconds();{nl}"
+    f"        if (now - m_trayMenuYieldStart < 0.45) return;{nl}"
+    f"        if (now >= m_trayMenuYieldUntil || !IsTrayMenuLikelyActive()) {{{nl}"
+    f"            RestoreFromTrayMenu();{nl}"
+    f"        }}{nl}"
+    f"    }}{nl}",
+    "Island_TrayMenuYieldState"
+)
+
+text = replace_exact(
+    text,
+    f"        case WM_LBUTTONDOWN:{nl}"
+    f"        case WM_LBUTTONDBLCLK:{nl}"
+    f"        case WM_RBUTTONDOWN:{nl}"
+    f"            SendToTrayIcon(key, msg);{nl}"
+    f"            break;",
+    f"        case WM_LBUTTONDOWN:{nl}"
+    f"        case WM_LBUTTONDBLCLK:{nl}"
+    f"            SendToTrayIcon(key, msg);{nl}"
+    f"            break;{nl}"
+    f"        case WM_RBUTTONDOWN:{nl}"
+    f"            AllowSetForegroundWindow(icon && icon->processId ? icon->processId : ASFW_ANY);{nl}"
+    f"            YieldForTrayMenu(icon ? icon->processId : 0);{nl}"
+    f"            SendToTrayIcon(key, msg);{nl}"
+    f"            break;",
+    "ClickTrayIcon_RButtonDownYield"
+)
+
+text = replace_exact(
+    text,
+    f"        case WM_RBUTTONUP:{nl}"
+    f"            SendToTrayIcon(key, WM_RBUTTONUP);",
+    f"        case WM_RBUTTONUP:{nl}"
+    f"            AllowSetForegroundWindow(icon && icon->processId ? icon->processId : ASFW_ANY);{nl}"
+    f"            YieldForTrayMenu(icon ? icon->processId : 0);{nl}"
+    f"            SendToTrayIcon(key, WM_RBUTTONUP);",
+    "ClickTrayIcon_RButtonUpYield"
+)
+
+text = replace_exact(
+    text,
+    f"    void KeepOpenForMenu() {{{nl}"
+    f"        m_menuButtons = MouseButtonsHeld();{nl}"
+    f"        // (Not closed when it stops being the active window.){nl}"
+    f"        m_dialogShown = true;{nl}"
+    f"        SetTimer(m_hwnd, kMenuTimerId, kMenuCheckMs, nullptr);{nl}"
+    f"    }}",
+    f"    void KeepOpenForMenu() {{{nl}"
+    f"        m_menuButtons = MouseButtonsHeld();{nl}"
+    f"        // (Not closed when it stops being the active window.){nl}"
+    f"        m_dialogShown = true;{nl}"
+    f"        if (m_hwnd) {{{nl}"
+    f"            SetWindowPos(m_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,{nl}"
+    f"                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);{nl}"
+    f"            m_liquid.DemoteNotTopmost();{nl}"
+    f"        }}{nl}"
+    f"        SetTimer(m_hwnd, kMenuTimerId, kMenuCheckMs, nullptr);{nl}"
+    f"    }}",
+    "TrayListPanel_KeepOpenDemote"
+)
+
+text = replace_exact(
+    text,
+    f"    // (From the press: some apps take the focus for their menu then.){nl}"
+    f"    if (msg == WM_RBUTTONDOWN) {{{nl}"
+    f"        KeepOpenForMenu();{nl}"
+    f"    }}{nl}"
+    f"    Pass(key, msg);{nl}"
+    f"    return false;",
+    f"    // (From the press: some apps take the focus for their menu then.){nl}"
+    f"    if (msg == WM_RBUTTONDOWN) {{{nl}"
+    f"        KeepOpenForMenu();{nl}"
+    f"    }}{nl}"
+    f"    Pass(key, msg);{nl}"
+    f"    if (msg == WM_RBUTTONUP) {{{nl}"
+    f"        StopMenuWatch();{nl}"
+    f"        Close();{nl}"
+    f"        if (m_hwnd) {{{nl}"
+    f"            SetWindowPos(m_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,{nl}"
+    f"                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);{nl}"
+    f"            m_liquid.DemoteNotTopmost();{nl}"
+    f"        }}{nl}"
+    f"    }}{nl}"
+    f"    return false;",
+    "TrayListPanel_CloseAndDemoteOnRButtonUp"
+)
+
+text = replace_exact(
+    text,
+    f"    if (g_settings.islandOverFullscreen && m_visible && m_hwnd) {{{nl}"
+    f"        SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0,{nl}"
+    f"                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);{nl}"
+    f"    }}",
+    f"    if (g_settings.islandOverFullscreen && m_visible && m_hwnd &&{nl}"
+    f"        !m_yieldedForTrayMenu && !front.flyout) {{{nl}"
+    f"        SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0,{nl}"
+    f"                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);{nl}"
+    f"    }}",
+    "Island_OnForegroundChanged_RespectTrayMenu"
+)
+
+text = replace_exact(
+    text,
+    f"        if (IsCovered()) {{{nl}"
+    f"            SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0,{nl}"
+    f"                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);",
+    f"        if (!m_yieldedForTrayMenu && IsCovered()) {{{nl}"
+    f"            SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0,{nl}"
+    f"                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);",
+    "Island_Tick_RespectTrayMenu"
+)
+
+text = replace_exact(
+    text,
+    f"            if (wParam == kTrayCloseTimerId) {{",
+    f"            if (wParam == kTrayMenuYieldTimerId) {{{nl}"
+    f"                CheckTrayMenuYield();{nl}"
+    f"                return 0;{nl}"
+    f"            }}{nl}"
+    f"            if (wParam == kTrayCloseTimerId) {{",
+    "Island_HandleMessage_TrayMenuYieldTimer"
+)
+
+text = replace_exact(
+    text,
+    f"        case WM_LBUTTONDOWN: {{{nl}"
+    f"            if (PressBannerReply({{(short)LOWORD(lParam),",
+    f"        case WM_LBUTTONDOWN: {{{nl}"
+    f"            if (m_yieldedForTrayMenu) {{{nl}"
+    f"                RestoreFromTrayMenu();{nl}"
+    f"            }}{nl}"
+    f"            if (PressBannerReply({{(short)LOWORD(lParam),",
+    "Island_HandleMessage_RestoreOnClick"
+)
+
+# 6f. Software gamma ramp brightness fallback for external monitors without DDC/CI
+#     (e.g. monitors returning 0xC0262582 from GetMonitorBrightness while supporting
+#     GetDeviceGammaRamp / SetDeviceGammaRamp).
+text = replace_exact(
+    text,
+    f"int PhysicalBrightness(const PHYSICAL_MONITOR& one,{nl}"
+    f"                       HMONITOR monitor,{nl}"
+    f"                       HMONITOR& builtIn,{nl}"
+    f"                       bool* hdr = nullptr) {{",
+    f"static SRWLOCK g_softBrightnessLock = SRWLOCK_INIT;{nl}"
+    f"static std::unordered_map<std::wstring, int> g_softBrightnessLevels;{nl}{nl}"
+    f"int ReadSoftBrightness(HMONITOR monitor) {{{nl}"
+    f"    if (!monitor) return -1;{nl}"
+    f"    MONITORINFOEXW mi{{}};{nl}"
+    f"    mi.cbSize = sizeof(mi);{nl}"
+    f"    if (!GetMonitorInfoW(monitor, &mi) || !mi.szDevice[0]) return -1;{nl}"
+    f"    std::wstring dev(mi.szDevice);{nl}"
+    f"    AcquireSRWLockShared(&g_softBrightnessLock);{nl}"
+    f"    auto it = g_softBrightnessLevels.find(dev);{nl}"
+    f"    if (it != g_softBrightnessLevels.end()) {{{nl}"
+    f"        int cached = it->second;{nl}"
+    f"        ReleaseSRWLockShared(&g_softBrightnessLock);{nl}"
+    f"        return cached;{nl}"
+    f"    }}{nl}"
+    f"    ReleaseSRWLockShared(&g_softBrightnessLock);{nl}"
+    f"    HDC dc = CreateDCW(L\"DISPLAY\", mi.szDevice, nullptr, nullptr);{nl}"
+    f"    if (!dc) return -1;{nl}"
+    f"    WORD ramp[3][256]{{}};{nl}"
+    f"    bool ok = GetDeviceGammaRamp(dc, ramp) != FALSE;{nl}"
+    f"    DeleteDC(dc);{nl}"
+    f"    if (!ok) return -1;{nl}"
+    f"    int level = std::clamp((int)std::lround(((ramp[0][255] / 65535.0) - 0.20) / 0.80 * 100.0), 0, 100);{nl}"
+    f"    AcquireSRWLockExclusive(&g_softBrightnessLock);{nl}"
+    f"    g_softBrightnessLevels[dev] = level;{nl}"
+    f"    ReleaseSRWLockExclusive(&g_softBrightnessLock);{nl}"
+    f"    return level;{nl}"
+    f"}}{nl}{nl}"
+    f"bool WriteSoftBrightness(HMONITOR monitor, int level) {{{nl}"
+    f"    if (!monitor) return false;{nl}"
+    f"    level = std::clamp(level, 0, 100);{nl}"
+    f"    MONITORINFOEXW mi{{}};{nl}"
+    f"    mi.cbSize = sizeof(mi);{nl}"
+    f"    if (!GetMonitorInfoW(monitor, &mi) || !mi.szDevice[0]) return false;{nl}"
+    f"    HDC dc = CreateDCW(L\"DISPLAY\", mi.szDevice, nullptr, nullptr);{nl}"
+    f"    if (!dc) return false;{nl}"
+    f"    const double scale = 0.20 + 0.80 * (level / 100.0);{nl}"
+    f"    WORD ramp[3][256]{{}};{nl}"
+    f"    for (int i = 0; i < 256; i++) {{{nl}"
+    f"        WORD v = (WORD)std::clamp((int)std::lround(i * 257.0 * scale), 0, 65535);{nl}"
+    f"        ramp[0][i] = v;{nl}"
+    f"        ramp[1][i] = v;{nl}"
+    f"        ramp[2][i] = v;{nl}"
+    f"    }}{nl}"
+    f"    bool ok = SetDeviceGammaRamp(dc, ramp) != FALSE;{nl}"
+    f"    DeleteDC(dc);{nl}"
+    f"    if (ok) {{{nl}"
+    f"        AcquireSRWLockExclusive(&g_softBrightnessLock);{nl}"
+    f"        g_softBrightnessLevels[mi.szDevice] = level;{nl}"
+    f"        ReleaseSRWLockExclusive(&g_softBrightnessLock);{nl}"
+    f"    }}{nl}"
+    f"    return ok;{nl}"
+    f"}}{nl}{nl}"
+    f"int PhysicalBrightness(const PHYSICAL_MONITOR& one,{nl}"
+    f"                       HMONITOR monitor,{nl}"
+    f"                       HMONITOR& builtIn,{nl}"
+    f"                       bool* hdr = nullptr) {{",
+    "SoftBrightness_Helpers"
+)
+
+text = replace_exact(
+    text,
+    f"    if (builtIn && monitor == builtIn) {{{nl}"
+    f"        builtIn = nullptr;{nl}"
+    f"        return ReadBuiltInBrightness();{nl}"
+    f"    }}{nl}"
+    f"    return -1;",
+    f"    if (builtIn && monitor == builtIn) {{{nl}"
+    f"        builtIn = nullptr;{nl}"
+    f"        return ReadBuiltInBrightness();{nl}"
+    f"    }}{nl}"
+    f"    return ReadSoftBrightness(monitor);",
+    "PhysicalBrightness_SoftFallback"
+)
+
+text = replace_exact(
+    text,
+    f"                if (builtIn && monitor == builtIn) {{{nl}"
+    f"                    builtIn = nullptr;{nl}"
+    f"                    answered = WriteBuiltInBrightness(level) && answered;{nl}"
+    f"                }} else {{{nl}"
+    f"                    answered = false;{nl}"
+    f"                }}",
+    f"                if (builtIn && monitor == builtIn) {{{nl}"
+    f"                    builtIn = nullptr;{nl}"
+    f"                    answered = WriteBuiltInBrightness(level) && answered;{nl}"
+    f"                }} else {{{nl}"
+    f"                    answered = WriteSoftBrightness(monitor, level) && answered;{nl}"
+    f"                }}",
+    "WriteBrightness_SoftFallback"
+)
+
 # 7. Strip Windhawk launcher / Wh_ModInit..Wh_ModUninit at bottom and expose Standalone API
 marker = f"bool g_isToolModProcessLauncher;{nl}"
 idx = text.find(marker)

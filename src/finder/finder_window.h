@@ -4,6 +4,7 @@
 #include "finder_default_fm.h"
 #include "finder_fastops.h"
 #include "finder_shell.h"
+#include "finder_shell_window.h"
 #include "finder_thumbs.h"
 #include "../mac_ui_theme.h"
 
@@ -110,6 +111,7 @@ struct FinderPane {
     std::atomic<uint64_t> dirGen{0};
     std::atomic<uint64_t> thumbGen{0};
     DirWatcher watcher;
+    std::wstring pendingExternalSelect;
     std::wstring dispTextBuf;  // scratch storage for LVN_GETDISPINFOW
 
     FinderTab* ActiveTab() {
@@ -197,9 +199,12 @@ private:
     FinderPane& ActivePane() { return m_panes[m_activePane]; }
     const FinderPane& ActivePane() const { return m_panes[m_activePane]; }
 
-    void AddTab(const std::wstring& path, bool switchTo = true, int paneIdx = -1);
+    void AddTab(const std::wstring& path, bool switchTo = true, int paneIdx = -1,
+                const std::wstring& selectName = L"");
     void CloseTab(int index);
-    void SwitchToTab(int index);
+    void SwitchToTab(int index, const std::wstring& initialSelectName = L"");
+    void SyncShellWindowLocation();
+    void RevealExternalItem(const std::wstring& fileName);
     void NavigateCurrent(const std::wstring& path, bool recordHistory = true,
                          const std::wstring& selectName = L"", int paneIdx = -1);
     void NavigateBack();
@@ -213,11 +218,12 @@ private:
 
     void RebuildVisibleItems(int paneIdx = -1);
     void SetupListViewColumns(int paneIdx = -1, bool force = false);
-    void PopulateListView(int paneIdx = -1, const std::wstring& selectName = L"", bool resetScroll = false);
+    void PopulateListView(int paneIdx = -1, const std::wstring& selectName = L"",
+                          bool resetScroll = false, bool centerAndFocus = false);
     void ApplyViewMode(ViewMode mode);
     void AdjustZoom(int wheelDelta);
     void ResetZoom();
-    void SelectItemByName(int paneIdx, const std::wstring& name);
+    bool SelectItemByName(int paneIdx, const std::wstring& name, bool centerAndFocus = false);
 
     // Search (local filter + USN whole-PC / recursive)
     void ExecuteSearchQuery(int paneIdx, const std::wstring& rawQuery);
@@ -340,6 +346,9 @@ private:
 
     // Undo / Redo manager
     UndoManager m_undoStack;
+
+    // IShellWindows / IShellBrowser / IShellView bridge for SHOpenFolderAndSelectItems
+    FinderShellWindowHost* m_shellWindowHost = nullptr;
 
     // Async background generation queues
     std::atomic<uint64_t> m_previewGen{0};

@@ -9,6 +9,7 @@
 #include <shlobj.h>
 
 #include <cstdio>
+#include <cwctype>
 #include <string>
 
 namespace {
@@ -110,8 +111,13 @@ void ParseInitialLaunchTarget(std::wstring& outDir, std::wstring& outSelectName,
     if (arg1.empty()) return;
 
     std::wstring trimmed = UnquoteTrim(rawArg);
-    if (_wcsnicmp(trimmed.c_str(), L"/select,", 8) == 0) {
-        std::wstring target = UnquoteTrim(trimmed.substr(8));
+    std::wstring lowTrimmed = trimmed;
+    for (auto& ch : lowTrimmed) {
+        ch = static_cast<wchar_t>(towlower(ch));
+    }
+    size_t selPos = lowTrimmed.find(L"/select,");
+    if (selPos != std::wstring::npos) {
+        std::wstring target = UnquoteTrim(trimmed.substr(selPos + 8));
         if (!target.empty()) {
             size_t sep = target.find_last_of(L"\\/");
             if (sep != std::wstring::npos) {

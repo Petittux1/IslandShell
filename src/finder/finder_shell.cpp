@@ -1286,15 +1286,53 @@ bool OpenWithDialog(const std::wstring& fullPath) {
     if (fullPath.empty()) return false;
     std::thread([fullPath]() {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        std::wstring params = L"shell32.dll,OpenAs_RunDLL " + fullPath;
-        SHELLEXECUTEINFOW sei{sizeof(sei)};
-        sei.fMask = SEE_MASK_HMONITOR;
-        sei.hMonitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
-        sei.lpVerb = L"open";
-        sei.lpFile = L"rundll32.exe";
-        sei.lpParameters = params.c_str();
-        sei.nShow = SW_SHOWNORMAL;
-        ShellExecuteExW(&sei);
+        AllowSetForegroundWindow(ASFW_ANY);
+
+        static constexpr CLSID kClsidExecuteUnknown = {
+            0xe44e9428, 0xbdbc, 0x4987, {0xa0, 0x99, 0x40, 0xdc, 0x8f, 0xd2, 0x55, 0xe7}
+        };
+
+        HRESULT hr = E_FAIL;
+        ComPtr<IShellItem> item;
+        if (SUCCEEDED(SHCreateItemFromParsingName(fullPath.c_str(), nullptr, IID_PPV_ARGS(&item))) &&
+            item) {
+            ComPtr<IShellItemArray> itemArray;
+            if (SUCCEEDED(SHCreateShellItemArrayFromShellItem(item.Get(),
+                                                              IID_PPV_ARGS(&itemArray))) &&
+                itemArray) {
+                ComPtr<IExecuteCommand> execCmd;
+                if (SUCCEEDED(CoCreateInstance(kClsidExecuteUnknown, nullptr, CLSCTX_LOCAL_SERVER,
+                                               IID_PPV_ARGS(&execCmd))) &&
+                    execCmd) {
+                    ComPtr<IInitializeCommand> initCmd;
+                    if (SUCCEEDED(execCmd.As(&initCmd)) && initCmd) {
+                        hr = initCmd->Initialize(L"OpenWithSetDefaultOn", nullptr);
+                    }
+                    ComPtr<IObjectWithSelection> objSel;
+                    if (SUCCEEDED(hr) && SUCCEEDED(execCmd.As(&objSel)) && objSel) {
+                        hr = objSel->SetSelection(itemArray.Get());
+                    } else if (SUCCEEDED(hr)) {
+                        hr = E_NOINTERFACE;
+                    }
+                    if (SUCCEEDED(hr)) {
+                        execCmd->SetShowWindow(SW_SHOWNORMAL);
+                        execCmd->SetNoShowUI(FALSE);
+                        CoAllowSetForegroundWindow(execCmd.Get(), nullptr);
+                        hr = execCmd->Execute();
+                    }
+                }
+            }
+        }
+
+        if (FAILED(hr)) {
+            OPENASINFO info{};
+            info.pcszFile = fullPath.c_str();
+            info.pcszClass = nullptr;
+            info.oaifInFlags = static_cast<OPEN_AS_INFO_FLAGS>(
+                OAIF_ALLOW_REGISTRATION | OAIF_REGISTER_EXT | OAIF_EXEC);
+            SHOpenWithDialog(nullptr, &info);
+        }
+
         CoUninitialize();
     }).detach();
     return true;

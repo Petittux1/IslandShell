@@ -145,7 +145,7 @@ if ($Target -eq 'all' -or $Target -eq 'finder') {
         'mac_glass_menu.cpp', 'shell_context_actions.cpp', 'usn_index.cpp',
         'finder\finder_thumbs.cpp', 'finder\finder_neighbors.cpp', 'finder\finder_default_fm.cpp',
         'finder\finder_fastops.cpp', 'finder\finder_archive.cpp',
-        'finder\finder_shell.cpp', 'finder\finder_window.cpp', 'finder\main_finder.cpp'
+        'finder\finder_shell.cpp', 'finder\finder_shell_window.cpp', 'finder\finder_window.cpp', 'finder\main_finder.cpp'
     ) 'finder_objs'
 
     $finderOutName = if (Get-Process -Name 'MacFinder' -ErrorAction SilentlyContinue) { 'MacFinder_new.exe' } else { 'MacFinder.exe' }
