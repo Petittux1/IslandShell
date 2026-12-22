@@ -44,7 +44,7 @@ This repository cleanly separates **adapted upstream components** from **origina
 ## Quick Setup (Prebuilt Release — Recommended)
 
 ### 1. Download and Extract
-1. Go to the [Releases](https://github.com/Petittux1/mac-island-dock-standalone/releases) page and download `MacIslandDock-Standalone-v2.8.1-win64.zip`.
+1. Go to the [Releases](https://github.com/Petittux1/mac-island-dock-standalone/releases) page and download `MacIslandDock-Standalone-v2.9.0-win64.zip`.
 2. Extract it to a permanent folder (for example `C:\Tools\MacIslandDock\`). You should have:
    - `MacIslandDock.exe`
    - `MacIslandLauncher.exe`
