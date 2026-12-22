@@ -11,6 +11,7 @@
 #include <dwmapi.h>
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
+#include <propsys.h>
 #include <tlhelp32.h>
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -22,6 +23,14 @@
 using Microsoft::WRL::ComPtr;
 
 namespace {
+
+constexpr int kVolSourceKbLL = 1;
+constexpr int kVolSourceHidRaw = 2;
+constexpr int kVolSourceAppCmd = 3;
+
+using PfnHidPGetUsages = LONG(WINAPI*)(int reportType, USHORT usagePage, USHORT linkCollection,
+                                       PUSHORT usageList, PULONG usageLength,
+                                       PVOID preparsedData, PCHAR report, ULONG reportLength);
 
 ShellHost* g_shellHost = nullptr;
 std::atomic<bool> g_altTabSwitching{false};
@@ -389,6 +398,7 @@ bool ShellHost::Start(bool shellMode, bool hideStockTaskbar) {
         }
         m_altTab.Init(&g_altTabSwitching);
         RegisterShellHotkeys();
+        RegisterVolumeInput();
         m_kbHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc,
                                      GetModuleHandleW(nullptr), 0);
         m_strayHook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, nullptr,
@@ -419,6 +429,8 @@ void ShellHost::Stop() {
     }
     m_altTab.Shutdown();
     m_runDialog.Shutdown();
+    m_volumeOsd.Shutdown();
+    m_audioIfaceCtl.Shutdown();
     if (m_startupMutex) {
         CloseHandle(m_startupMutex);
         m_startupMutex = nullptr;
@@ -427,6 +439,7 @@ void ShellHost::Stop() {
         KillTimer(m_trayWnd, kTrayBroadcastTimerId);
     }
     if (m_shellMode) {
+        UnregisterVolumeInput();
         UnregisterShellHotkeys();
         if (m_trayNotifyWnd) { DestroyWindow(m_trayNotifyWnd); m_trayNotifyWnd = nullptr; }
         if (m_trayWnd) { DestroyWindow(m_trayWnd); m_trayWnd = nullptr; }
@@ -1242,15 +1255,46 @@ void ShellHost::AdjustSystemVolume(int action) {
     if (FAILED(devEnum->GetDefaultAudioEndpoint(eRender, eConsole, &device)) || !device) {
         return;
     }
+
+    std::wstring devName;
+    static const PROPERTYKEY kPkeyDeviceFriendlyName = {
+        {0xA45C254E, 0xDF1C, 0x4EFD, {0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0}}, 14};
+    {
+        ComPtr<IPropertyStore> props;
+        if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, &props)) && props) {
+            PROPVARIANT pv{};
+            PropVariantInit(&pv);
+            if (SUCCEEDED(props->GetValue(kPkeyDeviceFriendlyName, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal) {
+                devName = pv.pwszVal;
+            }
+            PropVariantClear(&pv);
+        }
+    }
+
+    // Try hardware audio interface control (e.g. LEWITT CONNECT 6 DSP) when enabled and active
+    {
+        HwVolumeResult hw = m_audioIfaceCtl.Adjust(action, devName);
+        if (hw.handled) {
+            m_volumeOsd.Show(hw.volumeScalar, hw.muted, hw.label, hw.hasDb, hw.volumeDb);
+            return;
+        }
+    }
+
     ComPtr<IAudioEndpointVolume> epVol;
     if (FAILED(device->Activate(kIidIAudioEndpointVolume, CLSCTX_INPROC_SERVER, nullptr, &epVol)) || !epVol) {
         return;
     }
 
+    BOOL outMuted = FALSE;
+    float outVol = 0.0f;
+    bool haveState = false;
     if (action == 2) {
         BOOL muted = FALSE;
         if (SUCCEEDED(epVol->GetMute(&muted))) {
-            epVol->SetMute(!muted, nullptr);
+            outMuted = !muted;
+            epVol->SetMute(outMuted, nullptr);
+            epVol->GetMasterVolumeLevelScalar(&outVol);
+            haveState = true;
         }
     } else {
         float vol = 0.0f;
@@ -1258,12 +1302,150 @@ void ShellHost::AdjustSystemVolume(int action) {
             if (action == 0) {
                 epVol->SetMute(FALSE, nullptr);
                 vol = std::min(1.0f, vol + 0.02f);
+                outMuted = FALSE;
             } else {
                 vol = std::max(0.0f, vol - 0.02f);
+                epVol->GetMute(&outMuted);
             }
             epVol->SetMasterVolumeLevelScalar(vol, nullptr);
+            outVol = vol;
+            haveState = true;
         }
     }
+
+    if (haveState) {
+        float outDb = 0.0f;
+        const bool hasDb = SUCCEEDED(epVol->GetMasterVolumeLevel(&outDb));
+        m_volumeOsd.Show(outVol, outMuted != FALSE, devName, hasDb, outDb);
+    }
+}
+
+void ShellHost::HandleVolumeAction(int action, int source) {
+    if (action < 0 || action > 2) return;
+    const ULONGLONG now = GetTickCount64();
+    if (source != m_lastVolSource && action == m_lastVolAction && (now - m_lastVolTick) < 80) {
+        return;
+    }
+    m_lastVolTick = now;
+    m_lastVolAction = action;
+    m_lastVolSource = source;
+    AdjustSystemVolume(action);
+}
+
+void ShellHost::RegisterVolumeInput() {
+    if (!m_trayWnd || !IsWindow(m_trayWnd)) return;
+    m_msgShellHook = RegisterWindowMessageW(L"SHELLHOOK");
+    if (RegisterShellHookWindow(m_trayWnd)) {
+        m_shellHookRegistered = true;
+    }
+    RAWINPUTDEVICE rid{};
+    rid.usUsagePage = 0x0C;  // Consumer Controls
+    rid.usUsage = 0x01;      // Consumer Control
+    rid.dwFlags = RIDEV_INPUTSINK;
+    rid.hwndTarget = m_trayWnd;
+    if (RegisterRawInputDevices(&rid, 1, sizeof(rid))) {
+        m_rawHidRegistered = true;
+    }
+    if (!m_hidModule) {
+        m_hidModule = LoadLibraryW(L"hid.dll");
+    }
+}
+
+void ShellHost::UnregisterVolumeInput() {
+    if (m_rawHidRegistered) {
+        RAWINPUTDEVICE rid{};
+        rid.usUsagePage = 0x0C;
+        rid.usUsage = 0x01;
+        rid.dwFlags = RIDEV_REMOVE;
+        rid.hwndTarget = nullptr;
+        RegisterRawInputDevices(&rid, 1, sizeof(rid));
+        m_rawHidRegistered = false;
+    }
+    if (m_shellHookRegistered && m_trayWnd && IsWindow(m_trayWnd)) {
+        DeregisterShellHookWindow(m_trayWnd);
+    }
+    m_shellHookRegistered = false;
+    m_hidPreparsed.clear();
+    m_hidPrevMask.clear();
+    if (m_hidModule) {
+        FreeLibrary(m_hidModule);
+        m_hidModule = nullptr;
+    }
+}
+
+void ShellHost::HandleRawHidInput(HRAWINPUT hRawInput) {
+    if (!hRawInput || !m_hidModule) return;
+    static PfnHidPGetUsages s_getUsages = nullptr;
+    if (!s_getUsages) {
+        s_getUsages = reinterpret_cast<PfnHidPGetUsages>(GetProcAddress(m_hidModule, "HidP_GetUsages"));
+        if (!s_getUsages) return;
+    }
+
+    UINT cbSize = 0;
+    if (GetRawInputData(hRawInput, RID_INPUT, nullptr, &cbSize, sizeof(RAWINPUTHEADER)) != 0 || cbSize == 0) {
+        return;
+    }
+    BYTE stackBuf[256];
+    std::vector<BYTE> heapBuf;
+    BYTE* buf = stackBuf;
+    if (cbSize > sizeof(stackBuf)) {
+        heapBuf.resize(cbSize);
+        buf = heapBuf.data();
+    }
+    if (GetRawInputData(hRawInput, RID_INPUT, buf, &cbSize, sizeof(RAWINPUTHEADER)) != cbSize) {
+        return;
+    }
+    const auto* raw = reinterpret_cast<const RAWINPUT*>(buf);
+    if (raw->header.dwType != RIM_TYPEHID || raw->data.hid.dwSizeHid == 0 || raw->data.hid.dwCount == 0) {
+        return;
+    }
+
+    const HANDLE hDev = raw->header.hDevice;
+    auto& preparsed = m_hidPreparsed[hDev];
+    if (preparsed.empty()) {
+        UINT ppSize = 0;
+        if (GetRawInputDeviceInfoW(hDev, RIDI_PREPARSEDDATA, nullptr, &ppSize) == 0 && ppSize > 0) {
+            preparsed.resize(ppSize);
+            if (GetRawInputDeviceInfoW(hDev, RIDI_PREPARSEDDATA, preparsed.data(), &ppSize) == static_cast<UINT>(-1)) {
+                preparsed.clear();
+                return;
+            }
+        } else {
+            return;
+        }
+    }
+
+    const DWORD repSize = raw->data.hid.dwSizeHid;
+    const DWORD repCount = raw->data.hid.dwCount;
+    const BYTE* reports = raw->data.hid.bRawData;
+    uint8_t prevMask = m_hidPrevMask[hDev];
+
+    for (DWORD r = 0; r < repCount; r++) {
+        USHORT usages[16]{};
+        ULONG usageLen = ARRAYSIZE(usages);
+        const char* repPtr = reinterpret_cast<const char*>(reports + r * repSize);
+        LONG st = s_getUsages(0 /*HidP_Input*/, 0x0C /*Consumer*/, 0,
+                              usages, &usageLen, preparsed.data(),
+                              const_cast<char*>(repPtr), repSize);
+        if (st >= 0) {
+            uint8_t mask = 0;
+            for (ULONG i = 0; i < usageLen; i++) {
+                if (usages[i] == 0xE9) mask |= 1;       // Volume Increment
+                else if (usages[i] == 0xEA) mask |= 2;  // Volume Decrement
+                else if (usages[i] == 0xE2) mask |= 4;  // Mute
+            }
+            if (mask & 1) {
+                HandleVolumeAction(0, kVolSourceHidRaw);
+            } else if (mask & 2) {
+                HandleVolumeAction(1, kVolSourceHidRaw);
+            }
+            if ((mask & 4) && !(prevMask & 4)) {
+                HandleVolumeAction(2, kVolSourceHidRaw);
+            }
+            prevMask = mask;
+        }
+    }
+    m_hidPrevMask[hDev] = prevMask;
 }
 
 void ShellHost::EnsureInputMethodHostAsync() {
@@ -1310,6 +1492,15 @@ LRESULT CALLBACK ShellHost::LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARA
         const HWND tray = g_shellHost->m_trayWnd;
         const bool down = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
 
+        // Volume keys (also accept injected events from hidserv/Bluetooth/keyboard drivers)
+        if (kb->vkCode == VK_VOLUME_UP || kb->vkCode == VK_VOLUME_DOWN || kb->vkCode == VK_VOLUME_MUTE) {
+            if (down) {
+                int act = (kb->vkCode == VK_VOLUME_UP) ? 0 : (kb->vkCode == VK_VOLUME_DOWN ? 1 : 2);
+                PostMessageW(tray, WM_APP_VOLUME_KEY, act, kVolSourceKbLL);
+            }
+            return 1;
+        }
+
         if ((kb->flags & LLKHF_INJECTED) == 0) {
             static bool s_winDown = false;
             static bool s_winCombo = false;
@@ -1319,15 +1510,6 @@ LRESULT CALLBACK ShellHost::LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARA
             bool ctrlHeld = held(VK_CONTROL);
             bool winHeld = s_winDown || held(VK_LWIN) || held(VK_RWIN);
             bool altHeld = (kb->flags & LLKHF_ALTDOWN) != 0;
-
-            // Volume keys (no Explorer to intercept hardware volume keys)
-            if (kb->vkCode == VK_VOLUME_UP || kb->vkCode == VK_VOLUME_DOWN || kb->vkCode == VK_VOLUME_MUTE) {
-                if (down) {
-                    int act = (kb->vkCode == VK_VOLUME_UP) ? 0 : (kb->vkCode == VK_VOLUME_DOWN ? 1 : 2);
-                    PostMessageW(tray, WM_APP_VOLUME_KEY, act, 0);
-                }
-                return 1;
-            }
 
             // Ctrl+Shift+Esc -> Activity Monitor
             if (kb->vkCode == VK_ESCAPE && ctrlHeld && shiftHeld && !altHeld && !winHeld) {
@@ -1447,6 +1629,22 @@ LRESULT CALLBACK ShellHost::TrayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
         self->ReloadWallpaperNow(true);
         return 0;
     }
+    if (self->m_shellMode && msg == self->m_msgShellHook && self->m_msgShellHook && wParam == HSHELL_APPCOMMAND) {
+        const short cmd = GET_APPCOMMAND_LPARAM(lParam);
+        if (cmd == APPCOMMAND_VOLUME_UP) {
+            self->HandleVolumeAction(0, kVolSourceAppCmd);
+            return TRUE;
+        }
+        if (cmd == APPCOMMAND_VOLUME_DOWN) {
+            self->HandleVolumeAction(1, kVolSourceAppCmd);
+            return TRUE;
+        }
+        if (cmd == APPCOMMAND_VOLUME_MUTE) {
+            self->HandleVolumeAction(2, kVolSourceAppCmd);
+            return TRUE;
+        }
+        return 0;
+    }
 
     switch (msg) {
         case WM_APP_OPEN_START:
@@ -1488,8 +1686,32 @@ LRESULT CALLBACK ShellHost::TrayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
             self->CycleKeyboardLayout(wParam != 0);
             return 0;
         case WM_APP_VOLUME_KEY:
-            self->AdjustSystemVolume(static_cast<int>(wParam));
+            self->HandleVolumeAction(static_cast<int>(wParam),
+                                     lParam ? static_cast<int>(lParam) : kVolSourceKbLL);
             return 0;
+        case WM_INPUT:
+            if (self->m_shellMode) {
+                self->HandleRawHidInput(reinterpret_cast<HRAWINPUT>(lParam));
+                return 0;
+            }
+            break;
+        case WM_APPCOMMAND:
+            if (self->m_shellMode) {
+                const short cmd = GET_APPCOMMAND_LPARAM(lParam);
+                if (cmd == APPCOMMAND_VOLUME_UP) {
+                    self->HandleVolumeAction(0, kVolSourceAppCmd);
+                    return TRUE;
+                }
+                if (cmd == APPCOMMAND_VOLUME_DOWN) {
+                    self->HandleVolumeAction(1, kVolSourceAppCmd);
+                    return TRUE;
+                }
+                if (cmd == APPCOMMAND_VOLUME_MUTE) {
+                    self->HandleVolumeAction(2, kVolSourceAppCmd);
+                    return TRUE;
+                }
+            }
+            break;
         case WM_APP_SYNC_WALLPAPER:
             self->SyncWallpaperWindows(wParam != 0);
             return 0;

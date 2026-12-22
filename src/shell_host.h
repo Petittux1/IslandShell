@@ -5,11 +5,14 @@
 #include <functional>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "alt_tab.h"
+#include "audio_interface_ctl.h"
 #include "desktop_icons.h"
 #include "run_dialog.h"
+#include "volume_osd.h"
 
 class ShellHost {
    public:
@@ -36,6 +39,10 @@ class ShellHost {
     void ToggleDesktop();
     void CycleKeyboardLayout(bool backwards);
     void AdjustSystemVolume(int action);
+    void HandleVolumeAction(int action, int source);
+    void RegisterVolumeInput();
+    void UnregisterVolumeInput();
+    void HandleRawHidInput(HRAWINPUT hRawInput);
     void SyncWallpaperWindows(bool forceRebuild = false);
     void ScheduleDisplayLayoutSync(bool forceRebuild = true);
     uint64_t ComputeMonitorLayoutSignature() const;
@@ -68,7 +75,9 @@ class ShellHost {
     std::vector<HWND> m_hiddenTaskbars;
     std::vector<HWND> m_desktopMinimized;
     AltTabSwitcher m_altTab;
+    AudioInterfaceCtl m_audioIfaceCtl;
     MacRunDialog m_runDialog;
+    VolumeOsd m_volumeOsd;
     HWND m_realExplorerTrayWnd = nullptr;
     HWND m_trayWnd = nullptr;
     HWND m_trayNotifyWnd = nullptr;
@@ -97,4 +106,13 @@ class ShellHost {
     std::thread m_wpWatchThread;
     UINT m_msgSendTrayIcons = 0;
     UINT m_msgTaskbarCreated = 0;
+    UINT m_msgShellHook = 0;
+    bool m_shellHookRegistered = false;
+    bool m_rawHidRegistered = false;
+    HMODULE m_hidModule = nullptr;
+    std::unordered_map<HANDLE, std::vector<BYTE>> m_hidPreparsed;
+    std::unordered_map<HANDLE, uint8_t> m_hidPrevMask;
+    ULONGLONG m_lastVolTick = 0;
+    int m_lastVolAction = -1;
+    int m_lastVolSource = 0;
 };

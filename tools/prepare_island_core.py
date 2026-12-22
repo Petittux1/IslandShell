@@ -1914,9 +1914,10 @@ old_size_row_decl = (
     f"        m_sizeSlider[kIslandSliderCount]{{}}, m_sizeReset[kIslandSliderCount]{{}};"
 )
 new_size_row_decl = (
-    f"    static constexpr int kDockToggleCount = 12;{nl}"
+    f"    static constexpr int kDockToggleCount = 13;{nl}"
     f"    static constexpr int kDockSliderCount = 10;{nl}"
     f"    static constexpr int kDragDockSlider = -500;{nl}"
+    f"    static constexpr int kPageAudioOutputCycle = 9001;{nl}"
     f"    struct DockToggleSpec {{{nl}"
     f"        PCWSTR key;{nl}"
     f"        int defVal;{nl}"
@@ -1974,7 +1975,18 @@ new_size_row_decl = (
     f"         L\"Show the custom Task Manager (MacActivityMonitor) shortcut in the Dock\", L\"\\u5728\\u7a0b\\u5e8f\\u575e\\u4e2d\\u663e\\u793a\\u81ea\\u5b9a\\u4e49\\u4efb\\u52a1\\u7ba1\\u7406\\u5668\\uff08MacActivityMonitor\\uff09\\u5feb\\u6377\\u65b9\\u5f0f\", L\"Afficher le raccourci vers le gestionnaire des t\\u00e2ches custom dans le Dock\"}},{nl}"
     f"        {{L\"dock.showRecycleBin\", 0, 0xE74D, L\"Recycle Bin shortcut\", L\"\\u56de\\u6536\\u7ad9\\u5feb\\u6377\\u65b9\\u5f0f\", L\"Raccourci Corbeille\",{nl}"
     f"         L\"Show the Recycle Bin shortcut at the end of the Dock\", L\"\\u5728\\u7a0b\\u5e8f\\u575e\\u672b\\u5c3e\\u663e\\u793a\\u56de\\u6536\\u7ad9\\u5feb\\u6377\\u65b9\\u5f0f\", L\"Afficher le raccourci vers la Corbeille \\u00e0 la fin du Dock\"}},{nl}"
+    f"        {{L\"audio.hwInterfaceControl\", 0, 0xE7F5, L\"Hardware audio interface volume\", L\"\\u58f0\\u5361\\u786c\\u4ef6\\u97f3\\u91cf\\u63a7\\u5236\", L\"Contr\\u00f4le mat\\u00e9riel carte son\",{nl}"
+    f"         L\"Route keyboard volume wheel to your USB audio interface DSP (e.g. LEWITT CONNECT 6)\", L\"\\u5c06\\u952e\\u76d8\\u97f3\\u91cf\\u6eda\\u8f6e\\u6620\\u5c04\\u5230 USB \\u58f0\\u5361 DSP \\u786c\\u4ef6\\u8f93\\u51fa\\uff08\\u5982 LEWITT CONNECT 6\\uff09\", L\"Pilote directement le fader DSP de votre carte son USB (ex. LEWITT CONNECT 6) avec la molette du clavier\"}},{nl}"
     f"    }};{nl}"
+    f"    static inline PCWSTR AudioOutputLabel(int idx) {{{nl}"
+    f"        switch (idx) {{{nl}"
+    f"            case 0: return StandaloneDockText(L\"Speakers\", L\"\\u97f3\\u7bb1\", L\"Enceintes\");{nl}"
+    f"            case 1: return StandaloneDockText(L\"Headphone 1\", L\"\\u8033\\u673a 1\", L\"Casque 1\");{nl}"
+    f"            case 2: return StandaloneDockText(L\"Headphone 2\", L\"\\u8033\\u673a 2\", L\"Casque 2\");{nl}"
+    f"            case 3: return StandaloneDockText(L\"Loopback 1\", L\"\\u5185\\u5f55 1\", L\"Loopback 1\");{nl}"
+    f"            default: return StandaloneDockText(L\"Speakers\", L\"\\u97f3\\u7bb1\", L\"Enceintes\");{nl}"
+    f"        }}{nl}"
+    f"    }}{nl}"
     f"    static constexpr DockSliderSpec kDockSliders[kDockSliderCount] = {{{nl}"
     f"        {{L\"dock.iconSize\", 24, 64, 44, 2, L\" px\", 0xE740, L\"Icon size\", L\"\\u56fe\\u6807\\u5927\\u5c0f\", L\"Taille des ic\\u00f4nes\",{nl}"
     f"         L\"Base icon size before hover magnification\", L\"\\u672a\\u653e\\u5927\\u65f6\\u7684\\u57fa\\u7840\\u56fe\\u6807\\u5c3a\\u5bf8\", L\"Taille de base des ic\\u00f4nes au repos\"}},{nl}"
@@ -2007,7 +2019,7 @@ new_size_row_decl = (
     f"        return std::clamp(WhShim_GetSettingInt(sl.key, sl.usual), sl.min, sl.max);{nl}"
     f"    }}{nl}"
     f"    static inline void ResetAllDockSettings() {{{nl}"
-    f"        for (const auto& t : kDockToggles) WhShim_SetSettingInt(t.key, t.defVal);{nl}"
+    f"        for (int i = 0; i < 12; ++i) WhShim_SetSettingInt(kDockToggles[i].key, kDockToggles[i].defVal);{nl}"
     f"        for (const auto& sl : kDockSliders) WhShim_SetSettingInt(sl.key, sl.usual);{nl}"
     f"        WhShim_NotifyDockSettingsChanged();{nl}"
     f"    }}{nl}"
@@ -2053,6 +2065,11 @@ new_dock_name = (
     f"                name += L\" \\u00B7 \" + std::to_wstring(GetDockSliderValue(si)) + sl.unit;{nl}"
     f"                return name;{nl}"
     f"            }}{nl}"
+    f"            if (entry.value == 201) {{{nl}"
+    f"                return StandaloneDockText(L\"Audio interface output\",{nl}"
+    f"                                          L\"\\u58f0\\u5361\\u63a7\\u5236\\u8f93\\u51fa\\u901a\\u9053\",{nl}"
+    f"                                          L\"Sortie carte son contr\\u00f4l\\u00e9e\");{nl}"
+    f"            }}{nl}"
     f"            return StandaloneDockText(L\"Reset Dock settings\",{nl}"
     f"                                      L\"\\u91cd\\u7f6e\\u7a0b\\u5e8f\\u575e\\u8bbe\\u7f6e\",{nl}"
     f"                                      L\"R\\u00e9initialiser les param\\u00e8tres du Dock\");{nl}"
@@ -2073,6 +2090,12 @@ new_dock_desc = (
     f"        if (entry.value >= 100 && entry.value < 100 + kDockSliderCount) {{{nl}"
     f"            const auto& sl = kDockSliders[entry.value - 100];{nl}"
     f"            return StandaloneDockText(sl.descEn, sl.descZh, sl.descFr);{nl}"
+    f"        }}{nl}"
+    f"        if (entry.value == 201) {{{nl}"
+    f"            return StandaloneDockText({nl}"
+    f"                L\"Click to cycle which CONNECT 6 hardware output responds to keyboard volume keys\",{nl}"
+    f"                L\"\\u70b9\\u51fb\\u5207\\u6362\\u952e\\u76d8\\u97f3\\u91cf\\u952e\\u63a7\\u5236\\u7684 CONNECT 6 \\u786c\\u4ef6\\u8f93\\u51fa\\u901a\\u9053\",{nl}"
+    f"                L\"Cliquez pour choisir la sortie CONNECT 6 pilot\\u00e9e par le clavier\");{nl}"
     f"        }}{nl}"
     f"        return StandaloneDockText({nl}"
     f"            L\"Restore all standalone Dock sizes, hiding and appearance options to defaults\",{nl}"
@@ -2101,6 +2124,8 @@ new_dock_search = (
     f"                text += L\" Dock taskbar \";{nl}"
     f"                text += sl.en; text += L\" \"; text += sl.zh; text += L\" \"; text += sl.fr;{nl}"
     f"                text += L\" \"; text += sl.descEn; text += L\" \"; text += sl.descZh; text += L\" \"; text += sl.descFr;{nl}"
+    f"            }} else if (entry.value == 201) {{{nl}"
+    f"                text += L\" audio interface LEWITT CONNECT 6 volume output speakers headphones \\u58f0\\u5361 \\u97f3\\u7bb1 \\u8033\\u673a carte son enceintes casque\";{nl}"
     f"            }} else {{{nl}"
     f"                text += L\" Dock reset default \\u6062\\u590d\\u9ed8\\u8ba4\\u8bbe\\u7f6e \\u91cd\\u7f6e r\\u00e9initialiser\";{nl}"
     f"            }}{nl}"
@@ -2132,7 +2157,9 @@ new_dock_spec = (
     f"            {{(int)SettingKind::Dock, 107, kSectionDock}},{nl}"
     f"            {{(int)SettingKind::Dock, 108, kSectionDock}},{nl}"
     f"            {{(int)SettingKind::Dock, 109, kSectionDock}},{nl}"
-    f"            {{(int)SettingKind::Dock, 200, kSectionDock}},"
+    f"            {{(int)SettingKind::Dock, 200, kSectionDock}},{nl}"
+    f"            {{(int)SettingKind::Dock, 12, kSectionSystem}},{nl}"
+    f"            {{(int)SettingKind::Dock, 201, kSectionSystem}},"
 )
 text = replace_exact(text, old_dock_spec, new_dock_spec, "Dock_kSpecs")
 
@@ -2169,6 +2196,17 @@ new_place_dock = (
     f"                m_dockSlider[si] = {{rect.left + reset + std::round(12 * s), controlTop,{nl}"
     f"                                    m_dockReset[si].left - std::round(10 * s),{nl}"
     f"                                    controlBottom}};{nl}"
+    f"                break;{nl}"
+    f"            }}{nl}"
+    f"            if (entry.value == 201) {{{nl}"
+    f"                const float button = std::round(30 * s);{nl}"
+    f"                const float middle = (rect.top + rect.bottom) / 2;{nl}"
+    f"                const float right = rect.right - std::round(2 * s);{nl}"
+    f"                const float buttonWidth = std::round(148 * s);{nl}"
+    f"                m_pageButtons.push_back({{kPageAudioOutputCycle,{nl}"
+    f"                                         {{right - buttonWidth,{nl}"
+    f"                                          middle - button / 2, right,{nl}"
+    f"                                          middle + button / 2}}}});{nl}"
     f"                break;{nl}"
     f"            }}{nl}"
     f"            if (entry.value != 200) {{{nl}"
@@ -2213,7 +2251,7 @@ new_hit_dock = (
     f"                        break;{nl}"
     f"                    }}{nl}"
     f"                    for (const auto& [id, rect] : m_pageButtons) {{{nl}"
-    f"                        if (id == kPageWindhawk && PointInRect(list, rect)) {{{nl}"
+    f"                        if ((id == kPageWindhawk || id == kPageAudioOutputCycle) && PointInRect(list, rect)) {{{nl}"
     f"                            return {{Part::PageButton, id}};{nl}"
     f"                        }}{nl}"
     f"                    }}{nl}"
@@ -2302,16 +2340,18 @@ new_draw_dock = (
     f"                    right = std::min(right, rect.left);{nl}"
     f"                }}{nl}"
     f"            }}{nl}"
-    f"            label(row, (WCHAR)0xE777, right, Fg(0.95f));{nl}"
+    f"            label(row, (WCHAR)(entry.value == 201 ? 0xE7F5 : 0xE777), right, Fg(0.95f));{nl}"
     f"            for (const auto& [id, rect] : m_pageButtons) {{{nl}"
     f"                if (rect.top < row.top || rect.bottom > row.bottom) continue;{nl}"
     f"                const float radius = (rect.bottom - rect.top) / 2;{nl}"
     f"                const float lit = Hover(rect, m_hover.part == Part::PageButton && m_hover.index == id);{nl}"
     f"                brush->SetColor(Fg(0.08f + 0.06f * lit));{nl}"
     f"                GlassFill(target, {{rect, radius, radius}}, brush);{nl}"
-    f"                PCWSTR name = StandaloneDockText(L\"Restore defaults\",{nl}"
-    f"                                                 L\"\\u6062\\u590d\\u9ed8\\u8ba4\\u8bbe\\u7f6e\",{nl}"
-    f"                                                 L\"R\\u00e9initialiser\");{nl}"
+    f"                PCWSTR name = (id == kPageAudioOutputCycle){nl}"
+    f"                                  ? AudioOutputLabel(std::clamp(WhShim_GetSettingInt(L\"audio.hwOutputTarget\", 0), 0, 3)){nl}"
+    f"                                  : StandaloneDockText(L\"Restore defaults\",{nl}"
+    f"                                                       L\"\\u6062\\u590d\\u9ed8\\u8ba4\\u8bbe\\u7f6e\",{nl}"
+    f"                                                       L\"R\\u00e9initialiser\");{nl}"
     f"                brush->SetColor(Fg(0.95f));{nl}"
     f"                target->DrawText(name, (UINT32)wcslen(name), m_linkFormat.get(), rect, brush);{nl}"
     f"            }}{nl}"
@@ -2407,6 +2447,10 @@ new_click_windhawk = (
     f"        case Part::PageButton:{nl}"
     f"            if (hit.index == kPageWindhawk) {{{nl}"
     f"                ResetAllDockSettings();{nl}"
+    f"                StartIslandAnimation();{nl}"
+    f"            }} else if (hit.index == kPageAudioOutputCycle) {{{nl}"
+    f"                int cur = std::clamp(WhShim_GetSettingInt(L\"audio.hwOutputTarget\", 0), 0, 3);{nl}"
+    f"                WhShim_SetSettingInt(L\"audio.hwOutputTarget\", (cur + 1) % 4);{nl}"
     f"                StartIslandAnimation();{nl}"
     f"            }} else if (hit.index == kPageCopyLogs) {{"
 )
@@ -2951,6 +2995,187 @@ text = replace_exact(
     f"                    answered = WriteSoftBrightness(monitor, level) && answered;{nl}"
     f"                }}",
     "WriteBrightness_SoftFallback"
+)
+
+# 6g. Route Island Control Center Sound card slider & mute to hardware audio interface when enabled
+text = replace_exact(
+    text,
+    f"constexpr UINT WM_APP_TRIGGER_LAUNCHER = WM_APP + 210;",
+    f"constexpr UINT WM_APP_TRIGGER_LAUNCHER = WM_APP + 210;{nl}"
+    f"extern bool StandaloneHwAudioGet(PCWSTR defaultEndpointName, float* outScalar, float* outDb, bool* outMuted, WCHAR* outLabel, int labelCap);{nl}"
+    f"extern bool StandaloneHwAudioSet(PCWSTR defaultEndpointName, float scalar, bool muted, float* outDb);{nl}"
+    f"extern bool StandaloneHwAudioToggleMute(PCWSTR defaultEndpointName, float* outScalar, float* outDb, bool* outMuted);",
+    "HwAudio_Externs"
+)
+
+text = replace_exact(
+    text,
+    f"    bool m_hasVolume = false;{nl}"
+    f"    std::wstring m_device;",
+    f"    bool m_hasVolume = false;{nl}"
+    f"    bool m_hwAudioActive = false;{nl}"
+    f"    float m_hwAudioDb = 0.0f;{nl}"
+    f"    std::wstring m_hwAudioLabel;{nl}"
+    f"    std::wstring m_device;",
+    "HwAudio_Members"
+)
+
+text = replace_exact(
+    text,
+    f"        m_hasVolume = SUCCEEDED(volume->GetMasterVolumeLevelScalar(&m_volume)) &&{nl}"
+    f"                      SUCCEEDED(volume->GetMute(&muted));{nl}"
+    f"        m_muted = muted;{nl}"
+    f"    }}",
+    f"        m_hasVolume = SUCCEEDED(volume->GetMasterVolumeLevelScalar(&m_volume)) &&{nl}"
+    f"                      SUCCEEDED(volume->GetMute(&muted));{nl}"
+    f"        m_muted = muted;{nl}"
+    f"    }}{nl}"
+    f"    m_hwAudioActive = false;{nl}"
+    f"    m_hwAudioLabel.clear();{nl}"
+    f"    if (!m_device.empty()) {{{nl}"
+    f"        float hwVol = 0.0f, hwDb = 0.0f;{nl}"
+    f"        bool hwMuted = false;{nl}"
+    f"        WCHAR hwLbl[128]{{}};{nl}"
+    f"        if (StandaloneHwAudioGet(m_device.c_str(), &hwVol, &hwDb, &hwMuted, hwLbl, ARRAYSIZE(hwLbl))) {{{nl}"
+    f"            m_hasVolume = true;{nl}"
+    f"            m_volume = hwVol;{nl}"
+    f"            m_muted = hwMuted;{nl}"
+    f"            m_hwAudioActive = true;{nl}"
+    f"            m_hwAudioDb = hwDb;{nl}"
+    f"            m_hwAudioLabel = hwLbl;{nl}"
+    f"        }}{nl}"
+    f"    }}",
+    "HwAudio_Update"
+)
+
+text = replace_exact(
+    text,
+    f"        const std::wstring percent ={nl}"
+    f"            m_hasVolume ? (m_muted ? std::wstring(Tr(L\"Muted\", L\"Mudo\")){nl}"
+    f"                                   : std::to_wstring((int)std::lround({nl}"
+    f"                                         m_volume * 100)) +{nl}"
+    f"                                         L\"%\"){nl}"
+    f"                        : L\"\";",
+    f"        std::wstring percent;{nl}"
+    f"        if (m_hasVolume) {{{nl}"
+    f"            if (m_muted) {{{nl}"
+    f"                percent = Tr(L\"Muted\", L\"Mudo\");{nl}"
+    f"            }} else if (m_hwAudioActive) {{{nl}"
+    f"                WCHAR dbBuf[48]{{}};{nl}"
+    f"                float dbShown = std::fabs(m_hwAudioDb) < 0.05f ? 0.0f : m_hwAudioDb;{nl}"
+    f"                swprintf_s(dbBuf, L\"%.1f dB \\u00B7 %d%%\", dbShown, (int)std::lround(m_volume * 100));{nl}"
+    f"                percent = dbBuf;{nl}"
+    f"            }} else {{{nl}"
+    f"                percent = std::to_wstring((int)std::lround(m_volume * 100)) + L\"%\";{nl}"
+    f"            }}{nl}"
+    f"        }}",
+    "HwAudio_DrawPercent"
+)
+
+text = replace_exact(
+    text,
+    f"        const std::wstring device = m_device.empty(){nl}"
+    f"                                        ? std::wstring(Tr(L\"Output\", L\"Saída\")){nl}"
+    f"                                        : m_device;",
+    f"        const std::wstring device = (m_hwAudioActive && !m_hwAudioLabel.empty()){nl}"
+    f"                                        ? m_hwAudioLabel{nl}"
+    f"                                        : (m_device.empty(){nl}"
+    f"                                               ? std::wstring(Tr(L\"Output\", L\"Saída\")){nl}"
+    f"                                               : m_device);",
+    "HwAudio_DrawDevice"
+)
+
+text = replace_exact(
+    text,
+    f"    if (auto volume = g_island->GetVolume(nullptr)) {{{nl}"
+    f"        volume->SetMasterVolumeLevelScalar(level, nullptr);{nl}"
+    f"        volume->SetMute(level <= 0.001f, nullptr);{nl}"
+    f"    }}{nl}"
+    f"    m_volume = level;{nl}"
+    f"    m_muted = level <= 0.001f;{nl}"
+    f"    g_island->OnVolumeChanged();",
+    f"    if (!mixer && m_hwAudioActive && !m_device.empty()) {{{nl}"
+    f"        float newDb = m_hwAudioDb;{nl}"
+    f"        StandaloneHwAudioSet(m_device.c_str(), level, level <= 0.001f, &newDb);{nl}"
+    f"        m_hwAudioDb = newDb;{nl}"
+    f"        m_volume = level;{nl}"
+    f"        m_muted = level <= 0.001f;{nl}"
+    f"        g_island->OnVolumeChanged();{nl}"
+    f"        return;{nl}"
+    f"    }}{nl}"
+    f"    if (auto volume = g_island->GetVolume(nullptr)) {{{nl}"
+    f"        volume->SetMasterVolumeLevelScalar(level, nullptr);{nl}"
+    f"        volume->SetMute(level <= 0.001f, nullptr);{nl}"
+    f"    }}{nl}"
+    f"    m_volume = level;{nl}"
+    f"    m_muted = level <= 0.001f;{nl}"
+    f"    g_island->OnVolumeChanged();",
+    "HwAudio_SetVolumeAt"
+)
+
+text = replace_exact(
+    text,
+    f"    if (auto volume = g_island->GetVolume(nullptr)) {{{nl}"
+    f"        const float level = std::clamp(m_volume + step, 0.0f, 1.0f);{nl}"
+    f"        volume->SetMasterVolumeLevelScalar(level, nullptr);{nl}"
+    f"        if (level > 0) {{{nl}"
+    f"            volume->SetMute(FALSE, nullptr);{nl}"
+    f"        }}{nl}"
+    f"        m_volume = level;{nl}"
+    f"        m_muted = false;{nl}"
+    f"        g_island->OnVolumeChanged();{nl}"
+    f"    }}",
+    f"    if (m_hwAudioActive && !m_device.empty()) {{{nl}"
+    f"        const float level = std::clamp(m_volume + step, 0.0f, 1.0f);{nl}"
+    f"        float newDb = m_hwAudioDb;{nl}"
+    f"        StandaloneHwAudioSet(m_device.c_str(), level, false, &newDb);{nl}"
+    f"        m_hwAudioDb = newDb;{nl}"
+    f"        m_volume = level;{nl}"
+    f"        m_muted = false;{nl}"
+    f"        g_island->OnVolumeChanged();{nl}"
+    f"        return true;{nl}"
+    f"    }}{nl}"
+    f"    if (auto volume = g_island->GetVolume(nullptr)) {{{nl}"
+    f"        const float level = std::clamp(m_volume + step, 0.0f, 1.0f);{nl}"
+    f"        volume->SetMasterVolumeLevelScalar(level, nullptr);{nl}"
+    f"        if (level > 0) {{{nl}"
+    f"            volume->SetMute(FALSE, nullptr);{nl}"
+    f"        }}{nl}"
+    f"        m_volume = level;{nl}"
+    f"        m_muted = false;{nl}"
+    f"        g_island->OnVolumeChanged();{nl}"
+    f"    }}",
+    "HwAudio_OnWheel"
+)
+
+text = replace_exact(
+    text,
+    f"        case Part::VolumeIcon:{nl}"
+    f"            if (auto volume = g_island ? g_island->GetVolume(nullptr) : nullptr) {{{nl}"
+    f"                volume->SetMute(!m_muted, nullptr);{nl}"
+    f"                m_muted = !m_muted;{nl}"
+    f"                g_island->OnVolumeChanged();{nl}"
+    f"            }}{nl}"
+    f"            return true;",
+    f"        case Part::VolumeIcon:{nl}"
+    f"            if (m_hwAudioActive && m_view != View::Mixer && !m_device.empty()) {{{nl}"
+    f"                float newVol = m_volume, newDb = m_hwAudioDb;{nl}"
+    f"                bool newMuted = !m_muted;{nl}"
+    f"                if (StandaloneHwAudioToggleMute(m_device.c_str(), &newVol, &newDb, &newMuted)) {{{nl}"
+    f"                    m_volume = newVol;{nl}"
+    f"                    m_hwAudioDb = newDb;{nl}"
+    f"                    m_muted = newMuted;{nl}"
+    f"                    if (g_island) g_island->OnVolumeChanged();{nl}"
+    f"                }}{nl}"
+    f"                return true;{nl}"
+    f"            }}{nl}"
+    f"            if (auto volume = g_island ? g_island->GetVolume(nullptr) : nullptr) {{{nl}"
+    f"                volume->SetMute(!m_muted, nullptr);{nl}"
+    f"                m_muted = !m_muted;{nl}"
+    f"                g_island->OnVolumeChanged();{nl}"
+    f"            }}{nl}"
+    f"            return true;",
+    "HwAudio_MuteClick"
 )
 
 # 7. Strip Windhawk launcher / Wh_ModInit..Wh_ModUninit at bottom and expose Standalone API
