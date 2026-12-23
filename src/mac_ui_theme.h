@@ -110,8 +110,6 @@ inline void ApplyMacLiquidGlassBackdrop(HWND hwnd, const MARGINS& glassMargins) 
     DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(33), &corner, sizeof(corner));
     COLORREF border = kBorderColorRef;
     DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(34), &border, sizeof(border));
-    COLORREF caption = kTitlebarColorRef;
-    DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(35), &caption, sizeof(caption));
     DWORD backdrop = 3;  // DWMSBT_TRANSIENTWINDOW (Win11 Acrylic blur)
     DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38), &backdrop, sizeof(backdrop));
     DwmExtendFrameIntoClientArea(hwnd, &glassMargins);
