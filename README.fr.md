@@ -5,10 +5,11 @@
 **Un environnement de bureau Windows 11 (x64) inspiré de macOS, natif en C++23, ultra-léger et tout en verre liquide sombre.**
 <sub>*Anciennement Mac Island & Dock Standalone*</sub>
 
+[![Release](https://img.shields.io/github/v/release/Petittux1/IslandShell?style=flat-square&color=0A84FF&label=Release)](https://github.com/Petittux1/IslandShell/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Petittux1/IslandShell/total?style=flat-square&color=30D158&label=T%C3%A9l%C3%A9chargements)](https://github.com/Petittux1/IslandShell/releases)
+[![Stars](https://img.shields.io/github/stars/Petittux1/IslandShell?style=flat-square&color=FFD60A&label=Stars)](https://github.com/Petittux1/IslandShell/stargazers)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011%20x64-0A84FF?style=flat-square&logo=windows11&logoColor=white)](https://github.com/Petittux1/IslandShell/releases)
-[![Stack](https://img.shields.io/badge/Stack-C%2B%2B23%20%C2%B7%20Direct2D%20%C2%B7%20D3D11-30D158?style=flat-square)](#crédits-et-licence)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0.000%25-30D158?style=flat-square)](#benchmarks-vs-windows-11-stock)
-[![Languages](https://img.shields.io/badge/UI-EN%20%C2%B7%20%E4%B8%AD%E6%96%87%20%C2%B7%20FR-BF5AF2?style=flat-square)](#points-forts)
 [![License](https://img.shields.io/badge/License-GPL--3.0-FF9F0A?style=flat-square)](LICENSE)
 
 [English](README.md) · [简体中文](README.zh-CN.md) · **Français**
@@ -41,6 +42,8 @@
 Utilisable aux côtés de Windows (`--hide-taskbar`) ou en remplacement complet d'`explorer.exe` comme `Winlogon\Shell` (`--shell`), **sans Windhawk à l'exécution**. Vous profitez d'une interface **Liquid Glass** sombre unifiée, d'un Finder personnalisé, d'un Moniteur d'activité, d'animations GPU fluides et d'une recherche instantanée sur tout le PC, le tout en consommant **~3× moins de RAM et de handles** que le shell Windows 11 d'origine.
 
 > **Langue unifiée en direct :** Changer la langue dans les **paramètres de l'Island** met instantanément à jour l'Island, le Dock, le Bureau, le Launcher, `MacFinder`, `MacActivityMonitor`, l'OSD volume et `Win+R` (**Français**, **English**, **简体中文**).
+
+**Pour qui ?** Pour tous ceux qui cherchent une suite de personnalisation Windows 11 open source et un remplacement d'`explorer.exe` en **C++23 / Win32 / Direct2D** natif — sans lourdeur Electron/WebView2, sans Windhawk en tâche de fond et réversible vers Windows stock à tout moment.
 
 ---
 

@@ -1,0 +1,45 @@
+name: Bug report
+description: Report a crash, visual glitch, or unexpected behavior in IslandShell
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please include as much detail as you can so it's easy to reproduce and fix.
+  - type: input
+    id: version
+    attributes:
+      label: IslandShell Version
+      placeholder: "e.g. v3.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Running Mode
+      options:
+        - "Full Shell Mode (UIAccess / MacIslandLauncher.exe)"
+        - "Full Shell Mode (toggle_shell.ps1 -Mode shell)"
+        - "App Mode (--hide-taskbar)"
+        - "MacFinder standalone"
+        - "MacActivityMonitor standalone"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows 11 Build & Display Setup
+      placeholder: "e.g. Win11 24H2 (26100), dual monitor (1440p @ 100% + 4K @ 150%)"
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and exact steps to reproduce it.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Screenshots (optional)
+      description: "If it crashed, attach `%LOCALAPPDATA%\\MacIslandDock\\crash.log` (or paste the relevant lines)."

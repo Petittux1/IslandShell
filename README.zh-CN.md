@@ -5,10 +5,11 @@
 **专为 Windows 11 (x64) 打造的轻量级原生 C++23 仿 macOS 桌面 Shell 与暗色液态玻璃系统套件。**
 <sub>*原名 Mac Island & Dock Standalone*</sub>
 
+[![Release](https://img.shields.io/github/v/release/Petittux1/IslandShell?style=flat-square&color=0A84FF&label=%E7%89%88%E6%9C%AC)](https://github.com/Petittux1/IslandShell/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Petittux1/IslandShell/total?style=flat-square&color=30D158&label=%E4%B8%8B%E8%BD%BD%E9%87%8F)](https://github.com/Petittux1/IslandShell/releases)
+[![Stars](https://img.shields.io/github/stars/Petittux1/IslandShell?style=flat-square&color=FFD60A&label=Stars)](https://github.com/Petittux1/IslandShell/stargazers)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011%20x64-0A84FF?style=flat-square&logo=windows11&logoColor=white)](https://github.com/Petittux1/IslandShell/releases)
-[![Stack](https://img.shields.io/badge/Stack-C%2B%2B23%20%C2%B7%20Direct2D%20%C2%B7%20D3D11-30D158?style=flat-square)](#致谢与开源协议)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0.000%25-30D158?style=flat-square)](#与原生-windows-11-的实测对比)
-[![Languages](https://img.shields.io/badge/UI-EN%20%C2%B7%20%E4%B8%AD%E6%96%87%20%C2%B7%20FR-BF5AF2?style=flat-square)](#核心亮点)
 [![License](https://img.shields.io/badge/License-GPL--3.0-FF9F0A?style=flat-square)](LICENSE)
 
 [English](README.md) · **简体中文** · [Français](README.fr.md)
@@ -41,6 +42,8 @@
 既可与原生 Windows 共存运行（`--hide-taskbar`），也可完全替代 `explorer.exe` 作为 `Winlogon\Shell`（`--shell`），**运行时无需依赖 Windhawk**。在提供统一暗色**液态玻璃（Liquid Glass）**桌面、定制访达、活动监视器、GPU 窗口动画与全盘秒搜的同时，**内存与句柄占用仅为原生 Windows 11 外壳的约 1/3**。
 
 > **全局多语言实时联动：** 在**灵动岛设置**中切换语言（**简体中文 / English / Français**），灵动岛、程序坞、桌面、启动台、`MacFinder`、`MacActivityMonitor`、音量 HUD 与 `Win+R` 运行框将全部实时同步更新。
+
+**适合谁？** 希望在 Windows 11 上获得仿 macOS 桌面美化、液态玻璃灵动岛、程序坞与更轻量的 `explorer.exe` 资源管理器替代方案的用户——纯原生 **C++23 / Win32 / Direct2D** 实现，拒绝 Electron/WebView2 臃肿占用，运行时无需 Windhawk，随时一键回退原生桌面。
 
 ---
 

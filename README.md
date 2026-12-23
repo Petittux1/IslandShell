@@ -5,10 +5,11 @@
 **A lightweight, native C++23 macOS-inspired desktop shell and dark Liquid Glass system suite for Windows 11 (x64).**
 <sub>*Formerly Mac Island & Dock Standalone*</sub>
 
+[![Release](https://img.shields.io/github/v/release/Petittux1/IslandShell?style=flat-square&color=0A84FF&label=Release)](https://github.com/Petittux1/IslandShell/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Petittux1/IslandShell/total?style=flat-square&color=30D158&label=Downloads)](https://github.com/Petittux1/IslandShell/releases)
+[![Stars](https://img.shields.io/github/stars/Petittux1/IslandShell?style=flat-square&color=FFD60A&label=Stars)](https://github.com/Petittux1/IslandShell/stargazers)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011%20x64-0A84FF?style=flat-square&logo=windows11&logoColor=white)](https://github.com/Petittux1/IslandShell/releases)
-[![Stack](https://img.shields.io/badge/Stack-C%2B%2B23%20%C2%B7%20Direct2D%20%C2%B7%20D3D11-30D158?style=flat-square)](#credits--license)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0.000%25-30D158?style=flat-square)](#benchmarks-vs-stock-windows-11)
-[![Languages](https://img.shields.io/badge/UI-EN%20%C2%B7%20%E4%B8%AD%E6%96%87%20%C2%B7%20FR-BF5AF2?style=flat-square)](#highlights)
 [![License](https://img.shields.io/badge/License-GPL--3.0-FF9F0A?style=flat-square)](LICENSE)
 
 **English** · [简体中文](README.zh-CN.md) · [Français](README.fr.md)
@@ -41,6 +42,8 @@
 Run it safely alongside stock Windows (`--hide-taskbar`) or replace `explorer.exe` completely as your `Winlogon\Shell` (`--shell`) — **no Windhawk required at runtime**. You get a unified dark **Liquid Glass** desktop shell, custom Finder, custom Activity Monitor, GPU window animations, and instant whole-PC search while using **~3× less RAM and handles** than the stock Windows 11 shell stack.
 
 > **Unified UI Languages:** Switching the language inside **Island Settings** live-updates the Island, Dock, Desktop, Launcher, `MacFinder`, `MacActivityMonitor`, Volume OSD, and `Win+R` dialog across **English**, **French**, and **Simplified Chinese**.
+
+**Who is this for?** Anyone who wants a fast, open-source, native **C++23 / Win32 / Direct2D** Windows 11 customization suite and Explorer replacement — without Electron/WebView2 memory bloat, without keeping Windhawk running in the background, and with full rollback to stock `explorer.exe` at any time.
 
 ---
 
