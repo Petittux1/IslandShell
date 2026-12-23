@@ -339,6 +339,7 @@ bool MacFinderWindow::Create(const std::wstring& initialPath, const std::wstring
     usnindex::GlobalIndex().EnsureStartedAsync();
 
     m_places = GetSidebarPlaces();
+    m_cloudPlaces = GetCloudSidebarPlaces();
     {
         std::vector<FinderItem> unused;
         EnumerateThisPc(unused, m_drives);
@@ -917,6 +918,18 @@ void MacFinderWindow::ComputeGeometry(float winW, float winH) {
         m_placeRects[i] = D2D1::RectF(8.0f, sy, kSidebarW - 8.0f, sy + 29.0f);
         sy += 31.0f;
     }
+    m_cloudRects.resize(m_cloudPlaces.size());
+    if (!m_cloudPlaces.empty()) {
+        sy += 12.0f + 22.0f;
+        for (size_t i = 0; i < m_cloudPlaces.size(); i++) {
+            if (sy + 29.0f > winH - kStatusH - 6.0f) {
+                m_cloudRects[i] = D2D1::RectF(0, 0, 0, 0);
+            } else {
+                m_cloudRects[i] = D2D1::RectF(8.0f, sy, kSidebarW - 8.0f, sy + 29.0f);
+            }
+            sy += 31.0f;
+        }
+    }
     sy += 12.0f + 22.0f;
     m_driveRects.resize(m_drives.size());
     for (size_t i = 0; i < m_drives.size(); i++) {
@@ -1247,8 +1260,39 @@ void MacFinderWindow::RenderChrome(HDC targetDc) {
                           activePlace ? m_fontUi12Semi.Get() : m_fontUi12.Get(), tR, brush.Get());
         }
 
-        if (!m_drives.empty() && !m_placeRects.empty()) {
-            float drvHdrTop = m_placeRects.back().bottom + 14.0f;
+        float nextHdrTop = !m_placeRects.empty() ? (m_placeRects.back().bottom + 14.0f) : (kTopChromeH + 10.0f);
+
+        if (!m_cloudPlaces.empty() && !m_cloudRects.empty() && m_cloudRects[0].bottom > m_cloudRects[0].top) {
+            brush->SetColor(macui::kTextMutedD2D());
+            PCWSTR cloudHdr = maci18n::Pick(lang, L"Cloud", L"Cloud", L"\u4e91\u76d8");
+            rt->DrawTextW(cloudHdr, static_cast<UINT32>(wcslen(cloudHdr)), m_fontUi11.Get(),
+                          D2D1::RectF(16.0f, nextHdrTop, kSidebarW - 12.0f, nextHdrTop + 20.0f),
+                          brush.Get());
+
+            float lastVisibleBottom = nextHdrTop + 20.0f;
+            const size_t cloudCount = std::min(m_cloudPlaces.size(), m_cloudRects.size());
+            for (size_t i = 0; i < cloudCount; i++) {
+                const auto& r = m_cloudRects[i];
+                if (r.bottom <= r.top) continue;
+                bool activeCloud = (_wcsicmp(curNorm.c_str(), NormalizeDirectoryPath(m_cloudPlaces[i].targetPath).c_str()) == 0);
+                bool hov = (m_hoverHit.kind == ChromeHitKind::SidebarCloud &&
+                            m_hoverHit.index == static_cast<int>(i));
+                if (activeCloud || hov) macui::DrawLiquidGlassPill(rt, brush.Get(), r, 7.0f, activeCloud, hov);
+                brush->SetColor(activeCloud ? macui::kAccentD2D() : macui::kTextSecondaryD2D());
+                D2D1_RECT_F gR = D2D1::RectF(r.left + 8.0f, r.top, r.left + 28.0f, r.bottom);
+                rt->DrawTextW(&m_cloudPlaces[i].iconGlyph, 1, m_fontGlyph14.Get(), gR, brush.Get());
+
+                brush->SetColor(activeCloud ? macui::kTextPrimaryD2D() : macui::kTextSecondaryD2D());
+                D2D1_RECT_F tR = D2D1::RectF(r.left + 32.0f, r.top, r.right - 8.0f, r.bottom);
+                rt->DrawTextW(m_cloudPlaces[i].label.c_str(), static_cast<UINT32>(m_cloudPlaces[i].label.size()),
+                              activeCloud ? m_fontUi12Semi.Get() : m_fontUi12.Get(), tR, brush.Get());
+                lastVisibleBottom = r.bottom;
+            }
+            nextHdrTop = lastVisibleBottom + 14.0f;
+        }
+
+        if (!m_drives.empty() && !m_driveRects.empty() && m_driveRects[0].bottom > m_driveRects[0].top) {
+            float drvHdrTop = nextHdrTop;
             brush->SetColor(macui::kTextMutedD2D());
             PCWSTR drvHdr = maci18n::Pick(lang, L"Devices & Drives",
                                           L"P\u00e9riph\u00e9riques et lecteurs",
@@ -1749,7 +1793,11 @@ void MacFinderWindow::ApplyCompletedDirLoads() {
         if (res.gen != pane.dirGen.load(std::memory_order_acquire)) continue;
 
         pane.loading = false;
-        if (res.updatedDrives) m_drives = std::move(res.drives);
+        if (res.updatedDrives) {
+            m_drives = std::move(res.drives);
+            m_cloudPlaces = GetCloudSidebarPlaces();
+            LayoutChildren();
+        }
 
         FinderTab* tab = pane.ActiveTab();
         if (!tab || _wcsicmp(tab->currentPath.c_str(), res.loadedPath.c_str()) != 0) continue;
@@ -3153,6 +3201,9 @@ MacFinderWindow::ChromeHit MacFinderWindow::HitTestChrome(float dipX, float dipY
         for (int i = 0; i < static_cast<int>(m_placeRects.size()); i++) {
             if (PointInRect(m_placeRects[i], dipX, dipY)) return {ChromeHitKind::SidebarPlace, i};
         }
+        for (int i = 0; i < static_cast<int>(m_cloudRects.size()); i++) {
+            if (PointInRect(m_cloudRects[i], dipX, dipY)) return {ChromeHitKind::SidebarCloud, i};
+        }
         for (int i = 0; i < static_cast<int>(m_driveRects.size()); i++) {
             if (PointInRect(m_driveRects[i], dipX, dipY)) return {ChromeHitKind::SidebarDrive, i};
         }
@@ -3292,6 +3343,8 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                          reinterpret_cast<LPARAM>(maci18n::T(L"Search\u2026", L"Rechercher\u2026", L"\u641c\u7d22\u2026")));
         }
         m_places = GetSidebarPlaces();
+        m_cloudPlaces = GetCloudSidebarPlaces();
+        LayoutChildren();
         for (auto& p : m_panes) {
             for (auto& t : p.tabs) t.title = TitleForPath(t.currentPath);
             SetupListViewColumns(PaneIndexForList(p.list), true);
@@ -3339,6 +3392,13 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 HitTestChrome(dipX, dipY).kind == ChromeHitKind::None) return HTCAPTION;
             return HTCLIENT;
         }
+        case WM_NCACTIVATE:
+            if (IsIconic(m_hwnd)) break;
+            m_active = (wParam != FALSE);
+            RenderChrome();
+            return TRUE;
+        case WM_NCPAINT:
+            return 0;
         case WM_ACTIVATE:
             m_active = (LOWORD(wParam) != WA_INACTIVE);
             RenderChrome();
@@ -3453,6 +3513,11 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                         NavigateCurrent(m_places[hit.index].targetPath, true);
                     }
                     break;
+                case ChromeHitKind::SidebarCloud:
+                    if (hit.index >= 0 && hit.index < static_cast<int>(m_cloudPlaces.size())) {
+                        NavigateCurrent(m_cloudPlaces[hit.index].targetPath, true);
+                    }
+                    break;
                 case ChromeHitKind::SidebarDrive:
                     if (hit.index >= 0 && hit.index < static_cast<int>(m_drives.size())) {
                         NavigateCurrent(m_drives[hit.index].root, true);
@@ -3470,6 +3535,9 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             else if (hit.kind == ChromeHitKind::SidebarPlace &&
                      hit.index >= 0 && hit.index < static_cast<int>(m_places.size())) {
                 AddTab(m_places[hit.index].targetPath, true);
+            } else if (hit.kind == ChromeHitKind::SidebarCloud &&
+                       hit.index >= 0 && hit.index < static_cast<int>(m_cloudPlaces.size())) {
+                AddTab(m_cloudPlaces[hit.index].targetPath, true);
             } else if (hit.kind == ChromeHitKind::SidebarDrive &&
                        hit.index >= 0 && hit.index < static_cast<int>(m_drives.size())) {
                 AddTab(m_drives[hit.index].root, true);

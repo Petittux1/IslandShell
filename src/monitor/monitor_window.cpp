@@ -1448,6 +1448,13 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return HTCLIENT;
         }
+        case WM_NCACTIVATE:
+            if (IsIconic(m_hwnd)) break;
+            m_active = (wParam != FALSE);
+            Render();
+            return TRUE;
+        case WM_NCPAINT:
+            return 0;
         case WM_ACTIVATE:
             m_active = (LOWORD(wParam) != WA_INACTIVE);
             Render();

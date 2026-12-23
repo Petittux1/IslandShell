@@ -167,6 +167,7 @@ private:
         ToggleDualPane,
         TogglePreview,
         SidebarPlace,
+        SidebarCloud,
         SidebarDrive,
     };
 
@@ -313,8 +314,10 @@ private:
     float m_tlHoverTarget = 0.0f;
 
     std::vector<SidebarPlace> m_places;
+    std::vector<SidebarPlace> m_cloudPlaces;
     std::vector<DriveInfo> m_drives;
     std::vector<D2D1_RECT_F> m_placeRects;
+    std::vector<D2D1_RECT_F> m_cloudRects;
     std::vector<D2D1_RECT_F> m_driveRects;
     std::vector<BreadcrumbSegment> m_breadcrumbs;
 

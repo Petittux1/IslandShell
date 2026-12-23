@@ -109,7 +109,7 @@ if ($Target -eq 'all' -or $Target -eq 'shell') {
     }
 
     $shellObjs = @($coreObj) + (Compile-CppUnits @(
-        'windhawk_shim.cpp', 'usn_index.cpp', 'file_search.cpp', 'mac_glass_menu.cpp', 'shell_context_actions.cpp', 'standalone_dock.cpp', 'alt_tab.cpp',
+        'windhawk_shim.cpp', 'usn_index.cpp', 'file_search.cpp', 'mac_glass_menu.cpp', 'shell_context_actions.cpp', 'window_animator.cpp', 'standalone_dock.cpp', 'alt_tab.cpp',
         'desktop_icons.cpp', 'run_dialog.cpp', 'audio_interface_ctl.cpp', 'volume_osd.cpp', 'shell_host.cpp', 'main.cpp'
     ) 'shell_objs')
 
@@ -124,7 +124,7 @@ if ($Target -eq 'all' -or $Target -eq 'shell') {
         '-lsetupapi', '-lcfgmgr32', '-luserenv', '-lbcrypt', '-luxtheme', '-luser32', '-ladvapi32'
     )
     Write-Host "Linking $shellExe..."
-    & $clang -target x86_64-w64-mingw32 -static-libstdc++ -static-libgcc @shellObjs -o $shellExe @shellLibs
+    & $clang -s -target x86_64-w64-mingw32 -static-libstdc++ -static-libgcc @shellObjs -o $shellExe @shellLibs
     if ($LASTEXITCODE -ne 0) { throw "Shell linking failed" }
     $shellManifest = if ($UiAccess) { $uiAccessManifestPath } else { $manifestPath }
     Embed-AppManifest $shellExe $shellManifest
@@ -134,10 +134,18 @@ if ($Target -eq 'all' -or $Target -eq 'shell') {
     $launcherExe = Join-Path $buildDir 'MacIslandLauncher.exe'
     $launcherLibs = @('-mwindows', '-municode', '-lshell32', '-luser32')
     Write-Host "Linking $launcherExe..."
-    & $clang -target x86_64-w64-mingw32 -static-libstdc++ -static-libgcc @launcherObjs -o $launcherExe @launcherLibs
+    & $clang -s -target x86_64-w64-mingw32 -static-libstdc++ -static-libgcc @launcherObjs -o $launcherExe @launcherLibs
     if ($LASTEXITCODE -ne 0) { throw "Launcher linking failed" }
     Embed-AppManifest $launcherExe $manifestPath
     Write-Host "BUILD SUCCESS: $launcherExe"
+
+    $hookDll = Join-Path $buildDir 'MacAnimHook.dll'
+    Write-Host "Building $hookDll..."
+    & $clang -x c++ -std=c++23 -O2 -s -shared -target x86_64-w64-mingw32 -static-libstdc++ -static-libgcc `
+        -DUNICODE -D_UNICODE -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00 -DWIN32_LEAN_AND_MEAN `
+        "-I$srcDir" (Join-Path $srcDir 'anim_hook\anim_hook.cpp') -o $hookDll -luser32 -ldwmapi -lkernel32
+    if ($LASTEXITCODE -ne 0) { throw "MacAnimHook.dll build failed" }
+    Write-Host "BUILD SUCCESS: $hookDll"
 }
 
 if ($Target -eq 'all' -or $Target -eq 'finder') {
@@ -148,7 +156,9 @@ if ($Target -eq 'all' -or $Target -eq 'finder') {
         'finder\finder_shell.cpp', 'finder\finder_shell_window.cpp', 'finder\finder_window.cpp', 'finder\main_finder.cpp'
     ) 'finder_objs'
 
-    $finderOutName = if (Get-Process -Name 'MacFinder' -ErrorAction SilentlyContinue) { 'MacFinder_new.exe' } else { 'MacFinder.exe' }
+    $finderDefault = Join-Path $buildDir 'MacFinder.exe'
+    $finderLocked = Get-Process -Name 'MacFinder' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $finderDefault }
+    $finderOutName = if ($finderLocked) { 'MacFinder_new.exe' } else { 'MacFinder.exe' }
     $finderExe = Join-Path $buildDir $finderOutName
     $finderLibs = @(
         '-mwindows', '-municode',
@@ -157,7 +167,7 @@ if ($Target -eq 'all' -or $Target -eq 'finder') {
         '-luuid', '-luxtheme', '-luser32', '-ladvapi32', '-lshcore'
     )
     Write-Host "Linking $finderExe..."
-    & $clang -target x86_64-w64-mingw32 -static-libstdc++ -static-libgcc @finderObjs -o $finderExe @finderLibs
+    & $clang -s -target x86_64-w64-mingw32 -static-libstdc++ -static-libgcc @finderObjs -o $finderExe @finderLibs
     if ($LASTEXITCODE -ne 0) { throw "MacFinder linking failed" }
     Embed-AppManifest $finderExe
     Write-Host "BUILD SUCCESS: $finderExe"
@@ -168,7 +178,9 @@ if ($Target -eq 'all' -or $Target -eq 'monitor') {
         'monitor\perf_sampler.cpp', 'monitor\monitor_window.cpp', 'monitor\main_monitor.cpp', 'run_dialog.cpp'
     ) 'monitor_objs'
 
-    $monOutName = if (Get-Process -Name 'MacActivityMonitor' -ErrorAction SilentlyContinue) { 'MacActivityMonitor_new.exe' } else { 'MacActivityMonitor.exe' }
+    $monDefault = Join-Path $buildDir 'MacActivityMonitor.exe'
+    $monLocked = Get-Process -Name 'MacActivityMonitor' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $monDefault }
+    $monOutName = if ($monLocked) { 'MacActivityMonitor_new.exe' } else { 'MacActivityMonitor.exe' }
     $monExe = Join-Path $buildDir $monOutName
     $monLibs = @(
         '-mwindows', '-municode',
@@ -178,7 +190,7 @@ if ($Target -eq 'all' -or $Target -eq 'monitor') {
         '-luuid', '-luxtheme', '-luser32', '-ladvapi32', '-lshcore'
     )
     Write-Host "Linking $monExe..."
-    & $clang -target x86_64-w64-mingw32 -static-libstdc++ -static-libgcc @monObjs -o $monExe @monLibs
+    & $clang -s -target x86_64-w64-mingw32 -static-libstdc++ -static-libgcc @monObjs -o $monExe @monLibs
     if ($LASTEXITCODE -ne 0) { throw "MacActivityMonitor linking failed" }
     Embed-AppManifest $monExe
     Write-Host "BUILD SUCCESS: $monExe"

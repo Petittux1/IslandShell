@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -21,6 +22,7 @@ class StandaloneDock {
     void ReloadSettings();
     void OnDisplayChange();
     void OnStartKeyPressed();
+    bool GetIconScreenRectForHwnd(HWND target, RECT* outRect) const;
     HWND Window() const { return m_hwnd; }
 
    private:
@@ -196,6 +198,7 @@ class StandaloneDock {
     HWINEVENTHOOK m_hookMin = nullptr;
 
     // Direct3D / DXGI / Direct2D / DirectComposition / DWrite / WIC
+    mutable std::mutex m_itemsMutex;
     struct ComResources;
     std::unique_ptr<ComResources> m_gfx;
 };

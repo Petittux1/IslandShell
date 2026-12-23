@@ -14,6 +14,7 @@
 #include "island_core.h"
 #include "standalone_dock.h"
 #include "shell_host.h"
+#include "window_animator.h"
 
 namespace {
 
@@ -50,9 +51,18 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep) {
     }
     DWORD code = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionCode : 0;
     void* addr = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionAddress : nullptr;
-    WCHAR buf[192]{};
-    swprintf_s(buf, L"Unhandled exception code=0x%08X addr=0x%p",
-               static_cast<unsigned>(code), addr);
+    HMODULE mod = nullptr;
+    unsigned long long rva = 0;
+    if (addr && GetModuleHandleExW(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                    reinterpret_cast<LPCWSTR>(addr), &mod) &&
+        mod) {
+        rva = reinterpret_cast<uintptr_t>(addr) - reinterpret_cast<uintptr_t>(mod);
+    }
+    WCHAR buf[224]{};
+    swprintf_s(buf, L"Unhandled exception code=0x%08X addr=0x%p rva=0x%llX",
+               static_cast<unsigned>(code), addr, rva);
     LogCrashLine(buf);
     return EXCEPTION_EXECUTE_HANDLER;
 }
@@ -275,6 +285,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         g_activeDock = &dock;
         dock.Start();
         shell.SetOnStartKey([&dock]() { dock.OnStartKeyPressed(); });
+        GlobalWindowAnimator().SetDockIconProvider(
+            [&dock](HWND hwnd, RECT* rc) { return dock.GetIconScreenRectForHwnd(hwnd, rc); });
     }
 
     if (shellMode && !noStartup) {
@@ -288,6 +300,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     }
 
     g_cleanExiting.store(true, std::memory_order_release);
+    GlobalWindowAnimator().SetDockIconProvider({});
     if (!noDock) {
         dock.Stop();
         g_activeDock = nullptr;

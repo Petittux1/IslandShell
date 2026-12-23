@@ -1,4 +1,5 @@
 #include "alt_tab.h"
+#include "window_animator.h"
 
 #include <d2d1.h>
 #include <dwrite.h>
@@ -451,10 +452,10 @@ void AltTabSwitcher::Commit(bool cancel) {
         GetWindowThreadProcessId(target, &pid);
         AllowSetForegroundWindow(pid ? pid : ASFW_ANY);
         if (IsIconic(target)) {
-            ShowWindowAsync(target, SW_RESTORE);
+            GlobalWindowAnimator().NotifyDockRestore(target);
+        } else {
+            GlobalWindowAnimator().NotifySwitch(target);
         }
-        SwitchToThisWindow(target, TRUE);
-        SetForegroundWindow(target);
     }
 }
 
@@ -462,6 +463,7 @@ void AltTabSwitcher::CloseCardAt(size_t idx) {
     if (idx >= m_entries.size()) return;
     HWND target = m_entries[idx].hwnd;
     if (target && IsWindow(target)) {
+        GlobalWindowAnimator().NotifyClose(target);
         PostMessageW(target, WM_CLOSE, 0, 0);
     }
     if (m_entries[idx].thumb) DwmUnregisterThumbnail(m_entries[idx].thumb);

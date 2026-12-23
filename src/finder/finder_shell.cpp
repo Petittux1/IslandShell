@@ -6,6 +6,7 @@
 #include "../mac_ui_theme.h"
 
 #include <ole2.h>
+#include <sddl.h>
 #include <shellapi.h>
 #include <shlwapi.h>
 #include <wincodec.h>
@@ -354,6 +355,235 @@ std::vector<SidebarPlace> GetSidebarPlaces() {
     addKnown(maci18n::Pick(lang, L"Videos", L"Vid\u00e9os", L"\u89c6\u9891"), FOLDERID_Videos, L'\uE714');
     places.push_back({maci18n::Pick(lang, L"Recycle Bin", L"Corbeille", L"\u56de\u6536\u7ad9"), kPathRecycleBin, L'\uE74D'});
     return places;
+}
+
+namespace {
+
+bool IsExcludedCloudText(const std::wstring& s) {
+    if (s.empty()) return false;
+    std::wstring low = ToLower(s);
+    return low.find(L"baidu") != std::wstring::npos ||
+           low.find(L"baidunetdisk") != std::wstring::npos ||
+           low.find(L"\u767e\u5ea6") != std::wstring::npos ||
+           low.find(L"quark") != std::wstring::npos ||
+           low.find(L"\u5938\u514b") != std::wstring::npos;
+}
+
+std::wstring ExpandEnvW(const std::wstring& input) {
+    if (input.empty() || input.find(L'%') == std::wstring::npos) return input;
+    DWORD needed = ExpandEnvironmentStringsW(input.c_str(), nullptr, 0);
+    if (needed == 0 || needed > 32768) return input;
+    std::wstring out(needed, L'\0');
+    DWORD written = ExpandEnvironmentStringsW(input.c_str(), out.data(), needed);
+    if (written == 0) return input;
+    if (!out.empty() && out.back() == L'\0') out.pop_back();
+    return out;
+}
+
+std::wstring ResolveIndirectOrRaw(const std::wstring& raw) {
+    if (raw.empty()) return {};
+    if (raw[0] == L'@') {
+        WCHAR buf[512]{};
+        if (SUCCEEDED(SHLoadIndirectString(raw.c_str(), buf, ARRAYSIZE(buf), nullptr)) && buf[0]) {
+            return buf;
+        }
+    }
+    return raw;
+}
+
+std::wstring LeafNameOfPath(const std::wstring& path) {
+    std::wstring p = path;
+    while (!p.empty() && (p.back() == L'\\' || p.back() == L'/')) p.pop_back();
+    size_t pos = p.find_last_of(L"\\/");
+    return pos == std::wstring::npos ? p : p.substr(pos + 1);
+}
+
+std::wstring RegReadStringValue(HKEY hKey, PCWSTR valueName) {
+    DWORD type = 0;
+    DWORD cb = 0;
+    if (RegQueryValueExW(hKey, valueName, nullptr, &type, nullptr, &cb) != ERROR_SUCCESS ||
+        (type != REG_SZ && type != REG_EXPAND_SZ) || cb < sizeof(WCHAR)) {
+        return {};
+    }
+    std::wstring val(cb / sizeof(WCHAR), L'\0');
+    if (RegQueryValueExW(hKey, valueName, nullptr, &type,
+                         reinterpret_cast<LPBYTE>(val.data()), &cb) != ERROR_SUCCESS) {
+        return {};
+    }
+    while (!val.empty() && val.back() == L'\0') val.pop_back();
+    return (type == REG_EXPAND_SZ) ? ExpandEnvW(val) : val;
+}
+
+std::wstring CurrentUserSidString() {
+    HANDLE hToken = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &hToken)) {
+        return {};
+    }
+    DWORD needed = 0;
+    GetTokenInformation(hToken, TokenUser, nullptr, 0, &needed);
+    std::wstring result;
+    if (needed > 0) {
+        std::vector<BYTE> buf(needed);
+        if (GetTokenInformation(hToken, TokenUser, buf.data(), needed, &needed)) {
+            auto* tu = reinterpret_cast<TOKEN_USER*>(buf.data());
+            LPWSTR sidStr = nullptr;
+            if (ConvertSidToStringSidW(tu->User.Sid, &sidStr) && sidStr) {
+                result = sidStr;
+                LocalFree(sidStr);
+            }
+        }
+    }
+    CloseHandle(hToken);
+    return result;
+}
+
+}  // namespace
+
+std::vector<SidebarPlace> GetCloudSidebarPlaces() {
+    std::vector<SidebarPlace> result;
+    std::vector<std::wstring> seenNorm;
+
+    auto addNormSeen = [&](const std::wstring& p) {
+        if (p.empty()) return;
+        std::wstring norm = ToLower(NormalizeDirectoryPath(p));
+        if (!norm.empty()) seenNorm.push_back(std::move(norm));
+    };
+    // Avoid duplicating standard Favorites folders.
+    for (const KNOWNFOLDERID* kf : {
+             &FOLDERID_Desktop, &FOLDERID_Downloads, &FOLDERID_Documents,
+             &FOLDERID_Pictures, &FOLDERID_Music, &FOLDERID_Videos}) {
+        addNormSeen(KnownFolderPath(*kf));
+    }
+
+    auto tryAdd = [&](const std::wstring& keyHint, const std::wstring& rawLabel,
+                      const std::wstring& rawPath) {
+        std::wstring path = ExpandEnvW(rawPath);
+        while (path.size() > 3 && (path.back() == L'\\' || path.back() == L'/')) {
+            path.pop_back();
+        }
+        if (path.empty() || !IsRealDirectoryPath(path)) return;
+
+        std::wstring label = ResolveIndirectOrRaw(rawLabel);
+        if (label.empty()) label = LeafNameOfPath(path);
+        if (label.empty()) return;
+
+        if (IsExcludedCloudText(keyHint) || IsExcludedCloudText(label) || IsExcludedCloudText(path)) {
+            return;
+        }
+
+        std::wstring norm = ToLower(NormalizeDirectoryPath(path));
+        if (norm.empty()) return;
+        if (std::find(seenNorm.begin(), seenNorm.end(), norm) != seenNorm.end()) {
+            return;
+        }
+        seenNorm.push_back(std::move(norm));
+        result.push_back({std::move(label), std::move(path), L'\uE753'});
+    };
+
+    // 1. Official Windows Cloud Files API (SyncRootManager)
+    const std::wstring userSid = CurrentUserSidString();
+    if (!userSid.empty()) {
+        HKEY hSrm = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                          L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\SyncRootManager",
+                          0, KEY_READ, &hSrm) == ERROR_SUCCESS) {
+            WCHAR subName[512]{};
+            for (DWORD idx = 0;; idx++) {
+                DWORD subLen = ARRAYSIZE(subName);
+                if (RegEnumKeyExW(hSrm, idx, subName, &subLen, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) {
+                    break;
+                }
+                HKEY hEntry = nullptr;
+                if (RegOpenKeyExW(hSrm, subName, 0, KEY_READ, &hEntry) != ERROR_SUCCESS) {
+                    continue;
+                }
+                std::wstring disp = RegReadStringValue(hEntry, L"DisplayNameResource");
+                HKEY hRoots = nullptr;
+                if (RegOpenKeyExW(hEntry, L"UserSyncRoots", 0, KEY_READ, &hRoots) == ERROR_SUCCESS) {
+                    std::wstring syncPath = RegReadStringValue(hRoots, userSid.c_str());
+                    if (!syncPath.empty()) {
+                        tryAdd(subName, disp, syncPath);
+                    }
+                    RegCloseKey(hRoots);
+                }
+                RegCloseKey(hEntry);
+            }
+            RegCloseKey(hSrm);
+        }
+    }
+
+    // 2. HKCU Explorer Desktop\NameSpace entries backed by a real TargetFolderPath
+    {
+        HKEY hNs = nullptr;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER,
+                          L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace",
+                          0, KEY_READ, &hNs) == ERROR_SUCCESS) {
+            WCHAR clsid[128]{};
+            for (DWORD idx = 0;; idx++) {
+                DWORD len = ARRAYSIZE(clsid);
+                if (RegEnumKeyExW(hNs, idx, clsid, &len, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) {
+                    break;
+                }
+                std::wstring nsDef;
+                {
+                    HKEY hSub = nullptr;
+                    if (RegOpenKeyExW(hNs, clsid, 0, KEY_READ, &hSub) == ERROR_SUCCESS) {
+                        nsDef = RegReadStringValue(hSub, nullptr);
+                        RegCloseKey(hSub);
+                    }
+                }
+                std::wstring clsKeyPath = std::wstring(L"Software\\Classes\\CLSID\\") + clsid;
+                HKEY hCls = nullptr;
+                if (RegOpenKeyExW(HKEY_CURRENT_USER, clsKeyPath.c_str(), 0, KEY_READ, &hCls) != ERROR_SUCCESS) {
+                    continue;
+                }
+                DWORD pinned = 1;
+                DWORD pCb = sizeof(pinned);
+                DWORD pType = 0;
+                if (RegQueryValueExW(hCls, L"System.IsPinnedToNameSpaceTree", nullptr, &pType,
+                                     reinterpret_cast<LPBYTE>(&pinned), &pCb) == ERROR_SUCCESS &&
+                    pType == REG_DWORD && pinned == 0) {
+                    RegCloseKey(hCls);
+                    continue;
+                }
+                std::wstring targetPath;
+                {
+                    HKEY hBag = nullptr;
+                    if (RegOpenKeyExW(hCls, L"Instance\\InitPropertyBag", 0, KEY_READ, &hBag) == ERROR_SUCCESS) {
+                        targetPath = RegReadStringValue(hBag, L"TargetFolderPath");
+                        RegCloseKey(hBag);
+                    }
+                }
+                if (!targetPath.empty()) {
+                    std::wstring label = RegReadStringValue(hCls, L"LocalizedString");
+                    if (label.empty()) label = RegReadStringValue(hCls, nullptr);
+                    if (label.empty()) label = nsDef;
+                    tryAdd(clsid, label, targetPath);
+                }
+                RegCloseKey(hCls);
+            }
+            RegCloseKey(hNs);
+        }
+    }
+
+    // 3. OneDrive environment variables fallback
+    for (PCWSTR envName : {L"OneDriveCommercial", L"OneDriveConsumer", L"OneDrive"}) {
+        WCHAR envBuf[MAX_PATH * 2]{};
+        DWORD n = GetEnvironmentVariableW(envName, envBuf, ARRAYSIZE(envBuf));
+        if (n > 0 && n < ARRAYSIZE(envBuf)) {
+            std::wstring p(envBuf, n);
+            std::wstring leaf = LeafNameOfPath(p);
+            tryAdd(envName, leaf.empty() ? std::wstring(L"OneDrive") : leaf, p);
+        }
+    }
+
+    std::sort(result.begin(), result.end(), [](const SidebarPlace& a, const SidebarPlace& b) {
+        const bool aOd = ToLower(a.label).find(L"onedrive") != std::wstring::npos;
+        const bool bOd = ToLower(b.label).find(L"onedrive") != std::wstring::npos;
+        if (aOd != bOd) return aOd;
+        return _wcsicmp(a.label.c_str(), b.label.c_str()) < 0;
+    });
+    return result;
 }
 
 bool EnumerateDirectory(const std::wstring& path, bool showHidden, std::vector<FinderItem>& out) {

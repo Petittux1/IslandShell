@@ -2,6 +2,7 @@
 #include "island_core.h"
 #include "mac_i18n.h"
 #include "shell_context_actions.h"
+#include "window_animator.h"
 
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -54,6 +55,7 @@ constexpr UINT WM_APP_VOLUME_KEY = WM_APP + 221;
 constexpr UINT WM_APP_SYNC_WALLPAPER = WM_APP + 222;
 constexpr UINT WM_APP_OPEN_MONITOR = WM_APP + 223;
 constexpr UINT WM_APP_RELOAD_WALLPAPER = WM_APP + 224;
+constexpr UINT WM_APP_PREPARE_CLOSE_ANIM = WM_APP + 225;
 
 bool IsWallpaperSettingChange(WPARAM wParam, LPARAM lParam) {
     if (wParam == SPI_SETDESKWALLPAPER) return true;
@@ -405,11 +407,13 @@ bool ShellHost::Start(bool shellMode, bool hideStockTaskbar) {
                                       StrayWindowProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         EnsureInputMethodHostAsync();
         StartWallpaperWatcher();
+        GlobalWindowAnimator().Start(true);
     } else {
         if (m_hideTaskbar) {
             HideStockTaskbars();
         }
         CreateTrayProxyWindow();
+        GlobalWindowAnimator().Start(false);
     }
     return true;
 }
@@ -431,6 +435,7 @@ void ShellHost::Stop() {
     m_runDialog.Shutdown();
     m_volumeOsd.Shutdown();
     m_audioIfaceCtl.Shutdown();
+    GlobalWindowAnimator().Stop();
     if (m_startupMutex) {
         CloseHandle(m_startupMutex);
         m_startupMutex = nullptr;
@@ -1511,6 +1516,12 @@ LRESULT CALLBACK ShellHost::LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARA
             bool winHeld = s_winDown || held(VK_LWIN) || held(VK_RWIN);
             bool altHeld = (kb->flags & LLKHF_ALTDOWN) != 0;
 
+            // Capture close animation snapshot lazily on Alt+F4 / Ctrl+W
+            if (down && ((kb->vkCode == VK_F4 && altHeld && !ctrlHeld && !winHeld) ||
+                         (kb->vkCode == 'W' && ctrlHeld && !altHeld && !winHeld))) {
+                PostMessageW(tray, WM_APP_PREPARE_CLOSE_ANIM, 0, 0);
+            }
+
             // Ctrl+Shift+Esc -> Activity Monitor
             if (kb->vkCode == VK_ESCAPE && ctrlHeld && shiftHeld && !altHeld && !winHeld) {
                 if (down) {
@@ -1688,6 +1699,9 @@ LRESULT CALLBACK ShellHost::TrayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
         case WM_APP_VOLUME_KEY:
             self->HandleVolumeAction(static_cast<int>(wParam),
                                      lParam ? static_cast<int>(lParam) : kVolSourceKbLL);
+            return 0;
+        case WM_APP_PREPARE_CLOSE_ANIM:
+            GlobalWindowAnimator().CaptureCloseCandidateAsync(GetForegroundWindow());
             return 0;
         case WM_INPUT:
             if (self->m_shellMode) {

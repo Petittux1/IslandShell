@@ -108,6 +108,7 @@ bool IsExecutableExt(const std::wstring& nameOrPath);
 bool IsArchiveExt(const std::wstring& nameOrPath);
 
 std::vector<SidebarPlace> GetSidebarPlaces();
+std::vector<SidebarPlace> GetCloudSidebarPlaces();
 std::wstring GetParentNavigationPath(const std::wstring& path);
 std::wstring NormalizeDirectoryPath(const std::wstring& path);
 std::wstring ResolveNavigationPath(const std::wstring& raw);

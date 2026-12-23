@@ -3,9 +3,9 @@
 #include <windows.h>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <shared_mutex>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace usnindex {
@@ -61,7 +61,7 @@ public:
     size_t EntryCount() const;
     size_t DirCount() const;
 
-    // Fast in-memory multi-word substring search.
+    // Fast in-memory/mmap multi-word substring search.
     // If scopePrefix is non-empty, only entries under that directory tree are returned.
     std::vector<SearchHit> Search(const std::wstring& query,
                                   const std::wstring& scopePrefix = L"",
@@ -92,26 +92,62 @@ public:
     std::wstring GetIndexFilePath() const;
 
 private:
-    struct IndexData {
-        std::vector<VolumeCursor> cursors;
-        std::vector<std::wstring> dirs;
-        std::vector<std::wstring> lowerDirs;
-        std::vector<IndexEntry> entries;
-        std::wstring namePool;
-        std::wstring lowerNamePool;
+    struct MappedDirSpan {
+        uint32_t off;
+        uint16_t len;
+        uint16_t depth;
+    };
+
+    struct MappedEntry {
+        uint32_t dirIdx;
+        uint32_t nameOff;
+        uint16_t nameLen;
+        uint16_t flags;  // bit 0: isDir, bit 1: isHidden
+        uint32_t pad;
+        uint64_t sizeBytes;
+        FILETIME mtime;
+    };
+
+    struct MappedView {
+        HANDLE hFile = INVALID_HANDLE_VALUE;
+        HANDLE hMap = nullptr;
+        const uint8_t* base = nullptr;
+        size_t fileSize = 0;
+        std::wstring filePath;
+        std::vector<uint8_t> ownedBytes;
+
+        const VolumeCursor* cursors = nullptr;
+        uint32_t cursorCount = 0;
+        const MappedDirSpan* dirs = nullptr;
+        uint32_t dirCount = 0;
+        const MappedEntry* entries = nullptr;
+        uint32_t entryCount = 0;
+        const char* dirPool = nullptr;
+        uint64_t dirPoolBytes = 0;
+        const char* namePool = nullptr;
+        uint64_t namePoolBytes = 0;
+
+        ~MappedView();
+        MappedView() = default;
+        MappedView(const MappedView&) = delete;
+        MappedView& operator=(const MappedView&) = delete;
     };
 
     void RunBackgroundUpdate();
+    std::shared_ptr<const MappedView> GetViewSnapshot(std::vector<VolumeCursor>* outCursors = nullptr) const;
     static bool IsNoisyDirName(const std::wstring& lowName);
-    static void AddDirEntries(IndexData& data,
-                              std::unordered_map<std::wstring, uint32_t>& dirMap,
-                              const std::wstring& dirPath,
-                              bool skipNoisy,
-                              size_t maxEntries,
-                              std::vector<std::wstring>* outSubDirs);
+    static std::shared_ptr<MappedView> MapV2File(const std::wstring& v2Path);
+    static bool ReadPointerFile(const std::wstring& basePath, std::wstring& outTargetPath);
+    static void CleanupStaleIndexFiles(const std::wstring& basePath, const std::wstring& keepPath);
+    bool TryRefreshFromPointer(const std::wstring& basePath);
+    bool SaveViewToV2(const std::shared_ptr<const MappedView>& view,
+                      const std::vector<VolumeCursor>& cursors,
+                      const std::wstring& basePath) const;
 
     mutable std::shared_mutex m_mu;
-    IndexData m_data;
+    mutable std::shared_ptr<const MappedView> m_view;
+    mutable std::vector<VolumeCursor> m_cursors;
+    mutable std::wstring m_mappedPath;
     std::atomic<bool> m_ready{false};
     std::atomic<bool> m_started{false};
     std::atomic<bool> m_syncing{false};

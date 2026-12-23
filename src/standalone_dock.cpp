@@ -10,6 +10,7 @@
 #include "mac_glass_menu.h"
 #include "mac_i18n.h"
 #include "windhawk_shim.h"
+#include "window_animator.h"
 #include "island_core.h"
 
 #include <d3d11.h>
@@ -787,6 +788,7 @@ void StandaloneDock::Stop() {
 }
 
 void StandaloneDock::ReloadSettings() {
+    GlobalWindowAnimator().ReloadSettings();
     bool prevSquircle = m_cfg.squircleIcons;
     LoadSettings();
     if (prevSquircle != m_cfg.squircleIcons && m_gfx) {
@@ -980,7 +982,7 @@ void StandaloneDock::SavePins() {
 }
 
 bool StandaloneDock::HealPin(DockPin& pin) {
-    if (StartsWithNoCase(pin.target, L"shell:")) {
+    if (StartsWithNoCase(pin.target, L"shell:") || StartsWithNoCase(pin.target, L"__sys_")) {
         return false;
     }
     bool changed = false;
@@ -1120,6 +1122,7 @@ void StandaloneDock::RebuildItems() {
         prevAnim[it.key] = {it.currentScale, it.bounceStart, it.slideOffsetX};
     }
 
+    std::lock_guard<std::mutex> itemsLock(m_itemsMutex);
     m_items.clear();
 
     if (m_cfg.replaceStartButton) {
@@ -1182,7 +1185,22 @@ void StandaloneDock::RebuildItems() {
     const maci18n::UiLang uiLang = maci18n::GetUiLang();
     bool hasFinderPin = false;
     bool hasTaskMgrPin = false;
+    bool pinHasSysFinder = false;
+    bool pinHasSysTaskMgr = false;
+    bool pinHasSysRecycleBin = false;
     for (const auto& st : pinStates) {
+        if (st.pinKey == L"__sys_finder__") {
+            pinHasSysFinder = true;
+            continue;
+        }
+        if (st.pinKey == L"__sys_taskmgr__") {
+            pinHasSysTaskMgr = true;
+            continue;
+        }
+        if (st.pinKey == L"__sys_recyclebin__") {
+            pinHasSysRecycleBin = true;
+            continue;
+        }
         if (st.isExplorerPin || st.pinFile == L"macfinder.exe") {
             hasFinderPin = true;
         }
@@ -1191,26 +1209,54 @@ void StandaloneDock::RebuildItems() {
         }
     }
 
-    auto addLeadingSystemShortcut = [&](PCWSTR key, const std::wstring& name,
-                                        const std::wstring& exePath, PCWSTR matchExeName,
-                                        const std::wstring& iconPathOverride = {}) {
-        if (exePath.empty()) return;
+    auto pushSystemItem = [&](PCWSTR sysKey) {
         DockItem di;
-        di.key = key;
-        di.name = name;
-        di.target = exePath;
-        di.iconPath = iconPathOverride.empty() ? exePath : iconPathOverride;
+        di.key = sysKey;
         di.isPinned = true;
         di.isSystemShortcut = true;
-        for (size_t i = 0; i < ctx.list.size(); i++) {
-            if (winMatched[i]) continue;
-            std::wstring winFile = ToLower(FileNameFromPath(ctx.list[i].exePath));
-            if (winFile == matchExeName) {
-                di.windows.push_back(ctx.list[i].hwnd);
-                winMatched[i] = true;
+
+        if (wcscmp(sysKey, L"__sys_finder__") == 0) {
+            std::wstring exePath = ResolveSiblingMacFinder();
+            if (exePath.empty()) return;
+            di.name = maci18n::Pick(uiLang, L"Finder", L"Finder", L"\u8bbf\u8fbe");
+            di.target = exePath;
+            di.matchExe = L"macfinder.exe";
+            di.iconPath = ResolveWindowsExplorerPath();
+            if (di.iconPath.empty()) di.iconPath = exePath;
+            for (size_t i = 0; i < ctx.list.size(); i++) {
+                if (winMatched[i]) continue;
+                if (ToLower(FileNameFromPath(ctx.list[i].exePath)) == L"macfinder.exe") {
+                    di.windows.push_back(ctx.list[i].hwnd);
+                    winMatched[i] = true;
+                }
             }
+            di.isActive = !di.windows.empty();
+        } else if (wcscmp(sysKey, L"__sys_taskmgr__") == 0) {
+            std::wstring exePath = ResolveSiblingActivityMonitor();
+            if (exePath.empty()) return;
+            di.name = maci18n::Pick(uiLang, L"Activity Monitor", L"Moniteur d'activit\u00e9", L"\u6d3b\u52a8\u76d1\u89c6\u5668");
+            di.target = exePath;
+            di.matchExe = L"macactivitymonitor.exe";
+            di.iconPath = ResolveSystemTaskmgrPath();
+            if (di.iconPath.empty()) di.iconPath = exePath;
+            for (size_t i = 0; i < ctx.list.size(); i++) {
+                if (winMatched[i]) continue;
+                if (ToLower(FileNameFromPath(ctx.list[i].exePath)) == L"macactivitymonitor.exe") {
+                    di.windows.push_back(ctx.list[i].hwnd);
+                    winMatched[i] = true;
+                }
+            }
+            di.isActive = !di.windows.empty();
+        } else if (wcscmp(sysKey, L"__sys_recyclebin__") == 0) {
+            di.name = maci18n::Pick(uiLang, L"Recycle Bin", L"Corbeille", L"\u56de\u6536\u7ad9");
+            di.target = ResolveSiblingMacFinder();
+            if (di.target.empty()) di.target = L"explorer.exe";
+            di.args = L"shell:RecycleBinFolder";
+            di.isRecycleBin = true;
+        } else {
+            return;
         }
-        di.isActive = !di.windows.empty();
+
         if (auto it = prevAnim.find(di.key); it != prevAnim.end()) {
             di.currentScale = it->second.scale;
             di.bounceStart = it->second.bounce;
@@ -1219,26 +1265,17 @@ void StandaloneDock::RebuildItems() {
         m_items.push_back(std::move(di));
     };
 
-    if (m_cfg.showFinder && !hasFinderPin) {
-        addLeadingSystemShortcut(
-            L"__sys_finder__",
-            maci18n::Pick(uiLang, L"Finder", L"Finder", L"\u8bbf\u8fbe"),
-            ResolveSiblingMacFinder(),
-            L"macfinder.exe",
-            ResolveWindowsExplorerPath());
+    if (m_cfg.showFinder && !hasFinderPin && !pinHasSysFinder) {
+        pushSystemItem(L"__sys_finder__");
     }
-    if (m_cfg.showTaskManager && !hasTaskMgrPin) {
-        addLeadingSystemShortcut(
-            L"__sys_taskmgr__",
-            maci18n::Pick(uiLang, L"Activity Monitor", L"Moniteur d'activit\u00e9", L"\u6d3b\u52a8\u76d1\u89c6\u5668"),
-            ResolveSiblingActivityMonitor(),
-            L"macactivitymonitor.exe",
-            ResolveSystemTaskmgrPath());
+    if (m_cfg.showTaskManager && !hasTaskMgrPin && !pinHasSysTaskMgr) {
+        pushSystemItem(L"__sys_taskmgr__");
     }
 
     // Pass 1: exact key match & directory-scoped match (prevents cross-app stealing)
     for (size_t p = 0; p < m_pins.size(); p++) {
         auto& st = pinStates[p];
+        if (StartsWithNoCase(st.pinKey, L"__sys_")) continue;
         for (size_t i = 0; i < ctx.list.size(); i++) {
             if (winMatched[i]) continue;
             std::wstring winFile = ToLower(FileNameFromPath(ctx.list[i].exePath));
@@ -1270,6 +1307,7 @@ void StandaloneDock::RebuildItems() {
     // Pass 2: filename-based fallback match
     for (size_t p = 0; p < m_pins.size(); p++) {
         auto& st = pinStates[p];
+        if (StartsWithNoCase(st.pinKey, L"__sys_")) continue;
         for (size_t i = 0; i < ctx.list.size(); i++) {
             if (winMatched[i]) continue;
             std::wstring winFile = ToLower(FileNameFromPath(ctx.list[i].exePath));
@@ -1298,6 +1336,19 @@ void StandaloneDock::RebuildItems() {
     for (size_t p = 0; p < m_pins.size(); p++) {
         auto& pin = m_pins[p];
         auto& st = pinStates[p];
+
+        if (st.pinKey == L"__sys_finder__") {
+            if (m_cfg.showFinder && !hasFinderPin) pushSystemItem(L"__sys_finder__");
+            continue;
+        }
+        if (st.pinKey == L"__sys_taskmgr__") {
+            if (m_cfg.showTaskManager && !hasTaskMgrPin) pushSystemItem(L"__sys_taskmgr__");
+            continue;
+        }
+        if (st.pinKey == L"__sys_recyclebin__") {
+            if (m_cfg.showRecycleBin) pushSystemItem(L"__sys_recyclebin__");
+            continue;
+        }
 
         if (st.runningAtDifferentPath && !StartsWithNoCase(pin.target, L"shell:") && !FileExistsW(pin.target)) {
             std::wstring oldPinKey = st.pinKey;
@@ -1343,6 +1394,9 @@ void StandaloneDock::RebuildItems() {
     }
     if (anyHealed) {
         SavePins();
+    }
+    if (m_cfg.showRecycleBin && !pinHasSysRecycleBin) {
+        pushSystemItem(L"__sys_recyclebin__");
     }
 
     // Group unmatched running windows and preserve custom unpinned order
@@ -1400,26 +1454,6 @@ void StandaloneDock::RebuildItems() {
     });
     for (auto& di : unpinned) {
         m_items.push_back(std::move(di));
-    }
-
-    if (m_cfg.showRecycleBin) {
-        DockItem rb;
-        rb.key = L"__sys_recyclebin__";
-        rb.name = maci18n::Pick(uiLang, L"Recycle Bin", L"Corbeille", L"\u56de\u6536\u7ad9");
-        rb.target = ResolveSiblingMacFinder();
-        if (rb.target.empty()) {
-            rb.target = L"explorer.exe";
-        }
-        rb.args = L"shell:RecycleBinFolder";
-        rb.isPinned = false;
-        rb.isSystemShortcut = true;
-        rb.isRecycleBin = true;
-        if (auto it = prevAnim.find(rb.key); it != prevAnim.end()) {
-            rb.currentScale = it->second.scale;
-            rb.bounceStart = it->second.bounce;
-            rb.slideOffsetX = it->second.slide;
-        }
-        m_items.push_back(std::move(rb));
     }
 }
 
@@ -2273,6 +2307,64 @@ void StandaloneDock::UpdateTriggerWindow() {
         reinterpret_cast<LPARAM>(&ctx));
 }
 
+bool StandaloneDock::GetIconScreenRectForHwnd(HWND target, RECT* outRect) const {
+    if (!target || !outRect || !m_hwnd) return false;
+    std::lock_guard<std::mutex> itemsLock(m_itemsMutex);
+    if (m_items.empty()) return false;
+    int matchIdx = -1;
+    for (size_t i = 0; i < m_items.size(); i++) {
+        for (HWND w : m_items[i].windows) {
+            if (w == target) {
+                matchIdx = static_cast<int>(i);
+                break;
+            }
+        }
+        if (matchIdx >= 0) break;
+    }
+    if (matchIdx < 0) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(target, &pid);
+        const std::wstring exeName = ToLower(FileNameFromPath(GetProcessExePath(pid)));
+        if (!exeName.empty()) {
+            for (size_t i = 0; i < m_items.size(); i++) {
+                const auto& item = m_items[i];
+                if (item.isStartButton || item.isRecycleBin) continue;
+                if (exeName == L"macfinder.exe" &&
+                    (item.key == L"__sys_finder__" ||
+                     ToLower(FileNameFromPath(item.target)) == L"explorer.exe" ||
+                     ToLower(item.matchExe) == L"macfinder.exe")) {
+                    matchIdx = static_cast<int>(i);
+                    break;
+                }
+                if (exeName == L"macactivitymonitor.exe" &&
+                    (item.key == L"__sys_taskmgr__" ||
+                     ToLower(item.matchExe) == L"macactivitymonitor.exe")) {
+                    matchIdx = static_cast<int>(i);
+                    break;
+                }
+                const std::wstring itemExe = ToLower(FileNameFromPath(item.target));
+                const std::wstring itemMatch = ToLower(item.matchExe);
+                if ((!itemExe.empty() && itemExe == exeName) ||
+                    (!itemMatch.empty() && itemMatch == exeName)) {
+                    matchIdx = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+    }
+    if (matchIdx < 0) return false;
+    const auto& item = m_items[matchIdx];
+    const float sz = item.drawSize > 1.0f ? item.drawSize : static_cast<float>(m_cfg.iconSize);
+    const float dipCx = item.centerX + item.slideOffsetX;
+    const float dipCy = (m_pillTop + m_pillBottom) * 0.5f;
+    const int pxL = m_winX + static_cast<int>(std::lround((dipCx - sz * 0.5f) * m_dpiScale));
+    const int pxT = m_winY + static_cast<int>(std::lround((dipCy - sz * 0.5f) * m_dpiScale));
+    const int pxR = m_winX + static_cast<int>(std::lround((dipCx + sz * 0.5f) * m_dpiScale));
+    const int pxB = m_winY + static_cast<int>(std::lround((dipCy + sz * 0.5f) * m_dpiScale));
+    *outRect = {pxL, pxT, pxR, pxB};
+    return (pxR > pxL && pxB > pxT);
+}
+
 void StandaloneDock::OnStartKeyPressed() {
     if (!m_hwnd) return;
     if (IsIslandPanelOpen()) {
@@ -2917,7 +3009,7 @@ void StandaloneDock::OnLButtonDown(int x, int y) {
     if (m_cfg.locked) return;
     int idx = HitTestItem(x, y);
     if (idx < 0 || idx >= static_cast<int>(m_items.size()) ||
-        m_items[idx].isStartButton || m_items[idx].isSystemShortcut) {
+        m_items[idx].isStartButton) {
         return;
     }
 
@@ -2941,12 +3033,12 @@ void StandaloneDock::UpdateDragPosition(int x) {
 
     int firstPinIdx = 0;
     while (firstPinIdx < static_cast<int>(m_items.size()) &&
-           (m_items[firstPinIdx].isStartButton || m_items[firstPinIdx].isSystemShortcut)) {
+           m_items[firstPinIdx].isStartButton) {
         firstPinIdx++;
     }
     int pinnedCount = 0;
     for (int i = firstPinIdx; i < static_cast<int>(m_items.size()); i++) {
-        if (m_items[i].isPinned && !m_items[i].isSystemShortcut) pinnedCount++;
+        if (m_items[i].isPinned) pinnedCount++;
     }
     int lastPinIdx = firstPinIdx + pinnedCount - 1;
 
@@ -2976,6 +3068,7 @@ void StandaloneDock::UpdateDragPosition(int x) {
                 auto oldX = relayoutPreservingNeighbors();
                 int dst = lastPinIdx + 1;
                 if (m_dragItemIdx > dst) {
+                    std::lock_guard<std::mutex> itemsLock(m_itemsMutex);
                     DockItem moved = std::move(m_items[m_dragItemIdx]);
                     float movedOld = oldX[m_dragItemIdx];
                     m_items.erase(m_items.begin() + m_dragItemIdx);
@@ -3018,21 +3111,24 @@ void StandaloneDock::UpdateDragPosition(int x) {
             }
         }
         secEnd = static_cast<int>(m_items.size()) - 1;
-        while (secEnd >= secStart && m_items[secEnd].isSystemShortcut) {
-            secEnd--;
-        }
     }
 
     while (m_dragItemIdx > secStart && dragCenterX < m_items[m_dragItemIdx - 1].centerX) {
         auto oldX = relayoutPreservingNeighbors();
-        std::swap(m_items[m_dragItemIdx], m_items[m_dragItemIdx - 1]);
+        {
+            std::lock_guard<std::mutex> itemsLock(m_itemsMutex);
+            std::swap(m_items[m_dragItemIdx], m_items[m_dragItemIdx - 1]);
+        }
         std::swap(oldX[m_dragItemIdx], oldX[m_dragItemIdx - 1]);
         m_dragItemIdx--;
         applySlideDeltas(oldX);
     }
     while (m_dragItemIdx < secEnd && dragCenterX > m_items[m_dragItemIdx + 1].centerX) {
         auto oldX = relayoutPreservingNeighbors();
-        std::swap(m_items[m_dragItemIdx], m_items[m_dragItemIdx + 1]);
+        {
+            std::lock_guard<std::mutex> itemsLock(m_itemsMutex);
+            std::swap(m_items[m_dragItemIdx], m_items[m_dragItemIdx + 1]);
+        }
         std::swap(oldX[m_dragItemIdx], oldX[m_dragItemIdx + 1]);
         m_dragItemIdx++;
         applySlideDeltas(oldX);
@@ -3052,15 +3148,21 @@ void StandaloneDock::CommitDragOrder() {
     std::vector<DockPin> newPins;
     std::vector<std::wstring> newRunning;
     for (const auto& item : m_items) {
-        if (item.isStartButton || item.isSystemShortcut) continue;
+        if (item.isStartButton) continue;
         if (item.isPinned) {
             DockPin pin;
-            pin.name = item.name;
-            pin.target = item.target;
-            pin.args = item.args;
-            pin.iconPath = item.iconPath;
-            pin.iconIndex = item.iconIndex;
-            pin.matchExe = item.matchExe;
+            if (item.isSystemShortcut) {
+                pin.name = item.name;
+                pin.target = item.key;
+                pin.matchExe = item.matchExe;
+            } else {
+                pin.name = item.name;
+                pin.target = item.target;
+                pin.args = item.args;
+                pin.iconPath = item.iconPath;
+                pin.iconIndex = item.iconIndex;
+                pin.matchExe = item.matchExe;
+            }
             newPins.push_back(std::move(pin));
         } else {
             newRunning.push_back(item.key);
@@ -3157,14 +3259,20 @@ void StandaloneDock::LaunchTarget(const std::wstring& target, const std::wstring
             }
         }
     }
-    SHELLEXECUTEINFOW sei{sizeof(sei)};
-    sei.fMask = SEE_MASK_HMONITOR;
-    sei.hMonitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
-    sei.lpVerb = asAdmin ? L"runas" : L"open";
-    sei.lpFile = effectiveTarget.c_str();
-    sei.lpParameters = effectiveArgs.empty() ? nullptr : effectiveArgs.c_str();
-    sei.nShow = SW_SHOWNORMAL;
-    ShellExecuteExW(&sei);
+    // Run ShellExecuteExW off the UI thread so clicking a Dock icon never stalls
+    // the message loop or delays the WindowAnimator open animation.
+    std::thread([file = effectiveTarget, params = effectiveArgs, asAdmin]() {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        SHELLEXECUTEINFOW sei{sizeof(sei)};
+        sei.fMask = SEE_MASK_HMONITOR;
+        sei.hMonitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        sei.lpVerb = asAdmin ? L"runas" : L"open";
+        sei.lpFile = file.c_str();
+        sei.lpParameters = params.empty() ? nullptr : params.c_str();
+        sei.nShow = SW_SHOWNORMAL;
+        ShellExecuteExW(&sei);
+        CoUninitialize();
+    }).detach();
     if (healedNow) {
         RebuildItems();
         UpdateGeometryAndRender(true);
@@ -3189,7 +3297,8 @@ void StandaloneDock::OnClick(int x, int y, bool middleButton) {
         GetWindowThreadProcessId(target, &pid);
         AllowSetForegroundWindow(pid ? pid : ASFW_ANY);
         if (IsIconic(target)) {
-            ShowWindowAsync(target, SW_RESTORE);
+            GlobalWindowAnimator().NotifyDockRestore(target);
+            return;
         }
         SwitchToThisWindow(target, TRUE);
         SetForegroundWindow(target);
@@ -3197,7 +3306,7 @@ void StandaloneDock::OnClick(int x, int y, bool middleButton) {
     if (item.windows.size() == 1) {
         HWND target = item.windows[0];
         if (GetForegroundWindow() == target && !IsIconic(target)) {
-            ShowWindowAsync(target, SW_MINIMIZE);
+            GlobalWindowAnimator().NotifyDockMinimize(target);
         } else {
             activateTarget(target);
         }
@@ -3379,6 +3488,7 @@ void StandaloneDock::OnRightClick(int x, int y) {
         case kCmdCloseAll:
             if (idx >= 0 && idx < static_cast<int>(m_items.size())) {
                 for (HWND w : m_items[idx].windows) {
+                    GlobalWindowAnimator().NotifyClose(w);
                     PostMessageW(w, WM_CLOSE, 0, 0);
                 }
             }
