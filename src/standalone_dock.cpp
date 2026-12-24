@@ -2440,18 +2440,27 @@ void StandaloneDock::ShowDock(bool bypassFullscreen) {
             RebuildItems();
             m_dirtyLayout = false;
         }
-        m_showT = 0.0f;
+        m_showT = 0.04f;
         m_mouseInside = false;
         m_hoverIdx = -1;
         m_mouseX = -10000.0f;
         m_dockTargetVisible = true;
         m_dockVisible = true;
-        // Size and place the window while it is hidden, draw one fully
-        // transparent frame, and only then show it: no stale frame can flash
-        // and the slide-in animation always starts from zero.
+        // Size and place the window while it is hidden, seed hover state for
+        // frame 1, render directly to DirectComposition, and show immediately
+        // without blocking on DwmFlush().
         ResizeWindowEnvelope();
+        POINT curPt{};
+        if (GetCursorPos(&curPt)) {
+            int localX = curPt.x - m_winX;
+            int localY = curPt.y - m_winY;
+            float dipX = localX / m_dpiScale;
+            if (dipX >= m_pillLeft - 14.0f && dipX <= m_pillRight + 14.0f) {
+                m_mouseX = dipX;
+                m_hoverIdx = HitTestItem(localX, std::clamp(localY, 0, std::max(0, m_winHeight - 4)));
+            }
+        }
         Render();
-        DwmFlush();
         ShowWindow(m_hwnd, SW_SHOWNA);
     } else {
         m_dockTargetVisible = true;
@@ -2475,10 +2484,11 @@ void StandaloneDock::ScheduleHide() {
 
 void StandaloneDock::StartAnimTimer() {
     if (m_hwnd) {
-        m_lastTick = QpcSeconds();
-        m_animating.store(true, std::memory_order_release);
-        if (m_animWakeEvent) {
-            SetEvent(m_animWakeEvent);
+        if (!m_animating.exchange(true, std::memory_order_acq_rel)) {
+            m_lastTick = QpcSeconds();
+            if (m_animWakeEvent) {
+                SetEvent(m_animWakeEvent);
+            }
         }
     }
 }
@@ -2692,8 +2702,9 @@ void StandaloneDock::Render() {
     float dipW = m_winWidth / m_dpiScale;
     float dipH = m_winHeight / m_dpiScale;
 
-    // Smooth ease for auto-hide slide
-    float eased = m_showT * m_showT * (3.0f - 2.0f * m_showT);
+    // Snappy ease-out cubic for auto-hide slide (3x initial slope, no dead zone)
+    float invShow = 1.0f - std::clamp(m_showT, 0.0f, 1.0f);
+    float eased = 1.0f - invShow * invShow * invShow;
     float slideOffsetY = (1.0f - eased) * (m_baseHeight + m_cfg.bottomGap + 12.0f);
 
     float pillLeft = (dipW - m_baseWidth) * 0.5f;
@@ -3002,12 +3013,12 @@ void StandaloneDock::OnMouseMove(int x, int y) {
 
     m_mouseX = x / m_dpiScale;
     m_hoverIdx = HitTestItem(x, y);
+    StartAnimTimer();
     if (m_hoverIdx >= 0) {
         RenderTooltip();
     } else {
         HideTooltip();
     }
-    StartAnimTimer();
 }
 
 void StandaloneDock::OnMouseLeave() {
@@ -3676,8 +3687,13 @@ LRESULT CALLBACK StandaloneDock::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
             }
             if (wParam == kRefreshDebounceTimerId) {
                 KillTimer(hWnd, kRefreshDebounceTimerId);
-                if (!self->m_dockVisible || self->m_dragging) {
+                if (self->m_dragging) {
                     self->m_dirtyLayout = true;
+                    return 0;
+                }
+                if (!self->m_dockVisible) {
+                    self->RebuildItems();
+                    self->m_dirtyLayout = false;
                     return 0;
                 }
                 self->RebuildItems();
