@@ -1,6 +1,7 @@
 #pragma once
 
 #include "perf_sampler.h"
+#include "../mac_gradient_theme.h"
 #include "../mac_ui_theme.h"
 #include "../run_dialog.h"
 
@@ -56,6 +57,7 @@ private:
         TabProcesses,
         TabPerformance,
         TabStartup,
+        ThemePicker,
         TaskmgrFallback,
         ProcEndTask,
         ProcOpenLocation,
@@ -83,6 +85,7 @@ private:
     void DiscardD2D();
     void UpdateLiquidGlassMargins();
     void Render(HDC targetDc = nullptr);
+    void ApplyTheme(const macui::GradientTheme& theme);
 
     void SwitchTab(MonitorTab tab);
     void RebuildFilteredProcesses();
@@ -110,6 +113,8 @@ private:
     HWND m_hwnd = nullptr;
     HWND m_procList = nullptr;
     HWND m_startupList = nullptr;
+    macui::OverlayScrollBar m_procSb;
+    macui::OverlayScrollBar m_startupSb;
     HWND m_searchEdit = nullptr;
     HFONT m_editFont = nullptr;
     HBRUSH m_editBgBrush = nullptr;
@@ -140,11 +145,14 @@ private:
 
     PerfSampler m_sampler;
 
+    macui::GradientTheme m_theme;
+
     // Geometry rects (DIP)
     D2D1_RECT_F m_segProcRect{};
     D2D1_RECT_F m_segPerfRect{};
     D2D1_RECT_F m_segStartRect{};
     D2D1_RECT_F m_searchRect{};
+    D2D1_RECT_F m_themeBtnRect{};
     D2D1_RECT_F m_taskmgrRect{};
     D2D1_RECT_F m_procEndRect{};
     D2D1_RECT_F m_procLocRect{};
@@ -156,6 +164,14 @@ private:
 
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
     macui::MacGlassSurface m_glassSurface;
+    macui::MacGlassSurface m_backdropCache;
+    int m_bgCacheW = 0;
+    int m_bgCacheH = 0;
+    float m_bgCacheDpi = 0.0f;
+    MonitorTab m_bgCacheTab = MonitorTab::Processes;
+    bool m_bgCacheValid = false;
+    bool m_inSizeMove = false;
+    bool m_pendingSnapRefresh = false;
     ID2D1DCRenderTarget* m_rt = nullptr;  // valid only during Render()
     Microsoft::WRL::ComPtr<IDWriteFactory> m_dwFactory;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_fontUi11;

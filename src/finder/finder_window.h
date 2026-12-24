@@ -1,11 +1,17 @@
 #pragma once
 
 #include "finder_archive.h"
+#include "finder_convert.h"
 #include "finder_default_fm.h"
 #include "finder_fastops.h"
+#include "finder_photos_view.h"
+#include "finder_quicklook.h"
+#include "finder_settings_view.h"
 #include "finder_shell.h"
 #include "finder_shell_window.h"
+#include "finder_tags.h"
 #include "finder_thumbs.h"
+#include "../mac_gradient_theme.h"
 #include "../mac_ui_theme.h"
 
 #include <shellapi.h>
@@ -17,6 +23,7 @@
 #include <wrl/client.h>
 
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -27,6 +34,7 @@ namespace finder {
 enum class ViewMode {
     Details,
     Grid,
+    Photos,
 };
 
 enum class ColSchema {
@@ -98,8 +106,18 @@ struct AsyncFolderSizeResult {
     uint64_t totalBytes = 0;
 };
 
+struct AsyncSearchResult {
+    int paneIdx = 0;
+    uint64_t searchGen = 0;
+    std::wstring rootPath;
+    std::wstring query;
+    std::vector<FinderItem> items;
+};
+
 struct FinderPane {
     HWND list = nullptr;
+    macui::OverlayScrollBar overlaySb;
+    std::unique_ptr<PhotosViewControl> photosView;
     std::vector<FinderTab> tabs;
     int activeTab = 0;
     ColSchema colSchema = ColSchema::None;
@@ -110,6 +128,7 @@ struct FinderPane {
     int cacheHintTo = 64;
     std::atomic<uint64_t> dirGen{0};
     std::atomic<uint64_t> thumbGen{0};
+    std::atomic<uint64_t> searchGen{0};
     DirWatcher watcher;
     std::wstring pendingExternalSelect;
     std::wstring dispTextBuf;  // scratch storage for LVN_GETDISPINFOW
@@ -163,6 +182,8 @@ private:
         BreadcrumbArea,
         ViewDetails,
         ViewGrid,
+        ViewPhotos,
+        ThemePicker,
         ToggleHidden,
         ToggleDualPane,
         TogglePreview,
@@ -216,9 +237,11 @@ private:
     void RefreshCurrent(const std::wstring& preserveOrSelectName = L"", bool refreshDrives = false);
     void ApplyCompletedDirLoads();
     void ApplyCompletedFolderSizes();
+    void ApplyCompletedSearches();
 
     void RebuildVisibleItems(int paneIdx = -1);
     void SetupListViewColumns(int paneIdx = -1, bool force = false);
+    void AutoFitListColumns(int paneIdx = -1);
     void PopulateListView(int paneIdx = -1, const std::wstring& selectName = L"",
                           bool resetScroll = false, bool centerAndFocus = false);
     void ApplyViewMode(ViewMode mode);
@@ -240,6 +263,13 @@ private:
     bool IsPreviewPaneVisible() const;
     void UpdatePreviewForSelection(bool forceReload = false);
     void ApplyCompletedPreview();
+    void ToggleQuickLook();
+    void StepSelectionForQuickLook(int delta);
+    void ApplyTheme(const macui::GradientTheme& theme);
+    void OpenThemePicker();
+    void EnsurePhotosView(int paneIdx);
+    void EnsureSettingsView();
+    void ToggleSettingsPage(bool open);
 
     void BeginAddressEdit();
     void CommitAddressEdit();
@@ -330,6 +360,8 @@ private:
     D2D1_RECT_F m_pathBarRect{};
     D2D1_RECT_F m_viewDetailsRect{};
     D2D1_RECT_F m_viewGridRect{};
+    D2D1_RECT_F m_viewPhotosRect{};
+    D2D1_RECT_F m_themeBtnRect{};
     D2D1_RECT_F m_hiddenRect{};
     D2D1_RECT_F m_dualPaneBtnRect{};
     D2D1_RECT_F m_previewBtnRect{};
@@ -350,6 +382,14 @@ private:
     // Undo / Redo manager
     UndoManager m_undoStack;
 
+    // Quick Look popup (Space)
+    std::unique_ptr<QuickLookWindow> m_quickLook;
+
+    // Shared Zen/Arc-style gradient & custom accent theme
+    macui::GradientTheme m_theme;
+    bool m_settingsOpen = false;
+    std::unique_ptr<FinderSettingsView> m_settingsView;
+
     // IShellWindows / IShellBrowser / IShellView bridge for SHOpenFolderAndSelectItems
     FinderShellWindowHost* m_shellWindowHost = nullptr;
 
@@ -364,9 +404,16 @@ private:
     std::vector<AsyncDirResult> m_pendingDirs;
     std::mutex m_folderSizeMu;
     std::vector<AsyncFolderSizeResult> m_pendingFolderSizes;
+    std::mutex m_searchMu;
+    std::vector<AsyncSearchResult> m_pendingSearches;
 
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
     macui::MacGlassSurface m_glassSurface;
+    macui::MacGlassSurface m_backdropCache;
+    int m_bgCacheW = 0;
+    int m_bgCacheH = 0;
+    float m_bgCacheDpi = 0.0f;
+    bool m_bgCacheValid = false;
     Microsoft::WRL::ComPtr<IDWriteFactory> m_dwFactory;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_fontUi12;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_fontUi12Semi;

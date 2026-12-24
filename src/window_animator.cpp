@@ -867,9 +867,16 @@ bool IsExcludedWindowClass(HWND hWnd) {
         L"MultitaskingViewFrame",
         L"Windows.UI.Core.CoreWindow",
         L"Xaml_WindowedPopupClass",
+        L"OperationStatusWindow",
+        L"MacFinder_QuickLook",
+        L"MacFinder_NewShortcutDlg",
+        L"MacFinder_BulkRenameDlg",
     };
     for (PCWSTR b : kBlocked) {
         if (_wcsicmp(cls, b) == 0) return true;
+    }
+    if (_wcsicmp(cls, L"#32770") == 0 && GetWindow(hWnd, GW_OWNER) != nullptr) {
+        return true;
     }
     if (wcsncmp(cls, L"MacIslandDock", 13) == 0 ||
         wcsncmp(cls, L"WindhawkMacIslandDock", 21) == 0) {

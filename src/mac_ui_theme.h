@@ -12,8 +12,11 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <cwchar>
+#include <functional>
 #include <string>
+#include <vector>
 
 namespace macui {
 
@@ -168,58 +171,46 @@ public:
             m_bmp = nullptr;
         }
         m_oldBmp = nullptr;
+        m_bits = nullptr;
         m_w = 0;
         m_h = 0;
     }
 
     ID2D1DCRenderTarget* Begin(ID2D1Factory* factory, int pxW, int pxH, float dpiScale) {
-        if (!factory || pxW <= 0 || pxH <= 0) return nullptr;
-        if (pxW != m_w || pxH != m_h || !m_dc || !m_bmp) {
-            Release();
-            HDC screen = GetDC(nullptr);
-            m_dc = CreateCompatibleDC(screen);
-            ReleaseDC(nullptr, screen);
-            if (!m_dc) return nullptr;
-
-            BITMAPINFO bmi{};
-            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            bmi.bmiHeader.biWidth = pxW;
-            bmi.bmiHeader.biHeight = -pxH;
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            bmi.bmiHeader.biCompression = BI_RGB;
-            void* bits = nullptr;
-            m_bmp = CreateDIBSection(m_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-            if (!m_bmp) {
-                Release();
-                return nullptr;
-            }
-            m_oldBmp = static_cast<HBITMAP>(SelectObject(m_dc, m_bmp));
-            m_w = pxW;
-            m_h = pxH;
-        }
-
-        if (!m_rt) {
-            D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
-                D2D1_RENDER_TARGET_TYPE_DEFAULT,
-                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-                96.0f * dpiScale, 96.0f * dpiScale);
-            if (FAILED(factory->CreateDCRenderTarget(&props, &m_rt)) || !m_rt) {
-                return nullptr;
-            }
-        } else {
-            m_rt->SetDpi(96.0f * dpiScale, 96.0f * dpiScale);
-        }
-
+        if (!EnsureSurface(factory, pxW, pxH, dpiScale)) return nullptr;
         RECT bindRc{0, 0, pxW, pxH};
         if (FAILED(m_rt->BindDC(m_dc, &bindRc))) {
             m_rt.Reset();
             return nullptr;
         }
-
         m_rt->BeginDraw();
         m_rt->Clear(D2D1::ColorF(0, 0, 0, 0));
         return m_rt.Get();
+    }
+
+    ID2D1DCRenderTarget* BeginFromSurface(ID2D1Factory* factory, int pxW, int pxH, float dpiScale,
+                                          const MacGlassSurface& src) {
+        if (!EnsureSurface(factory, pxW, pxH, dpiScale)) return nullptr;
+        if (src.m_bits && m_bits && src.m_w == pxW && src.m_h == pxH) {
+            std::memcpy(m_bits, src.m_bits, static_cast<size_t>(pxW) * static_cast<size_t>(pxH) * 4u);
+        }
+        RECT bindRc{0, 0, pxW, pxH};
+        if (FAILED(m_rt->BindDC(m_dc, &bindRc))) {
+            m_rt.Reset();
+            return nullptr;
+        }
+        m_rt->BeginDraw();
+        return m_rt.Get();
+    }
+
+    bool EndOnly() {
+        if (!m_rt) return false;
+        HRESULT hr = m_rt->EndDraw();
+        if (hr == D2DERR_RECREATE_TARGET) {
+            m_rt.Reset();
+            return false;
+        }
+        return true;
     }
 
     bool EndAndBlit(HDC dstDc) {
@@ -234,10 +225,53 @@ public:
     }
 
 private:
+    bool EnsureSurface(ID2D1Factory* factory, int pxW, int pxH, float dpiScale) {
+        if (!factory || pxW <= 0 || pxH <= 0) return false;
+        if (pxW != m_w || pxH != m_h || !m_dc || !m_bmp || !m_bits) {
+            Release();
+            HDC screen = GetDC(nullptr);
+            m_dc = CreateCompatibleDC(screen);
+            ReleaseDC(nullptr, screen);
+            if (!m_dc) return false;
+
+            BITMAPINFO bmi{};
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = pxW;
+            bmi.bmiHeader.biHeight = -pxH;
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+            void* bits = nullptr;
+            m_bmp = CreateDIBSection(m_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+            if (!m_bmp || !bits) {
+                Release();
+                return false;
+            }
+            m_bits = bits;
+            m_oldBmp = static_cast<HBITMAP>(SelectObject(m_dc, m_bmp));
+            m_w = pxW;
+            m_h = pxH;
+        }
+
+        if (!m_rt) {
+            D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+                D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+                96.0f * dpiScale, 96.0f * dpiScale);
+            if (FAILED(factory->CreateDCRenderTarget(&props, &m_rt)) || !m_rt) {
+                return false;
+            }
+        } else {
+            m_rt->SetDpi(96.0f * dpiScale, 96.0f * dpiScale);
+        }
+        return true;
+    }
+
     Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> m_rt;
     HDC m_dc = nullptr;
     HBITMAP m_bmp = nullptr;
     HBITMAP m_oldBmp = nullptr;
+    void* m_bits = nullptr;
     int m_w = 0;
     int m_h = 0;
 };
@@ -381,6 +415,15 @@ inline void DrawTrafficLights(ID2D1Factory* factory, ID2D1RenderTarget* rt,
     solid->Release();
 }
 
+inline COLORREF& DarkHeaderBgRef() { static COLORREF c = kTitlebarColorRef; return c; }
+inline COLORREF& DarkHeaderHotRef() { static COLORREF c = RGB(36, 40, 52); return c; }
+inline COLORREF& DarkHeaderSepRef() { static COLORREF c = RGB(45, 49, 60); return c; }
+inline void SetDarkHeaderThemeColors(COLORREF bg, COLORREF hotBg, COLORREF sep) {
+    DarkHeaderBgRef() = bg;
+    DarkHeaderHotRef() = hotBg;
+    DarkHeaderSepRef() = sep;
+}
+
 inline bool HandleDarkHeaderCustomDraw(HWND listView, NMHDR* nmh, LRESULT* out) {
     if (!listView || !nmh || !out || nmh->code != NM_CUSTOMDRAW) return false;
     HWND hdr = ListView_GetHeader(listView);
@@ -390,17 +433,17 @@ inline bool HandleDarkHeaderCustomDraw(HWND listView, NMHDR* nmh, LRESULT* out) 
     if (cd->dwDrawStage == CDDS_PREPAINT) {
         RECT hrc{};
         GetClientRect(hdr, &hrc);
-        HBRUSH bg = CreateSolidBrush(kTitlebarColorRef);
+        HBRUSH bg = CreateSolidBrush(DarkHeaderBgRef());
         FillRect(cd->hdc, &hrc, bg);
         DeleteObject(bg);
-        HPEN bp = CreatePen(PS_SOLID, 1, RGB(45, 49, 60));
+        HPEN bp = CreatePen(PS_SOLID, 1, DarkHeaderSepRef());
         HGDIOBJ op = SelectObject(cd->hdc, bp);
-        MoveToEx(cd->hdc, hrc.left, hrc.bottom - 1, nullptr);
-        LineTo(cd->hdc, hrc.right, hrc.bottom - 1);
+        MoveToEx(cd->hdc, hrc.left + 8, hrc.bottom - 1, nullptr);
+        LineTo(cd->hdc, hrc.right - 8, hrc.bottom - 1);
         SelectObject(cd->hdc, op);
         DeleteObject(bp);
 
-        *out = CDRF_NOTIFYITEMDRAW;
+        *out = CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT;
         return true;
     }
     if (cd->dwDrawStage == CDDS_ITEMPREPAINT) {
@@ -413,14 +456,13 @@ inline bool HandleDarkHeaderCustomDraw(HWND listView, NMHDR* nmh, LRESULT* out) 
         Header_GetItem(hdr, idx, &hdi);
 
         const bool hot = (cd->uItemState & (CDIS_HOT | CDIS_SELECTED)) != 0;
-        HBRUSH bgBrush = CreateSolidBrush(hot ? RGB(36, 40, 52) : kTitlebarColorRef);
+        const bool sorted = (hdi.fmt & (HDF_SORTUP | HDF_SORTDOWN)) != 0;
+        HBRUSH bgBrush = CreateSolidBrush(hot ? DarkHeaderHotRef() : DarkHeaderBgRef());
         FillRect(cd->hdc, &cd->rc, bgBrush);
         DeleteObject(bgBrush);
 
-        HPEN sepPen = CreatePen(PS_SOLID, 1, RGB(45, 49, 60));
+        HPEN sepPen = CreatePen(PS_SOLID, 1, DarkHeaderSepRef());
         HGDIOBJ oldPen = SelectObject(cd->hdc, sepPen);
-        MoveToEx(cd->hdc, cd->rc.right - 1, cd->rc.top + 3, nullptr);
-        LineTo(cd->hdc, cd->rc.right - 1, cd->rc.bottom - 3);
         MoveToEx(cd->hdc, cd->rc.left, cd->rc.bottom - 1, nullptr);
         LineTo(cd->hdc, cd->rc.right, cd->rc.bottom - 1);
         SelectObject(cd->hdc, oldPen);
@@ -434,7 +476,7 @@ inline bool HandleDarkHeaderCustomDraw(HWND listView, NMHDR* nmh, LRESULT* out) 
         tr.left += 8;
         tr.right -= 8;
         int oldBk = SetBkMode(cd->hdc, TRANSPARENT);
-        COLORREF oldClr = SetTextColor(cd->hdc, RGB(240, 243, 250));
+        COLORREF oldClr = SetTextColor(cd->hdc, (hot || sorted) ? RGB(228, 232, 240) : RGB(154, 160, 176));
         UINT dtFlags = DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS |
                        ((hdi.fmt & HDF_RIGHT) ? DT_RIGHT : DT_LEFT);
         DrawTextW(cd->hdc, label.c_str(), static_cast<int>(label.size()), &tr, dtFlags);
@@ -444,20 +486,218 @@ inline bool HandleDarkHeaderCustomDraw(HWND listView, NMHDR* nmh, LRESULT* out) 
         *out = CDRF_SKIPDEFAULT;
         return true;
     }
+    if (cd->dwDrawStage == CDDS_POSTPAINT) {
+        RECT hrc{};
+        GetClientRect(hdr, &hrc);
+        int count = Header_GetItemCount(hdr);
+        int tailLeft = hrc.left;
+        if (count > 0) {
+            RECT lastRc{};
+            if (Header_GetItemRect(hdr, count - 1, &lastRc)) {
+                tailLeft = lastRc.right;
+            }
+        }
+        if (tailLeft < hrc.right) {
+            RECT tailRc{tailLeft, hrc.top, hrc.right, hrc.bottom};
+            HBRUSH bg = CreateSolidBrush(DarkHeaderBgRef());
+            FillRect(cd->hdc, &tailRc, bg);
+            DeleteObject(bg);
+            HPEN bp = CreatePen(PS_SOLID, 1, DarkHeaderSepRef());
+            HGDIOBJ op = SelectObject(cd->hdc, bp);
+            MoveToEx(cd->hdc, tailLeft, hrc.bottom - 1, nullptr);
+            LineTo(cd->hdc, hrc.right, hrc.bottom - 1);
+            SelectObject(cd->hdc, op);
+            DeleteObject(bp);
+        }
+        *out = CDRF_DODEFAULT;
+        return true;
+    }
     return false;
+}
+
+struct ListPaintCache {
+    HDC memDc = nullptr;
+    HBITMAP bmp = nullptr;
+    HGDIOBJ oldBmp = nullptr;
+    int w = 0;
+    int h = 0;
+    ULONGLONG lastWheelTick = 0;
+
+    void Release() {
+        if (memDc) {
+            if (oldBmp) SelectObject(memDc, oldBmp);
+            DeleteDC(memDc);
+            memDc = nullptr;
+        }
+        if (bmp) {
+            DeleteObject(bmp);
+            bmp = nullptr;
+        }
+        oldBmp = nullptr;
+        w = 0;
+        h = 0;
+    }
+
+    ~ListPaintCache() { Release(); }
+};
+
+inline ULONGLONG GetListViewLastWheelTick(HWND lv) {
+    if (!lv) return 0;
+    if (auto* cache = reinterpret_cast<ListPaintCache*>(GetPropW(lv, L"MacListCache"))) {
+        return cache->lastWheelTick;
+    }
+    return 0;
+}
+
+inline void SyncAttachedOverlayScrollBar(HWND lv);
+
+inline void EraseListViewColumnLinesInDc(HWND lv, HDC memDc, int clipTop, int clipBottom) {
+    if (!lv || !memDc) return;
+    if ((GetWindowLongW(lv, GWL_STYLE) & LVS_TYPEMASK) != LVS_REPORT) return;
+    HWND hdr = ListView_GetHeader(lv);
+    if (!hdr) return;
+
+    RECT lrc{};
+    GetClientRect(lv, &lrc);
+    RECT hdrRc{};
+    GetClientRect(hdr, &hdrRc);
+    const int topY = std::max<int>(hdrRc.bottom, clipTop);
+    const int botY = std::min<int>(lrc.bottom, clipBottom);
+    const int h = botY - topY;
+    if (h <= 0 || lrc.right <= 4) return;
+
+    const int colCount = Header_GetItemCount(hdr);
+    for (int c = 0; c < colCount; c++) {
+        RECT hrc{};
+        if (!Header_GetItemRect(hdr, c, &hrc)) continue;
+        MapWindowPoints(hdr, lv, reinterpret_cast<POINT*>(&hrc), 2);
+        const int x = hrc.right;
+        if (x <= 0 || x > lrc.right + 1) continue;
+
+        int srcX = (c + 1 < colCount && x + 2 < lrc.right)
+            ? (x + 2)
+            : std::max<int>(lrc.left, x - 3);
+        srcX = std::clamp<int>(srcX, lrc.left, lrc.right - 1);
+
+        if (x - 1 >= lrc.left && x - 1 < lrc.right) {
+            BitBlt(memDc, x - 1, topY, 1, h, memDc, srcX, topY, SRCCOPY);
+        }
+        if (x >= lrc.left && x < lrc.right) {
+            BitBlt(memDc, x, topY, 1, h, memDc, srcX, topY, SRCCOPY);
+        }
+        if (x + 1 >= lrc.left && x + 1 < lrc.right) {
+            BitBlt(memDc, x + 1, topY, 1, h, memDc, srcX, topY, SRCCOPY);
+        }
+    }
+
+    // Erase any trailing 1 px right-edge border line
+    if (lrc.right >= 4) {
+        const int edgeSrc = lrc.right - 3;
+        BitBlt(memDc, lrc.right - 2, topY, 1, h, memDc, edgeSrc, topY, SRCCOPY);
+        BitBlt(memDc, lrc.right - 1, topY, 1, h, memDc, edgeSrc, topY, SRCCOPY);
+    }
 }
 
 inline LRESULT CALLBACK DarkListViewHeaderSubclassProc(
     HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam,
-    UINT_PTR uIdSubclass, DWORD_PTR) {
+    UINT_PTR uIdSubclass, DWORD_PTR dwRefData) {
+    auto* cache = reinterpret_cast<ListPaintCache*>(dwRefData);
     if (uMsg == WM_NOTIFY) {
         auto* nmh = reinterpret_cast<NMHDR*>(lParam);
         LRESULT res = 0;
         if (HandleDarkHeaderCustomDraw(hWnd, nmh, &res)) {
             return res;
         }
+    } else if (uMsg == WM_ERASEBKGND) {
+        if ((GetWindowLongW(hWnd, GWL_STYLE) & LVS_TYPEMASK) == LVS_REPORT) {
+            return 1;
+        }
+    } else if (uMsg == WM_PAINT) {
+        if ((GetWindowLongW(hWnd, GWL_STYLE) & LVS_TYPEMASK) == LVS_REPORT) {
+            PAINTSTRUCT ps{};
+            HDC paintDc = BeginPaint(hWnd, &ps);
+            RECT crc{};
+            GetClientRect(hWnd, &crc);
+            const int w = crc.right - crc.left;
+            const int h = crc.bottom - crc.top;
+            if (w > 0 && h > 0 && paintDc && cache) {
+                if (w != cache->w || h != cache->h || !cache->memDc || !cache->bmp) {
+                    cache->Release();
+                    cache->memDc = CreateCompatibleDC(paintDc);
+                    cache->bmp = cache->memDc ? CreateCompatibleBitmap(paintDc, w, h) : nullptr;
+                    if (cache->memDc && cache->bmp) {
+                        cache->oldBmp = SelectObject(cache->memDc, cache->bmp);
+                        cache->w = w;
+                        cache->h = h;
+                    } else {
+                        cache->Release();
+                    }
+                }
+
+                if (cache->memDc && cache->bmp) {
+                    int blitTop = ps.rcPaint.top;
+                    if (HWND hdr = ListView_GetHeader(hWnd); hdr && IsWindowVisible(hdr)) {
+                        RECT hrc{};
+                        if (GetClientRect(hdr, &hrc)) {
+                            MapWindowPoints(hdr, hWnd, reinterpret_cast<POINT*>(&hrc), 2);
+                            blitTop = std::max<int>(blitTop, hrc.bottom);
+                        }
+                    }
+                    const int dirtyTop = std::max<int>(ps.rcPaint.top, blitTop);
+                    const int dirtyBot = std::min<int>(ps.rcPaint.bottom, crc.bottom);
+                    const int dirtyLeft = std::max<int>(ps.rcPaint.left, crc.left);
+                    const int dirtyRight = std::min<int>(ps.rcPaint.right, crc.right);
+
+                    if (dirtyTop < dirtyBot && dirtyLeft < dirtyRight) {
+                        HRGN clipRgn = CreateRectRgn(dirtyLeft, dirtyTop, dirtyRight, dirtyBot);
+                        if (clipRgn) {
+                            SelectClipRgn(cache->memDc, clipRgn);
+                            DeleteObject(clipRgn);
+                        }
+                        RECT dirtyRc{dirtyLeft, dirtyTop, dirtyRight, dirtyBot};
+                        HBRUSH bgBr = CreateSolidBrush(ListView_GetBkColor(hWnd));
+                        if (bgBr) {
+                            FillRect(cache->memDc, &dirtyRc, bgBr);
+                            DeleteObject(bgBr);
+                        }
+                        DefSubclassProc(hWnd, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(cache->memDc),
+                                        PRF_CLIENT | PRF_ERASEBKGND);
+                        EraseListViewColumnLinesInDc(hWnd, cache->memDc, dirtyTop, dirtyBot);
+                        SelectClipRgn(cache->memDc, nullptr);
+
+                        if (HWND edit = ListView_GetEditControl(hWnd); edit && IsWindowVisible(edit)) {
+                            RECT erc{};
+                            if (GetClientRect(edit, &erc)) {
+                                MapWindowPoints(edit, hWnd, reinterpret_cast<POINT*>(&erc), 2);
+                                ExcludeClipRect(paintDc, erc.left, erc.top, erc.right, erc.bottom);
+                            }
+                        }
+                        BitBlt(paintDc, dirtyLeft, dirtyTop,
+                               dirtyRight - dirtyLeft,
+                               dirtyBot - dirtyTop,
+                               cache->memDc, dirtyLeft, dirtyTop, SRCCOPY);
+                    }
+                }
+            }
+            EndPaint(hWnd, &ps);
+            SyncAttachedOverlayScrollBar(hWnd);
+            return 0;
+        }
+    } else if (uMsg == WM_MOUSEWHEEL) {
+        if (cache) cache->lastWheelTick = GetTickCount64();
+        LRESULT res = DefSubclassProc(hWnd, uMsg, wParam, lParam);
+        SyncAttachedOverlayScrollBar(hWnd);
+        return res;
+    } else if (uMsg == WM_VSCROLL || uMsg == WM_KEYDOWN ||
+               uMsg == LVM_SETITEMCOUNT || uMsg == LVM_ENSUREVISIBLE ||
+               uMsg == LVM_SCROLL || uMsg == WM_SIZE) {
+        LRESULT res = DefSubclassProc(hWnd, uMsg, wParam, lParam);
+        SyncAttachedOverlayScrollBar(hWnd);
+        return res;
     } else if (uMsg == WM_NCDESTROY) {
+        RemovePropW(hWnd, L"MacListCache");
         RemoveWindowSubclass(hWnd, DarkListViewHeaderSubclassProc, uIdSubclass);
+        delete cache;
     }
     return DefSubclassProc(hWnd, uMsg, wParam, lParam);
 }
@@ -501,6 +741,407 @@ inline void InstallResizeBorderPassThrough(HWND child, HWND topWindow) {
     }
 }
 
+class OverlayScrollBar {
+public:
+    OverlayScrollBar() = default;
+    ~OverlayScrollBar() { Destroy(); }
+
+    OverlayScrollBar(const OverlayScrollBar&) = delete;
+    OverlayScrollBar& operator=(const OverlayScrollBar&) = delete;
+
+    bool Create(HWND parent, HWND targetLv) {
+        Destroy();
+        if (!parent || !targetLv) return false;
+        m_parent = parent;
+        m_targetLv = targetLv;
+        m_dpiScale = GetWindowDpiScale(parent);
+
+        static bool s_registered = false;
+        HINSTANCE hInst = GetModuleHandleW(nullptr);
+        if (!s_registered) {
+            WNDCLASSEXW wc{sizeof(wc)};
+            wc.style = CS_HREDRAW | CS_VREDRAW;
+            wc.lpfnWndProc = WndProc;
+            wc.hInstance = hInst;
+            wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+            wc.lpszClassName = L"MacOverlayScrollBar_Wnd";
+            if (RegisterClassExW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+                s_registered = true;
+            }
+        }
+
+        m_hwnd = CreateWindowExW(
+            0, L"MacOverlayScrollBar_Wnd", L"",
+            WS_CHILD | WS_CLIPSIBLINGS,
+            0, 0, 10, 10,
+            parent, nullptr, hInst, this);
+        if (!m_hwnd) {
+            m_targetLv = nullptr;
+            return false;
+        }
+        SetPropW(m_targetLv, L"MacOverlaySB", this);
+        InstallResizeBorderPassThrough(m_hwnd, parent);
+        return true;
+    }
+
+    void Destroy() {
+        if (m_targetLv && IsWindow(m_targetLv)) {
+            if (GetPropW(m_targetLv, L"MacOverlaySB") == this) {
+                RemovePropW(m_targetLv, L"MacOverlaySB");
+            }
+        }
+        if (m_hwnd && IsWindow(m_hwnd)) {
+            DestroyWindow(m_hwnd);
+        }
+        m_hwnd = nullptr;
+        m_targetLv = nullptr;
+        m_parent = nullptr;
+        m_surface.Release();
+        m_d2d.Reset();
+        m_visible = false;
+    }
+
+    void SetDpiScale(float dpi) {
+        m_dpiScale = dpi > 0.0f ? dpi : 1.0f;
+        m_surface.Release();
+        if (m_visible && m_areaW > 0 && m_areaH > 0) {
+            ApplyTargetBounds();
+        }
+        if (m_hwnd && IsWindow(m_hwnd)) InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+
+    void SetCanvasColor(COLORREF canvas) {
+        m_canvasRef = canvas;
+        if (m_hwnd && IsWindow(m_hwnd)) InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
+
+    void LayoutForArea(int areaX, int areaY, int areaW, int areaH, bool visible) {
+        m_areaX = areaX;
+        m_areaY = areaY;
+        m_areaW = areaW;
+        m_areaH = areaH;
+        m_visible = visible;
+        if (!visible) {
+            if (m_hwnd && IsWindow(m_hwnd)) ShowWindow(m_hwnd, SW_HIDE);
+            return;
+        }
+        if (!m_targetLv || !IsWindow(m_targetLv)) return;
+        ApplyTargetBounds();
+        if (m_hwnd && IsWindow(m_hwnd)) {
+            ShowWindow(m_hwnd, SW_SHOWNA);
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
+        Sync();
+    }
+
+    bool IsDragging() const { return m_dragging; }
+
+    void SetOnDragEnd(std::function<void()> cb) {
+        m_onDragEnd = std::move(cb);
+    }
+
+    bool Sync() {
+        if (m_inSync || !m_visible || !m_hwnd || !m_targetLv || !IsWindow(m_targetLv)) return false;
+        m_inSync = true;
+        bool boundsChanged = false;
+        const bool hasVScroll = (GetWindowLongW(m_targetLv, GWL_STYLE) & WS_VSCROLL) != 0;
+        if (hasVScroll != m_lastHasVScroll && m_areaW > 0 && m_areaH > 0) {
+            ApplyTargetBounds();
+            boundsChanged = true;
+        }
+        SCROLLINFO si{};
+        si.cbSize = sizeof(si);
+        si.fMask = SIF_ALL;
+        GetScrollInfo(m_targetLv, SB_VERT, &si);
+        if (hasVScroll != m_cachedHasVScroll ||
+            si.nMin != m_cachedMin || si.nMax != m_cachedMax ||
+            si.nPage != m_cachedPage || si.nPos != m_cachedPos) {
+            m_cachedHasVScroll = hasVScroll;
+            m_cachedMin = si.nMin;
+            m_cachedMax = si.nMax;
+            m_cachedPage = si.nPage;
+            m_cachedPos = si.nPos;
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
+        m_inSync = false;
+        return boundsChanged;
+    }
+
+private:
+    struct ThumbMetrics {
+        bool valid = false;
+        float thumbY = 0.0f;
+        float thumbH = 0.0f;
+        float topPad = 4.0f;
+        float trackH = 1.0f;
+        int nMin = 0;
+        int nMax = 0;
+        UINT nPage = 0;
+        int nPos = 0;
+        int maxPos = 1;
+    };
+
+    void ApplyTargetBounds() {
+        if (!m_targetLv || !IsWindow(m_targetLv)) return;
+        const int barW = DipToPx(10.0f, m_dpiScale);
+        const int visW = std::max<int>(60, m_areaW - barW);
+        const bool hasVScroll = (GetWindowLongW(m_targetLv, GWL_STYLE) & WS_VSCROLL) != 0;
+        const int sbW = hasVScroll ? GetSystemMetrics(SM_CXVSCROLL) : 0;
+        SetWindowPos(m_targetLv, nullptr, m_areaX, m_areaY, visW + sbW, m_areaH,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        HRGN rgn = CreateRectRgn(0, 0, visW, m_areaH);
+        if (rgn && !SetWindowRgn(m_targetLv, rgn, TRUE)) {
+            DeleteObject(rgn);
+        }
+        if (m_hwnd && IsWindow(m_hwnd)) {
+            SetWindowPos(m_hwnd, nullptr, m_areaX + visW, m_areaY, barW, m_areaH,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        m_lastHasVScroll = hasVScroll;
+    }
+
+    ThumbMetrics ComputeMetrics(float hDip) const {
+        ThumbMetrics tm;
+        if (!m_targetLv || !IsWindow(m_targetLv)) return tm;
+        const bool hasVScroll = (GetWindowLongW(m_targetLv, GWL_STYLE) & WS_VSCROLL) != 0;
+        if (!hasVScroll) return tm;
+
+        SCROLLINFO si{};
+        si.cbSize = sizeof(si);
+        si.fMask = SIF_ALL;
+        if (!GetScrollInfo(m_targetLv, SB_VERT, &si)) return tm;
+        if (si.nPage == 0 || si.nMax < static_cast<int>(si.nPage)) return tm;
+
+        float topPad = 4.0f;
+        if ((GetWindowLongW(m_targetLv, GWL_STYLE) & LVS_TYPEMASK) == LVS_REPORT) {
+            if (HWND hdr = ListView_GetHeader(m_targetLv); hdr && IsWindowVisible(hdr)) {
+                RECT hdrRc{};
+                if (GetClientRect(hdr, &hdrRc) && hdrRc.bottom > 0) {
+                    topPad = PxToDip(hdrRc.bottom, m_dpiScale) + 4.0f;
+                }
+            }
+        }
+        const float trackH = std::max(1.0f, hDip - topPad - 4.0f);
+        const float totalRange = static_cast<float>(si.nMax - si.nMin + 1);
+        const float thumbH = std::clamp((static_cast<float>(si.nPage) / totalRange) * trackH, 28.0f, trackH);
+        const int maxPos = std::max(1, si.nMax - static_cast<int>(si.nPage) + 1 - si.nMin);
+        const float ratio = std::clamp(static_cast<float>(si.nPos - si.nMin) / static_cast<float>(maxPos), 0.0f, 1.0f);
+
+        tm.valid = true;
+        tm.topPad = topPad;
+        tm.trackH = trackH;
+        tm.thumbH = thumbH;
+        tm.thumbY = topPad + ratio * (trackH - thumbH);
+        tm.nMin = si.nMin;
+        tm.nMax = si.nMax;
+        tm.nPage = si.nPage;
+        tm.nPos = si.nPos;
+        tm.maxPos = maxPos;
+        return tm;
+    }
+
+    void ScrollTargetToPos(int targetPos) {
+        if (!m_targetLv || !IsWindow(m_targetLv)) return;
+        SCROLLINFO si{};
+        si.cbSize = sizeof(si);
+        si.fMask = SIF_ALL;
+        if (!GetScrollInfo(m_targetLv, SB_VERT, &si)) return;
+        const int maxPos = std::max(si.nMin, si.nMax - static_cast<int>(si.nPage) + 1);
+        targetPos = std::clamp(targetPos, si.nMin, maxPos);
+        const int delta = targetPos - si.nPos;
+        if (delta == 0) return;
+
+        if ((GetWindowLongW(m_targetLv, GWL_STYLE) & LVS_TYPEMASK) == LVS_REPORT) {
+            int rowH = DipToPx(24.0f, m_dpiScale);
+            RECT ir{};
+            if (ListView_GetItemRect(m_targetLv, 0, &ir, LVIR_BOUNDS) && (ir.bottom - ir.top) > 4) {
+                rowH = ir.bottom - ir.top;
+            }
+            ListView_Scroll(m_targetLv, 0, delta * rowH);
+        } else {
+            ListView_Scroll(m_targetLv, 0, delta);
+        }
+        Sync();
+    }
+
+    void Paint(HDC targetDc) {
+        if (!m_hwnd) return;
+        if (!m_d2d) {
+            D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2d.GetAddressOf());
+        }
+        if (!m_d2d) return;
+
+        RECT rc{};
+        GetClientRect(m_hwnd, &rc);
+        const int pxW = std::max(1, static_cast<int>(rc.right - rc.left));
+        const int pxH = std::max(1, static_cast<int>(rc.bottom - rc.top));
+        const float wDip = PxToDip(pxW, m_dpiScale);
+        const float hDip = PxToDip(pxH, m_dpiScale);
+
+        ID2D1DCRenderTarget* rt = m_surface.Begin(m_d2d.Get(), pxW, pxH, m_dpiScale);
+        if (!rt) return;
+
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> br;
+        D2D1_COLOR_F bgCol = D2D1::ColorF(
+            GetRValue(m_canvasRef) / 255.0f,
+            GetGValue(m_canvasRef) / 255.0f,
+            GetBValue(m_canvasRef) / 255.0f, 1.0f);
+        if (SUCCEEDED(rt->CreateSolidColorBrush(bgCol, &br)) && br) {
+            rt->FillRectangle(D2D1::RectF(0, 0, wDip, hDip), br.Get());
+            ThumbMetrics tm = ComputeMetrics(hDip);
+            if (tm.valid) {
+                float alpha = m_dragging ? 0.56f : (m_hovered ? 0.40f : 0.24f);
+                br->SetColor(D2DColor(0xFFFFFF, alpha));
+                rt->FillRoundedRectangle(
+                    D2D1::RoundedRect(
+                        D2D1::RectF(wDip - 6.5f, tm.thumbY, wDip - 2.0f, tm.thumbY + tm.thumbH),
+                        2.25f, 2.25f),
+                    br.Get());
+            }
+        }
+        if (!m_surface.EndAndBlit(targetDc)) {
+            m_surface.Release();
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
+    }
+
+    static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+        auto* self = reinterpret_cast<OverlayScrollBar*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (msg == WM_NCCREATE) {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+            self = reinterpret_cast<OverlayScrollBar*>(cs->lpCreateParams);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+            if (self) self->m_hwnd = hwnd;
+            return TRUE;
+        }
+        if (!self) return DefWindowProcW(hwnd, msg, wParam, lParam);
+        return self->OnMessage(msg, wParam, lParam);
+    }
+
+    LRESULT OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
+        switch (msg) {
+            case WM_ERASEBKGND:
+                return 1;
+            case WM_PAINT: {
+                PAINTSTRUCT ps{};
+                HDC hdc = BeginPaint(m_hwnd, &ps);
+                Paint(hdc);
+                EndPaint(m_hwnd, &ps);
+                return 0;
+            }
+            case WM_MOUSEMOVE: {
+                if (!m_tracking) {
+                    TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, m_hwnd, 0};
+                    TrackMouseEvent(&tme);
+                    m_tracking = true;
+                }
+                if (m_dragging) {
+                    RECT rc{};
+                    GetClientRect(m_hwnd, &rc);
+                    const float hDip = PxToDip(rc.bottom - rc.top, m_dpiScale);
+                    const float yDip = PxToDip(static_cast<int>(static_cast<short>(HIWORD(lParam))), m_dpiScale);
+                    ThumbMetrics tm = ComputeMetrics(hDip);
+                    if (tm.valid) {
+                        const float travel = std::max(1.0f, tm.trackH - tm.thumbH);
+                        const float desiredTop = std::clamp(yDip - m_dragGrabOffsetDip - tm.topPad, 0.0f, travel);
+                        const int targetPos = tm.nMin + static_cast<int>(std::lround((desiredTop / travel) * tm.maxPos));
+                        ScrollTargetToPos(targetPos);
+                    }
+                    return 0;
+                }
+                if (!m_hovered) {
+                    m_hovered = true;
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                }
+                return 0;
+            }
+            case WM_MOUSELEAVE:
+                m_tracking = false;
+                if (m_hovered && !m_dragging) {
+                    m_hovered = false;
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                }
+                return 0;
+            case WM_LBUTTONDOWN: {
+                RECT rc{};
+                GetClientRect(m_hwnd, &rc);
+                const float hDip = PxToDip(rc.bottom - rc.top, m_dpiScale);
+                const float yDip = PxToDip(static_cast<int>(static_cast<short>(HIWORD(lParam))), m_dpiScale);
+                ThumbMetrics tm = ComputeMetrics(hDip);
+                if (!tm.valid) return 0;
+
+                if (yDip >= tm.thumbY && yDip <= tm.thumbY + tm.thumbH) {
+                    m_dragGrabOffsetDip = yDip - tm.thumbY;
+                } else {
+                    m_dragGrabOffsetDip = tm.thumbH * 0.5f;
+                    const float travel = std::max(1.0f, tm.trackH - tm.thumbH);
+                    const float desiredTop = std::clamp(yDip - m_dragGrabOffsetDip - tm.topPad, 0.0f, travel);
+                    const int targetPos = tm.nMin + static_cast<int>(std::lround((desiredTop / travel) * tm.maxPos));
+                    ScrollTargetToPos(targetPos);
+                }
+                m_dragging = true;
+                SetCapture(m_hwnd);
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+                return 0;
+            }
+            case WM_LBUTTONUP:
+                if (m_dragging) {
+                    m_dragging = false;
+                    ReleaseCapture();
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                    if (m_onDragEnd) m_onDragEnd();
+                }
+                return 0;
+            case WM_CAPTURECHANGED:
+                if (m_dragging) {
+                    m_dragging = false;
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                    if (m_onDragEnd) m_onDragEnd();
+                }
+                return 0;
+            case WM_MOUSEWHEEL:
+                if (m_targetLv && IsWindow(m_targetLv)) {
+                    SendMessageW(m_targetLv, WM_MOUSEWHEEL, wParam, lParam);
+                    Sync();
+                }
+                return 0;
+        }
+        return DefWindowProcW(m_hwnd, msg, wParam, lParam);
+    }
+
+    HWND m_parent = nullptr;
+    HWND m_targetLv = nullptr;
+    HWND m_hwnd = nullptr;
+    float m_dpiScale = 1.0f;
+    COLORREF m_canvasRef = kCanvasColorRef;
+    int m_areaX = 0;
+    int m_areaY = 0;
+    int m_areaW = 0;
+    int m_areaH = 0;
+    bool m_visible = false;
+    bool m_lastHasVScroll = false;
+    bool m_inSync = false;
+    bool m_cachedHasVScroll = false;
+    int m_cachedMin = 0;
+    int m_cachedMax = 0;
+    UINT m_cachedPage = 0;
+    int m_cachedPos = 0;
+    bool m_hovered = false;
+    bool m_tracking = false;
+    bool m_dragging = false;
+    float m_dragGrabOffsetDip = 0.0f;
+    std::function<void()> m_onDragEnd;
+    Microsoft::WRL::ComPtr<ID2D1Factory> m_d2d;
+    MacGlassSurface m_surface;
+};
+
+inline void SyncAttachedOverlayScrollBar(HWND lv) {
+    if (!lv) return;
+    if (auto* sb = reinterpret_cast<OverlayScrollBar*>(GetPropW(lv, L"MacOverlaySB"))) {
+        sb->Sync();
+    }
+}
+
 inline void StyleDarkListView(HWND lv) {
     if (!lv) return;
     if (HMODULE ux = GetModuleHandleW(L"uxtheme.dll")) {
@@ -517,7 +1158,9 @@ inline void StyleDarkListView(HWND lv) {
     if (HWND hdr = ListView_GetHeader(lv)) {
         SetWindowTheme(hdr, L"DarkMode_ItemsView", nullptr);
     }
-    SetWindowSubclass(lv, DarkListViewHeaderSubclassProc, 0x4D414348, 0);
+    auto* cache = new ListPaintCache();
+    SetPropW(lv, L"MacListCache", cache);
+    SetWindowSubclass(lv, DarkListViewHeaderSubclassProc, 0x4D414348, reinterpret_cast<DWORD_PTR>(cache));
 }
 
 inline std::wstring FormatBytesZh(uint64_t bytes) {

@@ -20,10 +20,13 @@ namespace {
 
 constexpr PCWSTR kMonitorWndClass = L"MacActivityMonitor_Wnd";
 constexpr float kTitlebarH = 48.0f;
-constexpr float kFilterBarH = 38.0f;
+constexpr float kFilterBarH = 40.0f;
 constexpr float kFooterH = 42.0f;
 constexpr float kRailW = 228.0f;
+constexpr float kFrameInset = 8.0f;
+constexpr float kCardRadius = 12.0f;
 constexpr UINT_PTR kAnimTimerId = 10;
+constexpr UINT_PTR kScrollFlushTimerId = 11;
 
 enum {
     kCmdEndTask = 41001,
@@ -33,6 +36,28 @@ enum {
     kCmdRestartAdmin,
     kCmdProperties,
 };
+
+void AutoFitMonitorColumns(HWND lv, int flexCol, int colCount, float minDip, float dpiScale) {
+    static thread_local bool s_inAutoFit = false;
+    if (s_inAutoFit) return;
+    if (!lv || !IsWindow(lv)) return;
+    HWND hdr = ListView_GetHeader(lv);
+    if (!hdr || Header_GetItemCount(hdr) < colCount) return;
+    RECT lrc{};
+    GetClientRect(lv, &lrc);
+    int innerW = lrc.right - lrc.left;
+    if (innerW < 200) return;
+    s_inAutoFit = true;
+    int fixedOther = 0;
+    for (int c = 0; c < colCount; c++) {
+        if (c != flexCol) fixedOther += ListView_GetColumnWidth(lv, c);
+    }
+    int want = std::max<int>(macui::DipToPx(minDip, dpiScale), innerW - fixedOther);
+    if (std::abs(ListView_GetColumnWidth(lv, flexCol) - want) > 0) {
+        ListView_SetColumnWidth(lv, flexCol, want);
+    }
+    s_inAutoFit = false;
+}
 
 bool PointInRect(const D2D1_RECT_F& r, float x, float y) {
     return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
@@ -169,7 +194,9 @@ bool MacMonitorWindow::Create() {
     SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
 
+    m_theme = macui::LoadGradientTheme();
     CreateChildControls();
+    ApplyTheme(m_theme);
     RefreshStartupList();
     SwitchTab(MonitorTab::Processes);
 
@@ -188,7 +215,7 @@ void MacMonitorWindow::CreateChildControls() {
     // Process virtual ListView
     m_procList = CreateWindowExW(
         0, WC_LISTVIEWW, L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPCHILDREN | LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
         0, 0, 100, 100,
         m_hwnd, reinterpret_cast<HMENU>(2001), hInst, nullptr);
     ListView_SetExtendedListViewStyle(m_procList, LVS_EX_DOUBLEBUFFER | LVS_EX_FULLROWSELECT | LVS_EX_INFOTIP);
@@ -227,11 +254,21 @@ void MacMonitorWindow::CreateChildControls() {
         }
     }
     macui::InstallResizeBorderPassThrough(m_procList, m_hwnd);
+    m_procSb.Create(m_hwnd, m_procList);
+    m_procSb.SetDpiScale(m_dpiScale);
+    m_procSb.SetCanvasColor(macui::GetThemeCanvasColorRef(m_theme));
+    m_procSb.SetOnDragEnd([this]() {
+        if (m_pendingSnapRefresh && !m_inSizeMove) {
+            m_pendingSnapRefresh = false;
+            if (m_tab == MonitorTab::Processes) RebuildFilteredProcesses();
+            Render();
+        }
+    });
 
     // Startup apps ListView
     m_startupList = CreateWindowExW(
         0, WC_LISTVIEWW, L"",
-        WS_CHILD | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
+        WS_CHILD | WS_TABSTOP | WS_CLIPCHILDREN | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
         0, 0, 100, 100,
         m_hwnd, reinterpret_cast<HMENU>(2002), hInst, nullptr);
     ListView_SetExtendedListViewStyle(m_startupList, LVS_EX_DOUBLEBUFFER | LVS_EX_FULLROWSELECT);
@@ -252,6 +289,9 @@ void MacMonitorWindow::CreateChildControls() {
         ListView_InsertColumn(m_startupList, i, &lvc);
     }
     macui::InstallResizeBorderPassThrough(m_startupList, m_hwnd);
+    m_startupSb.Create(m_hwnd, m_startupList);
+    m_startupSb.SetDpiScale(m_dpiScale);
+    m_startupSb.SetCanvasColor(macui::GetThemeCanvasColorRef(m_theme));
 
     int fontPx = -macui::DipToPx(13.0f, m_dpiScale);
     m_editFont = CreateFontW(fontPx, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
@@ -293,6 +333,31 @@ LRESULT CALLBACK MacMonitorWindow::SearchEditProc(HWND hwnd, UINT msg, WPARAM wP
     return CallWindowProcW(self->m_origSearchProc, hwnd, msg, wParam, lParam);
 }
 
+void MacMonitorWindow::ApplyTheme(const macui::GradientTheme& theme) {
+    m_theme = theme;
+    m_bgCacheValid = false;
+    const auto pal = macui::GetThemeSurfacePalette(m_theme);
+    macui::SetDarkHeaderThemeColors(pal.header, pal.headerHot, pal.headerSep);
+    if (m_editBgBrush) DeleteObject(m_editBgBrush);
+    m_editBgBrush = CreateSolidBrush(pal.surface);
+    if (m_searchEdit) InvalidateRect(m_searchEdit, nullptr, TRUE);
+    if (m_procList) {
+        ListView_SetBkColor(m_procList, pal.canvas);
+        ListView_SetTextBkColor(m_procList, pal.canvas);
+        InvalidateRect(m_procList, nullptr, TRUE);
+        if (HWND hdr = ListView_GetHeader(m_procList)) InvalidateRect(hdr, nullptr, TRUE);
+    }
+    m_procSb.SetCanvasColor(pal.canvas);
+    if (m_startupList) {
+        ListView_SetBkColor(m_startupList, pal.canvas);
+        ListView_SetTextBkColor(m_startupList, pal.canvas);
+        InvalidateRect(m_startupList, nullptr, TRUE);
+        if (HWND hdr = ListView_GetHeader(m_startupList)) InvalidateRect(hdr, nullptr, TRUE);
+    }
+    m_startupSb.SetCanvasColor(pal.canvas);
+    Render();
+}
+
 void MacMonitorWindow::ComputeGeometry(float winW, float winH) {
     // Segmented control centered in titlebar
     const float segW = 282.0f;
@@ -304,17 +369,20 @@ void MacMonitorWindow::ComputeGeometry(float winW, float winH) {
     m_segPerfRect = D2D1::RectF(segLeft + oneSeg, segTop, segLeft + oneSeg * 2.0f, segBot);
     m_segStartRect = D2D1::RectF(segLeft + oneSeg * 2.0f, segTop, segLeft + segW, segBot);
 
+    const float cardL = (m_tab == MonitorTab::Performance) ? kRailW : kFrameInset;
+    const float cardR = winW - kFrameInset;
     m_taskmgrRect = D2D1::RectF(winW - 42.0f, 10.0f, winW - 12.0f, 38.0f);
-    m_searchRect = D2D1::RectF(16.0f, kTitlebarH + 5.0f, std::min(340.0f, winW - 16.0f), kTitlebarH + kFilterBarH - 5.0f);
+    m_themeBtnRect = D2D1::RectF(winW - 78.0f, 10.0f, winW - 48.0f, 38.0f);
+    m_searchRect = D2D1::RectF(cardL + kCardRadius, kTitlebarH + 8.0f, std::min(cardL + 332.0f, cardR - kCardRadius), kTitlebarH + kFilterBarH - 4.0f);
 
-    // Footer buttons
-    const float fTop = winH - kFooterH + 8.0f;
-    const float fBot = winH - 8.0f;
-    m_procEndRect = D2D1::RectF(winW - 108.0f, fTop, winW - 12.0f, fBot);
+    // Footer buttons inside floating rounded card
+    const float fTop = winH - kFrameInset - kFooterH + 7.0f;
+    const float fBot = winH - kFrameInset - 7.0f;
+    m_procEndRect = D2D1::RectF(cardR - 104.0f, fTop, cardR - 12.0f, fBot);
     m_procLocRect = D2D1::RectF(m_procEndRect.left - 120.0f, fTop, m_procEndRect.left - 8.0f, fBot);
     m_procNewTaskRect = D2D1::RectF(m_procLocRect.left - 120.0f, fTop, m_procLocRect.left - 8.0f, fBot);
 
-    m_startToggleRect = D2D1::RectF(winW - 120.0f, fTop, winW - 12.0f, fBot);
+    m_startToggleRect = D2D1::RectF(cardR - 116.0f, fTop, cardR - 12.0f, fBot);
     m_startLocRect = D2D1::RectF(m_startToggleRect.left - 120.0f, fTop, m_startToggleRect.left - 8.0f, fBot);
     m_startRefreshRect = D2D1::RectF(m_startLocRect.left - 92.0f, fTop, m_startLocRect.left - 8.0f, fBot);
 
@@ -343,25 +411,20 @@ void MacMonitorWindow::LayoutChildren() {
     float winH = macui::PxToDip(rc.bottom - rc.top, m_dpiScale);
     ComputeGeometry(winW, winH);
 
-    int listY = macui::DipToPx(kTitlebarH + (m_tab == MonitorTab::Processes ? kFilterBarH : 0.0f) + 1.0f, m_dpiScale);
-    int listW = rc.right - rc.left;
-    int listH = std::max<int>(40, static_cast<int>(rc.bottom - rc.top) - listY - macui::DipToPx(kFooterH, m_dpiScale));
+    int listX = macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale);
+    int listY = macui::DipToPx(kTitlebarH + (m_tab == MonitorTab::Processes ? kFilterBarH + 2.0f : kCardRadius), m_dpiScale);
+    int listW = std::max<int>(100, (rc.right - rc.left) - listX * 2);
+    int listH = std::max<int>(40, static_cast<int>(rc.bottom - rc.top) - listY - macui::DipToPx(kFrameInset + kFooterH + 1.0f, m_dpiScale));
 
     if (m_procList) {
-        SetWindowPos(m_procList, nullptr, 0, listY, listW, listH, SWP_NOZORDER | SWP_NOACTIVATE);
-        int fixedOther = 0;
-        for (int c = 1; c < 7; c++) fixedOther += ListView_GetColumnWidth(m_procList, c);
-        int scrollW = GetSystemMetrics(SM_CXVSCROLL) + 6;
-        int col0 = std::max<int>(macui::DipToPx(240.0f, m_dpiScale), listW - fixedOther - scrollW);
-        ListView_SetColumnWidth(m_procList, 0, col0);
+        bool showProc = (m_tab == MonitorTab::Processes);
+        m_procSb.LayoutForArea(listX, listY, listW, listH, showProc);
+        if (showProc) AutoFitMonitorColumns(m_procList, 0, 7, 240.0f, m_dpiScale);
     }
     if (m_startupList) {
-        SetWindowPos(m_startupList, nullptr, 0, listY, listW, listH, SWP_NOZORDER | SWP_NOACTIVATE);
-        int fixedFirst3 = 0;
-        for (int c = 0; c < 3; c++) fixedFirst3 += ListView_GetColumnWidth(m_startupList, c);
-        int scrollW = GetSystemMetrics(SM_CXVSCROLL) + 6;
-        int col3 = std::max<int>(macui::DipToPx(280.0f, m_dpiScale), listW - fixedFirst3 - scrollW);
-        ListView_SetColumnWidth(m_startupList, 3, col3);
+        bool showStart = (m_tab == MonitorTab::Startup);
+        m_startupSb.LayoutForArea(listX, listY, listW, listH, showStart);
+        if (showStart) AutoFitMonitorColumns(m_startupList, 3, 4, 280.0f, m_dpiScale);
     }
     if (m_searchEdit) {
         int sx = macui::DipToPx(m_searchRect.left + 26.0f, m_dpiScale);
@@ -375,10 +438,10 @@ void MacMonitorWindow::LayoutChildren() {
 void MacMonitorWindow::UpdateLiquidGlassMargins() {
     if (!m_hwnd) return;
     MARGINS m{
-        (m_tab == MonitorTab::Performance) ? macui::DipToPx(kRailW, m_dpiScale) : 0,
-        0,
-        macui::DipToPx(kTitlebarH, m_dpiScale),
-        0
+        macui::DipToPx(((m_tab == MonitorTab::Performance) ? kRailW : kFrameInset) + kCardRadius, m_dpiScale),
+        macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale),
+        macui::DipToPx(kTitlebarH + kCardRadius, m_dpiScale),
+        macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale)
     };
     macui::ApplyMacLiquidGlassBackdrop(m_hwnd, m);
 }
@@ -430,6 +493,8 @@ void MacMonitorWindow::EnsureD2D() {
 void MacMonitorWindow::DiscardD2D() {
     m_rt = nullptr;
     m_glassSurface.Release();
+    m_backdropCache.Release();
+    m_bgCacheValid = false;
 }
 
 void MacMonitorWindow::Render(HDC targetDc) {
@@ -446,7 +511,50 @@ void MacMonitorWindow::Render(HDC targetDc) {
     float winH = macui::PxToDip(pxH, m_dpiScale);
     ComputeGeometry(winW, winH);
 
-    m_rt = m_glassSurface.Begin(m_d2dFactory.Get(), pxW, pxH, m_dpiScale);
+    const D2D1_RECT_F fullWinR = D2D1::RectF(0, 0, winW, winH);
+    const uint32_t effAccentRgb = macui::GetEffectiveAccentRgb(m_theme);
+    const D2D1_COLOR_F accentD2D = macui::GetThemeAccentD2D(m_theme);
+    const auto pal = macui::GetThemeSurfacePalette(m_theme);
+    const D2D1_COLOR_F canvasD2D = D2D1::ColorF(
+        GetRValue(pal.canvas) / 255.0f, GetGValue(pal.canvas) / 255.0f, GetBValue(pal.canvas) / 255.0f, 1.0f);
+    const D2D1_COLOR_F surfaceD2D = D2D1::ColorF(
+        GetRValue(pal.surface) / 255.0f, GetGValue(pal.surface) / 255.0f, GetBValue(pal.surface) / 255.0f, 1.0f);
+
+    const float cardL = (m_tab == MonitorTab::Performance) ? kRailW : kFrameInset;
+    const float cardT = kTitlebarH;
+    const float cardR = std::max(cardL + 40.0f, winW - kFrameInset);
+    const float cardB = std::max(cardT + 40.0f, winH - kFrameInset);
+    D2D1_ROUNDED_RECT cardRr = D2D1::RoundedRect(D2D1::RectF(cardL, cardT, cardR, cardB), kCardRadius, kCardRadius);
+
+    // Rebuild static gradient + rounded card backdrop ONLY when size, DPI, tab, or theme changes
+    const bool needBg = !m_bgCacheValid || m_bgCacheW != pxW || m_bgCacheH != pxH ||
+                        m_bgCacheDpi != m_dpiScale || m_bgCacheTab != m_tab;
+    if (needBg) {
+        ID2D1DCRenderTarget* bgRt = m_backdropCache.Begin(m_d2dFactory.Get(), pxW, pxH, m_dpiScale);
+        if (bgRt) {
+            macui::FillThemeGradientBackdrop(bgRt, fullWinR, fullWinR, m_theme, 0.96f, true);
+            ComPtr<ID2D1SolidColorBrush> bgBrush;
+            if (SUCCEEDED(bgRt->CreateSolidColorBrush(canvasD2D, &bgBrush)) && bgBrush) {
+                bgRt->FillRoundedRectangle(cardRr, bgBrush.Get());
+                bgBrush->SetColor(macui::D2DColor(0xFFFFFF, 0.085f));
+                bgRt->DrawRoundedRectangle(cardRr, bgBrush.Get(), 1.0f);
+            }
+            if (m_backdropCache.EndOnly()) {
+                m_bgCacheW = pxW;
+                m_bgCacheH = pxH;
+                m_bgCacheDpi = m_dpiScale;
+                m_bgCacheTab = m_tab;
+                m_bgCacheValid = true;
+            } else {
+                m_backdropCache.Release();
+                m_bgCacheValid = false;
+            }
+        }
+    }
+
+    m_rt = m_bgCacheValid
+        ? m_glassSurface.BeginFromSurface(m_d2dFactory.Get(), pxW, pxH, m_dpiScale, m_backdropCache)
+        : m_glassSurface.Begin(m_d2dFactory.Get(), pxW, pxH, m_dpiScale);
     if (!m_rt) return;
 
     ComPtr<ID2D1SolidColorBrush> brush;
@@ -456,20 +564,13 @@ void MacMonitorWindow::Render(HDC targetDc) {
         return;
     }
 
-    // Liquid Glass titlebar tint over Win11 DWM Acrylic
-    brush->SetColor(macui::kGlassTitleTintD2D());
-    m_rt->FillRectangle(D2D1::RectF(0, 0, winW, kTitlebarH), brush.Get());
-
-    if (m_tab != MonitorTab::Performance) {
-        brush->SetColor(macui::kCanvasD2D());
-        m_rt->FillRectangle(D2D1::RectF(0, kTitlebarH, winW, winH), brush.Get());
-    } else {
-        brush->SetColor(macui::kCanvasD2D());
-        m_rt->FillRectangle(D2D1::RectF(kRailW, kTitlebarH, winW, winH), brush.Get());
+    if (!m_bgCacheValid) {
+        macui::FillThemeGradientBackdrop(m_rt, fullWinR, fullWinR, m_theme, 0.96f, true);
+        brush->SetColor(canvasD2D);
+        m_rt->FillRoundedRectangle(cardRr, brush.Get());
+        brush->SetColor(macui::D2DColor(0xFFFFFF, 0.085f));
+        m_rt->DrawRoundedRectangle(cardRr, brush.Get(), 1.0f);
     }
-
-    brush->SetColor(macui::kBorderHairlineD2D());
-    m_rt->DrawLine(D2D1::Point2F(0, kTitlebarH + 0.5f), D2D1::Point2F(winW, kTitlebarH + 0.5f), brush.Get(), 1.0f);
 
     // Liquid glass animated vector traffic lights
     int hovTl = (m_hoverHit.kind == HitKind::TrafficClose) ? 0
@@ -481,14 +582,14 @@ void MacMonitorWindow::Render(HDC targetDc) {
     // Segmented Liquid Glass pill switcher: Processes | Performance | Startup
     {
         D2D1_RECT_F fullSeg = D2D1::RectF(m_segProcRect.left, m_segProcRect.top, m_segStartRect.right, m_segStartRect.bottom);
-        macui::DrawLiquidGlassPill(m_rt, brush.Get(), fullSeg, 9.0f, false, false);
+        macui::DrawLiquidGlassPill(m_rt, brush.Get(), fullSeg, 9.0f, false, false, effAccentRgb);
 
         auto drawSeg = [&](const D2D1_RECT_F& r, PCWSTR label, MonitorTab mt, HitKind hk) {
             bool active = (m_tab == mt);
             bool hov = (m_hoverHit.kind == hk);
             if (active || hov) {
                 D2D1_RECT_F inR = D2D1::RectF(r.left + 2.0f, r.top + 2.0f, r.right - 2.0f, r.bottom - 2.0f);
-                macui::DrawLiquidGlassPill(m_rt, brush.Get(), inR, 7.0f, false, true);
+                macui::DrawLiquidGlassPill(m_rt, brush.Get(), inR, 7.0f, active, hov, effAccentRgb);
             }
             m_fontUi12Semi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             brush->SetColor(active ? macui::kTextPrimaryD2D() : macui::kTextSecondaryD2D());
@@ -500,18 +601,12 @@ void MacMonitorWindow::Render(HDC targetDc) {
         drawSeg(m_segStartRect, maci18n::Pick(lang, L"Startup", L"D\u00e9marrage", L"\u542f\u52a8\u9879"), MonitorTab::Startup, HitKind::TabStartup);
     }
 
-    // Filter bar & search box on Processes tab (opaque dark band below glass titlebar)
+    // Filter bar & search box inside unified floating rounded card
     if (m_tab == MonitorTab::Processes) {
-        brush->SetColor(macui::kTitlebarD2D());
-        m_rt->FillRectangle(D2D1::RectF(0, kTitlebarH + 1.0f, winW, kTitlebarH + kFilterBarH), brush.Get());
-        brush->SetColor(macui::kBorderHairlineD2D());
-        m_rt->DrawLine(D2D1::Point2F(0, kTitlebarH + kFilterBarH + 0.5f),
-                       D2D1::Point2F(winW, kTitlebarH + kFilterBarH + 0.5f), brush.Get(), 1.0f);
-
         D2D1_ROUNDED_RECT sr = D2D1::RoundedRect(m_searchRect, 8.0f, 8.0f);
-        brush->SetColor(macui::kSurfaceSolidD2D());
+        brush->SetColor(surfaceD2D);
         m_rt->FillRoundedRectangle(sr, brush.Get());
-        brush->SetColor(GetFocus() == m_searchEdit ? macui::kAccentD2D() : macui::kBorderHairlineD2D());
+        brush->SetColor(GetFocus() == m_searchEdit ? accentD2D : macui::D2DColor(0xFFFFFF, 0.065f));
         m_rt->DrawRoundedRectangle(sr, brush.Get(), 1.0f);
 
         brush->SetColor(macui::kTextMutedD2D());
@@ -522,10 +617,17 @@ void MacMonitorWindow::Render(HDC targetDc) {
                         brush.Get());
     }
 
-    // Fallback Taskmgr glass button on top right
+    // Theme & Accent palette button + fallback Taskmgr button on top right
     {
+        bool themeActive = m_theme.enabled || (effAccentRgb != 0x0A84FF);
+        macui::DrawLiquidGlassPill(m_rt, brush.Get(), m_themeBtnRect, 7.0f, themeActive,
+                                   m_hoverHit.kind == HitKind::ThemePicker, effAccentRgb);
+        brush->SetColor(themeActive ? accentD2D : macui::kTextSecondaryD2D());
+        WCHAR pg = L'\uE790';
+        m_rt->DrawTextW(&pg, 1, m_fontGlyph12.Get(), m_themeBtnRect, brush.Get());
+
         macui::DrawLiquidGlassPill(m_rt, brush.Get(), m_taskmgrRect, 7.0f, false,
-                                   m_hoverHit.kind == HitKind::TaskmgrFallback);
+                                   m_hoverHit.kind == HitKind::TaskmgrFallback, effAccentRgb);
         brush->SetColor(m_hoverHit.kind == HitKind::TaskmgrFallback ? macui::kTextPrimaryD2D() : macui::kTextSecondaryD2D());
         WCHAR g = L'\uE9D9';
         m_rt->DrawTextW(&g, 1, m_fontGlyph12.Get(), m_taskmgrRect, brush.Get());
@@ -553,11 +655,10 @@ void MacMonitorWindow::Render(HDC targetDc) {
     if (m_tab == MonitorTab::Performance) {
         RenderPerformanceView(winW, winH, brush.Get());
     } else {
-        // Footer bar for Processes & Startup
-        brush->SetColor(macui::kSidebarD2D());
-        m_rt->FillRectangle(D2D1::RectF(0, winH - kFooterH, winW, winH), brush.Get());
-        brush->SetColor(macui::kBorderHairlineD2D());
-        m_rt->DrawLine(D2D1::Point2F(0, winH - kFooterH - 0.5f), D2D1::Point2F(winW, winH - kFooterH - 0.5f),
+        // Subtle inset hairline above footer inside unified rounded card
+        brush->SetColor(macui::D2DColor(0xFFFFFF, 0.042f));
+        m_rt->DrawLine(D2D1::Point2F(cardL + 12.0f, cardB - kFooterH - 0.5f),
+                       D2D1::Point2F(cardR - 12.0f, cardB - kFooterH - 0.5f),
                        brush.Get(), 1.0f);
 
         if (m_tab == MonitorTab::Processes) {
@@ -580,7 +681,7 @@ void MacMonitorWindow::Render(HDC targetDc) {
             }
             brush->SetColor(macui::kTextSecondaryD2D());
             m_rt->DrawTextW(summary.c_str(), static_cast<UINT32>(summary.size()), m_fontUi12.Get(),
-                            D2D1::RectF(16.0f, winH - kFooterH, m_procNewTaskRect.left - 12.0f, winH), brush.Get());
+                            D2D1::RectF(cardL + 14.0f, cardB - kFooterH, m_procNewTaskRect.left - 12.0f, cardB), brush.Get());
 
             const ProcessRow* sel = SelectedProcess();
             drawBtn(m_procNewTaskRect, maci18n::Pick(lang, L"New task", L"Nouvelle t\u00e2che", L"\u8fd0\u884c\u65b0\u4efb\u52a1"),
@@ -601,7 +702,7 @@ void MacMonitorWindow::Render(HDC targetDc) {
             std::wstring msg = m_statusBanner.empty() ? countMsg : m_statusBanner;
             brush->SetColor(macui::kTextSecondaryD2D());
             m_rt->DrawTextW(msg.c_str(), static_cast<UINT32>(msg.size()), m_fontUi12.Get(),
-                            D2D1::RectF(16.0f, winH - kFooterH, m_startRefreshRect.left - 12.0f, winH), brush.Get());
+                            D2D1::RectF(cardL + 14.0f, cardB - kFooterH, m_startRefreshRect.left - 12.0f, cardB), brush.Get());
 
             int selRow = ListView_GetNextItem(m_startupList, -1, LVNI_SELECTED);
             bool hasSel = (selRow >= 0 && selRow < static_cast<int>(m_startupItems.size()));
@@ -631,7 +732,10 @@ void MacMonitorWindow::DrawAreaChart(const D2D1_RECT_F& rect, const float* value
                                      const float* secondaryValues,
                                      const D2D1_COLOR_F& secondaryColor) {
     ComPtr<ID2D1SolidColorBrush> brush;
-    m_rt->CreateSolidColorBrush(macui::kSurfaceD2D(), &brush);
+    auto palPerf = macui::GetThemeSurfacePalette(m_theme);
+    D2D1_COLOR_F cardPerfBg = D2D1::ColorF(
+        GetRValue(palPerf.surface) / 255.0f, GetGValue(palPerf.surface) / 255.0f, GetBValue(palPerf.surface) / 255.0f, 0.72f);
+    m_rt->CreateSolidColorBrush(cardPerfBg, &brush);
     if (!brush) return;
 
     m_rt->FillRoundedRectangle(D2D1::RoundedRect(rect, 10.0f, 10.0f), brush.Get());
@@ -720,11 +824,9 @@ void MacMonitorWindow::DrawAreaChart(const D2D1_RECT_F& rect, const float* value
 }
 
 void MacMonitorWindow::RenderPerformanceView(float winW, float winH, ID2D1SolidColorBrush* brush) {
-    // Left Liquid Glass hardware rail
-    brush->SetColor(macui::kGlassSidebarTintD2D());
-    m_rt->FillRectangle(D2D1::RectF(0, kTitlebarH, kRailW, winH), brush);
-    brush->SetColor(macui::kBorderHairlineD2D());
-    m_rt->DrawLine(D2D1::Point2F(kRailW + 0.5f, kTitlebarH), D2D1::Point2F(kRailW + 0.5f, winH), brush, 1.0f);
+    // Left rail sits directly on the outer Liquid Glass gradient shell
+    const uint32_t effAccentRgb = macui::GetEffectiveAccentRgb(m_theme);
+    const D2D1_COLOR_F accentD2D = macui::GetThemeAccentD2D(m_theme);
 
     const maci18n::UiLang lang = maci18n::GetUiLang();
     if (!m_snap) {
@@ -749,11 +851,11 @@ void MacMonitorWindow::RenderPerformanceView(float winW, float winH, ID2D1SolidC
         bool hov = (m_hoverHit.kind == HitKind::PerfNavCard && m_hoverHit.index == static_cast<int>(i));
 
         if (selected || hov) {
-            macui::DrawLiquidGlassPill(m_rt, brush, card.rect, 8.0f, false, selected || hov);
+            macui::DrawLiquidGlassPill(m_rt, brush, card.rect, 8.0f, selected, hov, effAccentRgb);
         }
 
         std::wstring title, sub;
-        D2D1_COLOR_F accent = macui::kCpuBlueD2D();
+        D2D1_COLOR_F accent = accentD2D;
         const float* spark = nullptr;
         float sparkMax = 100.0f;
 
@@ -763,7 +865,7 @@ void MacMonitorWindow::RenderPerformanceView(float winW, float winH, ID2D1SolidC
                 WCHAR b[64]{};
                 swprintf_s(b, L"%.0f%%  \u00b7  %.2f GHz", m_snap->cpuTotalPercent, m_snap->baseMhz / 1000.0);
                 sub = b;
-                accent = macui::kCpuBlueD2D();
+                accent = accentD2D;
                 spark = m_snap->cpuHistory.data();
                 break;
             }
@@ -842,10 +944,10 @@ void MacMonitorWindow::RenderPerformanceView(float winW, float winH, ID2D1SolidC
                         brush);
     }
 
-    // Right detailed canvas
-    const float pLeft = kRailW + 24.0f;
-    const float pRight = winW - 24.0f;
-    float pTop = kTitlebarH + 20.0f;
+    // Right detailed canvas inside floating rounded card
+    const float pLeft = kRailW + 20.0f;
+    const float pRight = winW - kFrameInset - 20.0f;
+    float pTop = kTitlebarH + 18.0f;
 
     std::wstring headerTitle, headerModel, bigStat;
     D2D1_COLOR_F mainColor = macui::kCpuBlueD2D();
@@ -858,7 +960,7 @@ void MacMonitorWindow::RenderPerformanceView(float winW, float winH, ID2D1SolidC
         headerTitle = L"CPU";
         headerModel = m_snap->cpuName;
         bigStat = FormatPct1(m_snap->cpuTotalPercent);
-        mainColor = macui::kCpuBlueD2D();
+        mainColor = accentD2D;
         series1 = m_snap->cpuHistory.data();
     } else if (m_perfCategory == PerfCategory::Memory) {
         headerTitle = maci18n::Pick(lang, L"Memory", L"M\u00e9moire", L"\u5185\u5b58");
@@ -926,6 +1028,11 @@ void MacMonitorWindow::RenderPerformanceView(float winW, float winH, ID2D1SolidC
                   chartScale, mainColor, series2, secColor);
     pTop += chartH + 14.0f;
 
+    const auto palMetric = macui::GetThemeSurfacePalette(m_theme);
+    const D2D1_COLOR_F cardPerfBg = D2D1::ColorF(
+        GetRValue(palMetric.surface) / 255.0f, GetGValue(palMetric.surface) / 255.0f,
+        GetBValue(palMetric.surface) / 255.0f, 0.72f);
+
     auto drawMetricGrid = [&](const std::vector<std::pair<std::wstring, std::wstring>>& items,
                               int cols, float startY) {
         const float gap = 10.0f;
@@ -937,7 +1044,7 @@ void MacMonitorWindow::RenderPerformanceView(float winW, float winH, ID2D1SolidC
             float cx = pLeft + col * (cw + gap);
             float cy = startY + row * (ch + gap);
             D2D1_RECT_F cr = D2D1::RectF(cx, cy, cx + cw, cy + ch);
-            brush->SetColor(macui::kSurfaceD2D());
+            brush->SetColor(cardPerfBg);
             m_rt->FillRoundedRectangle(D2D1::RoundedRect(cr, 8.0f, 8.0f), brush);
             brush->SetColor(macui::kBorderHairlineD2D());
             m_rt->DrawRoundedRectangle(D2D1::RoundedRect(cr, 8.0f, 8.0f), brush, 1.0f);
@@ -979,7 +1086,7 @@ void MacMonitorWindow::RenderPerformanceView(float winW, float winH, ID2D1SolidC
                     float fh = std::max(3.0f, barH * pct);
                     D2D1_RECT_F fr = D2D1::RectF(bx, by + (barH - fh), bx + barW, by + barH);
                     brush->SetColor(pct > 0.85f ? macui::kDangerRedD2D()
-                        : (pct > 0.60f ? macui::kDiskOrangeD2D() : macui::kCpuBlueD2D()));
+                        : (pct > 0.60f ? macui::kDiskOrangeD2D() : accentD2D));
                     m_rt->FillRoundedRectangle(D2D1::RoundedRect(fr, 4.0f, 4.0f), brush);
                 }
             }
@@ -1105,8 +1212,14 @@ void MacMonitorWindow::RebuildFilteredProcesses() {
         return asc ? (cmp < 0) : (cmp > 0);
     });
 
+    const size_t prevCount = m_procIndices.size();
     m_procIndices = std::move(filtered);
-    ListView_SetItemCountEx(m_procList, static_cast<int>(m_procIndices.size()), LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
+    if (m_procIndices.size() != prevCount) {
+        ListView_SetItemCountEx(m_procList, static_cast<int>(m_procIndices.size()), LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
+    }
+    if (m_procSb.Sync()) {
+        AutoFitMonitorColumns(m_procList, 0, 7, 240.0f, m_dpiScale);
+    }
 
     if (m_selectedPid != 0) {
         int newRow = -1;
@@ -1146,6 +1259,8 @@ void MacMonitorWindow::RefreshStartupList() {
         ListView_SetItemText(m_startupList, row, 3, const_cast<LPWSTR>(it.command.c_str()));
     }
     SendMessageW(m_startupList, WM_SETREDRAW, TRUE, 0);
+    m_startupSb.Sync();
+    AutoFitMonitorColumns(m_startupList, 3, 4, 280.0f, m_dpiScale);
     InvalidateRect(m_startupList, nullptr, TRUE);
     Render();
 }
@@ -1305,6 +1420,7 @@ MacMonitorWindow::Hit MacMonitorWindow::HitTest(float dipX, float dipY) const {
         if (PointInRect(m_segProcRect, dipX, dipY)) return {HitKind::TabProcesses, 0};
         if (PointInRect(m_segPerfRect, dipX, dipY)) return {HitKind::TabPerformance, 1};
         if (PointInRect(m_segStartRect, dipX, dipY)) return {HitKind::TabStartup, 2};
+        if (PointInRect(m_themeBtnRect, dipX, dipY)) return {HitKind::ThemePicker, 0};
         if (PointInRect(m_taskmgrRect, dipX, dipY)) return {HitKind::TaskmgrFallback, 0};
         return {};
     }
@@ -1375,6 +1491,10 @@ LRESULT CALLBACK MacMonitorWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, L
 }
 
 LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == macui::GetGradientThemeChangedMessage()) {
+        ApplyTheme(macui::LoadGradientTheme());
+        return 0;
+    }
     if (msg == maci18n::GetLangChangedMessage()) {
         const maci18n::UiLang lang = maci18n::GetUiLang();
         SetWindowTextW(m_hwnd, maci18n::Pick(
@@ -1462,6 +1582,8 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_DPICHANGED: {
             m_dpiScale = static_cast<float>(HIWORD(wParam)) / 96.0f;
             DiscardD2D();
+            m_procSb.SetDpiScale(m_dpiScale);
+            m_startupSb.SetDpiScale(m_dpiScale);
             UpdateLiquidGlassMargins();
             const auto* prc = reinterpret_cast<const RECT*>(lParam);
             SetWindowPos(m_hwnd, nullptr, prc->left, prc->top,
@@ -1488,16 +1610,40 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_CTLCOLOREDIT: {
             HDC hdc = reinterpret_cast<HDC>(wParam);
             SetTextColor(hdc, macui::kTextPrimaryRef);
-            SetBkColor(hdc, macui::kSurfaceColorRef);
+            SetBkColor(hdc, macui::GetThemeSurfacePalette(m_theme).surface);
             return reinterpret_cast<LRESULT>(m_editBgBrush);
         }
-        case WM_APP_SNAPSHOT_READY:
+        case WM_ENTERSIZEMOVE:
+            m_inSizeMove = true;
+            return 0;
+        case WM_EXITSIZEMOVE:
+            m_inSizeMove = false;
+            if (m_pendingSnapRefresh) {
+                m_pendingSnapRefresh = false;
+                if (m_tab == MonitorTab::Processes) RebuildFilteredProcesses();
+                Render();
+            }
+            return 0;
+        case WM_APP_SNAPSHOT_READY: {
             m_snap = m_sampler.Latest();
+            if (IsIconic(m_hwnd)) return 0;
+            const bool scrolling = (m_tab == MonitorTab::Processes) &&
+                (m_procSb.IsDragging() || (GetTickCount64() - macui::GetListViewLastWheelTick(m_procList) < 250));
+            if (m_inSizeMove || scrolling) {
+                m_pendingSnapRefresh = true;
+                if (!m_inSizeMove && !m_procSb.IsDragging()) {
+                    SetTimer(m_hwnd, kScrollFlushTimerId, 280, nullptr);
+                }
+                return 0;
+            }
+            KillTimer(m_hwnd, kScrollFlushTimerId);
+            m_pendingSnapRefresh = false;
             if (m_tab == MonitorTab::Processes) {
                 RebuildFilteredProcesses();
             }
             Render();
             return 0;
+        }
         case WM_MOUSEMOVE: {
             if (!m_trackingMouse) {
                 TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, m_hwnd, 0};
@@ -1538,6 +1684,17 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                     m_tlHoverAnim += diff * 0.28f;
                 }
                 Render();
+            } else if (wParam == kScrollFlushTimerId) {
+                KillTimer(m_hwnd, kScrollFlushTimerId);
+                if (m_pendingSnapRefresh && !m_inSizeMove && !m_procSb.IsDragging()) {
+                    if (GetTickCount64() - macui::GetListViewLastWheelTick(m_procList) < 220) {
+                        SetTimer(m_hwnd, kScrollFlushTimerId, 240, nullptr);
+                    } else {
+                        m_pendingSnapRefresh = false;
+                        if (m_tab == MonitorTab::Processes) RebuildFilteredProcesses();
+                        Render();
+                    }
+                }
             }
             return 0;
         case WM_LBUTTONUP: {
@@ -1551,6 +1708,11 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 case HitKind::TabProcesses: SwitchTab(MonitorTab::Processes); break;
                 case HitKind::TabPerformance: SwitchTab(MonitorTab::Performance); break;
                 case HitKind::TabStartup: SwitchTab(MonitorTab::Startup); break;
+                case HitKind::ThemePicker:
+                    macui::ShowGradientThemePicker(m_hwnd, [this](const macui::GradientTheme& t) {
+                        ApplyTheme(t);
+                    });
+                    break;
                 case HitKind::TaskmgrFallback:
                     ShellExecuteW(nullptr, L"open", L"Taskmgr.exe", nullptr, nullptr, SW_SHOWNORMAL);
                     break;
@@ -1601,17 +1763,39 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                         disp->item.iImage = p.iconIndex;
                     }
                     if (disp->item.mask & LVIF_TEXT) {
-                        std::wstring s;
                         switch (disp->item.iSubItem) {
-                            case 0: s = p.name; break;
-                            case 1: s = std::to_wstring(p.pid); break;
-                            case 2: s = FormatPct1(p.cpuPercent); break;
-                            case 3: s = FormatMemMb(p.workingSetPrivateBytes); break;
-                            case 4: s = p.gpuPercent > 0.05 ? FormatPct1(p.gpuPercent) : L"0%"; break;
-                            case 5: s = p.diskBytesPerSec > 100.0 ? macui::FormatRateZh(p.diskBytesPerSec) : L"0 MB/s"; break;
-                            case 6: s = std::to_wstring(p.threadCount); break;
+                            case 0:
+                                wcsncpy_s(disp->item.pszText, disp->item.cchTextMax, p.name.c_str(), _TRUNCATE);
+                                break;
+                            case 1:
+                                swprintf_s(disp->item.pszText, disp->item.cchTextMax, L"%u", p.pid);
+                                break;
+                            case 2:
+                                swprintf_s(disp->item.pszText, disp->item.cchTextMax, L"%.1f%%", p.cpuPercent);
+                                break;
+                            case 3:
+                                swprintf_s(disp->item.pszText, disp->item.cchTextMax, L"%.1f MB",
+                                           static_cast<double>(p.workingSetPrivateBytes) / (1024.0 * 1024.0));
+                                break;
+                            case 4:
+                                if (p.gpuPercent > 0.05) {
+                                    swprintf_s(disp->item.pszText, disp->item.cchTextMax, L"%.1f%%", p.gpuPercent);
+                                } else {
+                                    wcsncpy_s(disp->item.pszText, disp->item.cchTextMax, L"0%", _TRUNCATE);
+                                }
+                                break;
+                            case 5:
+                                if (p.diskBytesPerSec > 100.0) {
+                                    std::wstring rate = macui::FormatRateZh(p.diskBytesPerSec);
+                                    wcsncpy_s(disp->item.pszText, disp->item.cchTextMax, rate.c_str(), _TRUNCATE);
+                                } else {
+                                    wcsncpy_s(disp->item.pszText, disp->item.cchTextMax, L"0 MB/s", _TRUNCATE);
+                                }
+                                break;
+                            case 6:
+                                swprintf_s(disp->item.pszText, disp->item.cchTextMax, L"%u", p.threadCount);
+                                break;
                         }
-                        wcsncpy_s(disp->item.pszText, disp->item.cchTextMax, s.c_str(), _TRUNCATE);
                     }
                     return 0;
                 }
@@ -1654,7 +1838,7 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                     if (cd->nmcd.dwDrawStage == (CDDS_ITEMPREPAINT | CDDS_SUBITEM)) {
                         int row = static_cast<int>(cd->nmcd.dwItemSpec);
                         bool sel = (ListView_GetItemState(m_procList, row, LVIS_SELECTED) & LVIS_SELECTED) != 0;
-                        cd->clrTextBk = sel ? macui::kSelectionBgRef : macui::kCanvasColorRef;
+                        cd->clrTextBk = sel ? macui::GetThemeSelectionBgRef(m_theme) : macui::GetThemeCanvasColorRef(m_theme);
                         cd->clrText = RGB(240, 243, 250);
                         if (m_snap && row >= 0 && row < static_cast<int>(m_procIndices.size())) {
                             const auto& pr = m_snap->processes[m_procIndices[row]];
@@ -1687,7 +1871,7 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                     if (cd->nmcd.dwDrawStage == (CDDS_ITEMPREPAINT | CDDS_SUBITEM)) {
                         int row = static_cast<int>(cd->nmcd.dwItemSpec);
                         bool sel = (ListView_GetItemState(m_startupList, row, LVIS_SELECTED) & LVIS_SELECTED) != 0;
-                        cd->clrTextBk = sel ? macui::kSelectionBgRef : macui::kCanvasColorRef;
+                        cd->clrTextBk = sel ? macui::GetThemeSelectionBgRef(m_theme) : macui::GetThemeCanvasColorRef(m_theme);
                         cd->clrText = (cd->iSubItem == 0) ? RGB(240, 243, 250) : RGB(205, 212, 224);
                         if (cd->iSubItem == 1 && row >= 0 && row < static_cast<int>(m_startupItems.size())) {
                             cd->clrText = m_startupItems[row].enabled ? RGB(48, 209, 88) : RGB(125, 130, 145);
@@ -1699,6 +1883,8 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             break;
         }
         case WM_DESTROY:
+            m_procSb.Destroy();
+            m_startupSb.Destroy();
             m_sampler.Stop();
             PostQuitMessage(0);
             return 0;

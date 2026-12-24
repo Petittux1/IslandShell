@@ -18,7 +18,7 @@ constexpr PCWSTR kGlassMenuClass = L"MacIslandDock_GlassMenu";
 constexpr float kPadY = 6.0f;
 constexpr float kItemH = 30.0f;
 constexpr float kSepH = 9.0f;
-constexpr float kLeftGutter = 26.0f;
+constexpr float kLeftGutter = 30.0f;
 constexpr float kRightPad = 14.0f;
 constexpr float kShortcutGap = 24.0f;
 constexpr float kMinWidthDip = 200.0f;
@@ -26,12 +26,15 @@ constexpr float kMaxWidthDip = 380.0f;
 constexpr UINT kMsgMenuDismiss = WM_APP + 0x51;
 constexpr UINT kMsgMenuKey = WM_APP + 0x52;
 
+static uint32_t g_menuAccentRgb = 0x0A84FF;
+
 struct SharedFactories {
     ComPtr<ID2D1Factory> d2d;
     ComPtr<IDWriteFactory> dwrite;
     ComPtr<IDWriteTextFormat> fmtRegular;
     ComPtr<IDWriteTextFormat> fmtBold;
     ComPtr<IDWriteTextFormat> fmtShortcut;
+    ComPtr<IDWriteTextFormat> fmtIcon;
     ComPtr<IDWriteInlineObject> ellipsis;
 
     bool Ensure() {
@@ -83,6 +86,25 @@ struct SharedFactories {
                 fmtShortcut->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
                 fmtShortcut->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                 fmtShortcut->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            }
+        }
+        if (!fmtIcon) {
+            PCWSTR iconFamily = L"Segoe MDL2 Assets";
+            ComPtr<IDWriteFontCollection> fc;
+            if (SUCCEEDED(dwrite->GetSystemFontCollection(&fc, FALSE)) && fc) {
+                UINT32 idx = 0;
+                BOOL exists = FALSE;
+                if (SUCCEEDED(fc->FindFamilyName(L"Segoe Fluent Icons", &idx, &exists)) && exists) {
+                    iconFamily = L"Segoe Fluent Icons";
+                }
+            }
+            dwrite->CreateTextFormat(iconFamily, nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                                     DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                     13.5f, L"", &fmtIcon);
+            if (fmtIcon) {
+                fmtIcon->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                fmtIcon->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                fmtIcon->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             }
         }
         static bool darkInit = false;
@@ -305,16 +327,36 @@ struct GlassMenuState {
                         D2D1::RectF(5.0f, ly.top + 1.5f, dipW - 5.0f, ly.bottom - 1.5f),
                         6.0f, 6.0f);
                     brush->SetColor(it.isDanger ? D2DColor(0xFF453A, 0.36f)
-                                                : D2DColor(0x0A84FF, 0.42f));
+                                                : D2DColor(g_menuAccentRgb, 0.42f));
                     rt->FillRoundedRectangle(pill, brush.Get());
 
                     brush->SetColor(it.isDanger ? D2DColor(0xFF7B73, 0.50f)
-                                                : D2DColor(0x7CC0FF, 0.45f));
+                                                : D2DColor(g_menuAccentRgb, 0.72f));
                     rt->DrawRoundedRectangle(pill, brush.Get(), 1.0f);
                 }
 
-                if (it.checked) {
-                    float cx = 15.0f;
+                if (it.dotColorRgb != 0) {
+                    float cx = 16.5f;
+                    float cy = (ly.top + ly.bottom) * 0.5f;
+                    float rCol = ((it.dotColorRgb >> 16) & 0xFF) / 255.0f;
+                    float gCol = ((it.dotColorRgb >> 8) & 0xFF) / 255.0f;
+                    float bCol = (it.dotColorRgb & 0xFF) / 255.0f;
+                    D2D1_ELLIPSE dot = D2D1::Ellipse(D2D1::Point2F(cx, cy), 4.8f, 4.8f);
+                    brush->SetColor(D2D1::ColorF(rCol, gCol, bCol, it.enabled ? 1.0f : 0.45f));
+                    rt->FillEllipse(dot, brush.Get());
+                    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.30f));
+                    rt->DrawEllipse(dot, brush.Get(), 1.0f);
+                    if (it.checked) {
+                        float rx = dipW - kRightPad - 5.0f;
+                        brush->SetColor(it.enabled ? D2DColor(0xFFFFFF, 0.98f)
+                                                   : D2DColor(0x8E95A6, 0.8f));
+                        rt->DrawLine(D2D1::Point2F(rx - 4.0f, cy + 0.2f),
+                                     D2D1::Point2F(rx - 1.2f, cy + 3.2f), brush.Get(), 1.6f);
+                        rt->DrawLine(D2D1::Point2F(rx - 1.2f, cy + 3.2f),
+                                     D2D1::Point2F(rx + 4.3f, cy - 3.0f), brush.Get(), 1.6f);
+                    }
+                } else if (it.checked) {
+                    float cx = 16.0f;
                     float cy = (ly.top + ly.bottom) * 0.5f;
                     brush->SetColor(it.enabled ? D2DColor(0xFFFFFF, 0.98f)
                                                : D2DColor(0x8E95A6, 0.8f));
@@ -322,6 +364,19 @@ struct GlassMenuState {
                                  D2D1::Point2F(cx - 1.2f, cy + 3.2f), brush.Get(), 1.6f);
                     rt->DrawLine(D2D1::Point2F(cx - 1.2f, cy + 3.2f),
                                  D2D1::Point2F(cx + 4.3f, cy - 3.0f), brush.Get(), 1.6f);
+                } else if (it.iconGlyph != 0 && sh.fmtIcon) {
+                    D2D1_COLOR_F icColor = D2DColor(0xFFFFFF, 0.86f);
+                    if (!it.enabled) {
+                        icColor = D2DColor(0x8E95A6, 0.36f);
+                    } else if (it.isDanger) {
+                        icColor = hovered ? D2DColor(0xFF9C94, 1.0f) : D2DColor(0xFF6961, 0.92f);
+                    } else if (hovered) {
+                        icColor = D2DColor(0xFFFFFF, 1.0f);
+                    }
+                    brush->SetColor(icColor);
+                    D2D1_RECT_F icRect = D2D1::RectF(7.0f, ly.top, kLeftGutter - 2.0f, ly.bottom);
+                    rt->DrawText(&it.iconGlyph, 1, sh.fmtIcon.Get(), icRect, brush.Get(),
+                                 D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 }
 
                 D2D1_COLOR_F textColor = D2DColor(0xFFFFFF, 0.98f);
@@ -696,6 +751,10 @@ void GlassMenuState::OpenSubmenu(int idx, bool selectFirstChild) {
 }
 
 }  // namespace
+
+void SetGlassMenuAccentColor(uint32_t rgb) {
+    g_menuAccentRgb = (rgb & 0xFFFFFF) ? (rgb & 0xFFFFFF) : 0x0A84FF;
+}
 
 int ShowMacGlassMenu(HWND owner, POINT screenPt, const std::vector<GlassMenuItem>& items) {
     if (items.empty() || g_activeMenu != nullptr) return 0;

@@ -5,6 +5,8 @@
 #include "../mac_i18n.h"
 #include "../mac_ui_theme.h"
 
+#include <commdlg.h>
+#include <dwmapi.h>
 #include <ole2.h>
 #include <sddl.h>
 #include <shellapi.h>
@@ -16,6 +18,7 @@
 #include <cstring>
 #include <cwctype>
 #include <unordered_map>
+#include <unordered_set>
 
 using Microsoft::WRL::ComPtr;
 
@@ -1839,7 +1842,7 @@ bool DeleteFiles(HWND owner, const std::vector<std::wstring>& paths, bool perman
     op.hwnd = owner;
     op.wFunc = FO_DELETE;
     op.pFrom = from.c_str();
-    op.fFlags = permanent ? 0 : FOF_ALLOWUNDO;
+    op.fFlags = permanent ? 0 : (FOF_ALLOWUNDO | FOF_SILENT | FOF_NOCONFIRMATION);
     return SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted;
 }
 
@@ -2129,6 +2132,440 @@ std::wstring CreateNewTextFile(const std::wstring& dir) {
     CloseHandle(h);
     size_t pos = target.find_last_of(L'\\');
     return pos != std::wstring::npos ? target.substr(pos + 1) : target;
+}
+
+namespace {
+
+std::wstring ResolveShellNewLabel(HKEY hShellNew, const std::wstring& progId, const std::wstring& ext) {
+    WCHAR raw[256]{};
+    DWORD sz = sizeof(raw);
+    if (hShellNew && RegGetValueW(hShellNew, nullptr, L"MenuText", RRF_RT_REG_SZ, nullptr, raw, &sz) == ERROR_SUCCESS && raw[0]) {
+        WCHAR expanded[256]{};
+        if (raw[0] == L'@' && SUCCEEDED(SHLoadIndirectString(raw, expanded, ARRAYSIZE(expanded), nullptr)) && expanded[0]) {
+            return expanded;
+        }
+        return raw;
+    }
+    if (!progId.empty()) {
+        sz = sizeof(raw);
+        raw[0] = L'\0';
+        if (RegGetValueW(HKEY_CLASSES_ROOT, progId.c_str(), L"FriendlyTypeName", RRF_RT_REG_SZ, nullptr, raw, &sz) == ERROR_SUCCESS && raw[0]) {
+            WCHAR expanded[256]{};
+            if (raw[0] == L'@' && SUCCEEDED(SHLoadIndirectString(raw, expanded, ARRAYSIZE(expanded), nullptr)) && expanded[0]) {
+                return expanded;
+            }
+            return raw;
+        }
+        sz = sizeof(raw);
+        raw[0] = L'\0';
+        if (RegGetValueW(HKEY_CLASSES_ROOT, progId.c_str(), nullptr, RRF_RT_REG_SZ, nullptr, raw, &sz) == ERROR_SUCCESS && raw[0]) {
+            return raw;
+        }
+    }
+    std::wstring upper = ext;
+    for (auto& c : upper) c = static_cast<wchar_t>(std::towupper(c));
+    return upper + L" File";
+}
+
+std::wstring ResolveTemplateFile(const std::wstring& fileNameVal) {
+    if (fileNameVal.empty()) return L"";
+    if (GetFileAttributesW(fileNameVal.c_str()) != INVALID_FILE_ATTRIBUTES) return fileNameVal;
+    WCHAR winDir[MAX_PATH]{};
+    if (GetWindowsDirectoryW(winDir, ARRAYSIZE(winDir))) {
+        std::wstring cand = std::wstring(winDir) + L"\\ShellNew\\" + fileNameVal;
+        if (GetFileAttributesW(cand.c_str()) != INVALID_FILE_ATTRIBUTES) return cand;
+    }
+    std::wstring tplDir = KnownFolderPath(FOLDERID_Templates);
+    if (!tplDir.empty()) {
+        std::wstring cand = tplDir + L"\\" + fileNameVal;
+        if (GetFileAttributesW(cand.c_str()) != INVALID_FILE_ATTRIBUTES) return cand;
+    }
+    return L"";
+}
+
+}  // namespace
+
+const std::vector<ShellNewEntry>& GetShellNewEntries() {
+    static std::vector<ShellNewEntry> s_entries;
+    static maci18n::UiLang s_cachedLang = static_cast<maci18n::UiLang>(-1);
+    const maci18n::UiLang lang = maci18n::GetUiLang();
+    if (!s_entries.empty() && s_cachedLang == lang) return s_entries;
+
+    s_entries.clear();
+    s_cachedLang = lang;
+
+    // Built-in Text Document (.txt) & Compressed (zipped) Folder (.zip)
+    ShellNewEntry txtEntry;
+    txtEntry.ext = L".txt";
+    txtEntry.label = maci18n::Pick(lang, L"Text Document (.txt)", L"Document texte (.txt)", L"\u6587\u672c\u6587\u6863 (.txt)");
+    s_entries.push_back(std::move(txtEntry));
+
+    ShellNewEntry zipEntry;
+    zipEntry.ext = L".zip";
+    zipEntry.label = maci18n::Pick(lang, L"Compressed (zipped) Folder (.zip)", L"Archive ZIP (.zip)", L"\u538b\u7f29 (zipped) \u6587\u4ef6\u5939 (.zip)");
+    zipEntry.isZip = true;
+    s_entries.push_back(std::move(zipEntry));
+
+    static const PCWSTR kCuratedExts[] = {
+        L".docx", L".xlsx", L".pptx", L".rtf", L".bmp",
+        L".odt", L".ods", L".odp", L".md", L".pub", L".psd"
+    };
+    std::unordered_set<std::wstring> seenExts = {L".txt", L".zip", L".lnk"};
+
+    for (PCWSTR extRaw : kCuratedExts) {
+        std::wstring ext = extRaw;
+        if (seenExts.count(ext)) continue;
+
+        WCHAR progIdBuf[128]{};
+        DWORD progSz = sizeof(progIdBuf);
+        RegGetValueW(HKEY_CLASSES_ROOT, ext.c_str(), nullptr, RRF_RT_REG_SZ, nullptr, progIdBuf, &progSz);
+        std::wstring progId = progIdBuf;
+
+        std::wstring snSub = ext + L"\\ShellNew";
+        HKEY hSn = nullptr;
+        if (RegOpenKeyExW(HKEY_CLASSES_ROOT, snSub.c_str(), 0, KEY_READ, &hSn) != ERROR_SUCCESS) {
+            if (!progId.empty()) {
+                snSub = ext + L"\\" + progId + L"\\ShellNew";
+                RegOpenKeyExW(HKEY_CLASSES_ROOT, snSub.c_str(), 0, KEY_READ, &hSn);
+            }
+        }
+        if (!hSn) continue;
+
+        ShellNewEntry entry;
+        entry.ext = ext;
+        bool valid = false;
+
+        DWORD type = 0;
+        DWORD sz = 0;
+        if (RegQueryValueExW(hSn, L"FileName", nullptr, &type, nullptr, &sz) == ERROR_SUCCESS &&
+            (type == REG_SZ || type == REG_EXPAND_SZ) && sz > 0) {
+            std::wstring fn(sz / sizeof(WCHAR), L'\0');
+            if (RegQueryValueExW(hSn, L"FileName", nullptr, nullptr, reinterpret_cast<BYTE*>(fn.data()), &sz) == ERROR_SUCCESS) {
+                while (!fn.empty() && fn.back() == L'\0') fn.pop_back();
+                WCHAR exp[MAX_PATH * 2]{};
+                if (ExpandEnvironmentStringsW(fn.c_str(), exp, ARRAYSIZE(exp)) > 0) fn = exp;
+                std::wstring resolved = ResolveTemplateFile(fn);
+                if (!resolved.empty()) {
+                    entry.templatePath = std::move(resolved);
+                    valid = true;
+                }
+            }
+        }
+        if (!valid && RegQueryValueExW(hSn, L"Data", nullptr, &type, nullptr, &sz) == ERROR_SUCCESS &&
+            type == REG_BINARY && sz > 0 && sz <= 65536) {
+            entry.data.resize(sz);
+            if (RegQueryValueExW(hSn, L"Data", nullptr, nullptr, entry.data.data(), &sz) == ERROR_SUCCESS) {
+                valid = true;
+            }
+        }
+        if (!valid && RegQueryValueExW(hSn, L"NullFile", nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS) {
+            valid = true;
+        }
+
+        if (valid) {
+            std::wstring lbl = ResolveShellNewLabel(hSn, progId, ext);
+            if (lbl.find(ext) == std::wstring::npos) lbl += L" (" + ext + L")";
+            entry.label = std::move(lbl);
+            seenExts.insert(ext);
+            s_entries.push_back(std::move(entry));
+        }
+        RegCloseKey(hSn);
+    }
+    return s_entries;
+}
+
+std::wstring CreateNewFromShellNew(const std::wstring& dir, const ShellNewEntry& entry) {
+    if (!IsRealDirectoryPath(dir)) return L"";
+    const maci18n::UiLang lang = maci18n::GetUiLang();
+    std::wstring base = (entry.ext == L".txt")
+        ? std::wstring(maci18n::Pick(lang, L"New Text Document", L"Nouveau document texte", L"\u65b0\u5efa\u6587\u672c\u6587\u6863"))
+        : (entry.isZip
+            ? std::wstring(maci18n::Pick(lang, L"New Compressed Folder", L"Nouvelle archive ZIP", L"\u65b0\u5efa\u538b\u7f29\u6587\u4ef6\u5939"))
+            : std::wstring(maci18n::Pick(lang, L"New ", L"Nouveau ", L"\u65b0\u5efa ")) + entry.label);
+    // Strip trailing " (.ext)" suffix and forbidden filename characters from base name.
+    size_t paren = base.rfind(L" (");
+    if (paren != std::wstring::npos && base.back() == L')') base = base.substr(0, paren);
+    for (auto& c : base) {
+        if (wcschr(L"\\/:*?\"<>|", c)) c = L'_';
+    }
+    while (!base.empty() && (base.back() == L' ' || base.back() == L'.')) base.pop_back();
+    if (base.empty()) base = L"New File";
+
+    std::wstring target;
+    if (!GetUniquePathInDir(dir, base, entry.ext, target)) return L"";
+
+    if (entry.isZip) {
+        static const uint8_t kEmptyZip[22] = {
+            0x50, 0x4B, 0x05, 0x06,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        };
+        HANDLE h = CreateFileW(target.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return L"";
+        DWORD written = 0;
+        WriteFile(h, kEmptyZip, sizeof(kEmptyZip), &written, nullptr);
+        CloseHandle(h);
+    } else if (!entry.templatePath.empty() && GetFileAttributesW(entry.templatePath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        if (!CopyFileW(entry.templatePath.c_str(), target.c_str(), TRUE)) return L"";
+    } else {
+        HANDLE h = CreateFileW(target.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return L"";
+        if (!entry.data.empty()) {
+            DWORD written = 0;
+            WriteFile(h, entry.data.data(), static_cast<DWORD>(entry.data.size()), &written, nullptr);
+        }
+        CloseHandle(h);
+    }
+
+    size_t pos = target.find_last_of(L"\\/");
+    return pos != std::wstring::npos ? target.substr(pos + 1) : target;
+}
+
+namespace {
+
+struct ShortcutDlgState {
+    HWND hDlg = nullptr;
+    HWND hTarget = nullptr;
+    HWND hName = nullptr;
+    HBRUSH bgBrush = nullptr;
+    HBRUSH editBrush = nullptr;
+    bool accepted = false;
+    bool done = false;
+    std::wstring target;
+    std::wstring name;
+};
+
+constexpr int kScTargetId = 2001;
+constexpr int kScBrowseId = 2002;
+constexpr int kScNameId = 2003;
+constexpr int kScOkId = IDOK;
+constexpr int kScCancelId = IDCANCEL;
+
+LRESULT CALLBACK ShortcutDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* st = reinterpret_cast<ShortcutDlgState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    switch (msg) {
+        case WM_NCCREATE: {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+            st = reinterpret_cast<ShortcutDlgState*>(cs->lpCreateParams);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
+            return TRUE;
+        }
+        case WM_CTLCOLORDLG:
+            return reinterpret_cast<LRESULT>(st && st->bgBrush ? st->bgBrush : GetStockObject(BLACK_BRUSH));
+        case WM_CTLCOLORSTATIC:
+            if (st && st->bgBrush) {
+                HDC hdc = reinterpret_cast<HDC>(wParam);
+                SetTextColor(hdc, RGB(230, 232, 238));
+                SetBkColor(hdc, macui::kCanvasColorRef);
+                return reinterpret_cast<LRESULT>(st->bgBrush);
+            }
+            break;
+        case WM_CTLCOLOREDIT:
+            if (st && st->editBrush) {
+                HDC hdc = reinterpret_cast<HDC>(wParam);
+                SetTextColor(hdc, RGB(240, 242, 246));
+                SetBkColor(hdc, macui::kSurfaceColorRef);
+                return reinterpret_cast<LRESULT>(st->editBrush);
+            }
+            break;
+        case WM_COMMAND:
+            if (!st) break;
+            if (LOWORD(wParam) == kScBrowseId) {
+                WCHAR fileBuf[MAX_PATH * 2]{};
+                OPENFILENAMEW ofn{sizeof(ofn)};
+                ofn.hwndOwner = hwnd;
+                ofn.lpstrFilter = L"All Files (*.*)\0*.*\0Programs (*.exe;*.bat;*.cmd;*.ps1)\0*.exe;*.bat;*.cmd;*.ps1\0";
+                ofn.lpstrFile = fileBuf;
+                ofn.nMaxFile = ARRAYSIZE(fileBuf);
+                ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+                if (GetOpenFileNameW(&ofn) && fileBuf[0]) {
+                    SetWindowTextW(st->hTarget, fileBuf);
+                    WCHAR nameBuf[256]{};
+                    GetWindowTextW(st->hName, nameBuf, ARRAYSIZE(nameBuf));
+                    if (!nameBuf[0]) {
+                        std::wstring bn = fileBuf;
+                        size_t sep = bn.find_last_of(L"\\/");
+                        if (sep != std::wstring::npos) bn = bn.substr(sep + 1);
+                        size_t dot = bn.find_last_of(L'.');
+                        if (dot != std::wstring::npos && dot > 0) bn = bn.substr(0, dot);
+                        SetWindowTextW(st->hName, bn.c_str());
+                    }
+                }
+                return 0;
+            }
+            if (LOWORD(wParam) == kScOkId) {
+                WCHAR tBuf[MAX_PATH * 2]{};
+                WCHAR nBuf[256]{};
+                GetWindowTextW(st->hTarget, tBuf, ARRAYSIZE(tBuf));
+                GetWindowTextW(st->hName, nBuf, ARRAYSIZE(nBuf));
+                st->target = tBuf;
+                st->name = nBuf;
+                while (!st->target.empty() && (st->target.front() == L' ' || st->target.front() == L'\"')) st->target.erase(st->target.begin());
+                while (!st->target.empty() && (st->target.back() == L' ' || st->target.back() == L'\"')) st->target.pop_back();
+                if (!st->target.empty()) {
+                    st->accepted = true;
+                    st->done = true;
+                    DestroyWindow(hwnd);
+                }
+                return 0;
+            }
+            if (LOWORD(wParam) == kScCancelId) {
+                st->done = true;
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            break;
+        case WM_CLOSE:
+            if (st) st->done = true;
+            DestroyWindow(hwnd);
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+}  // namespace
+
+std::wstring CreateNewShortcutDialog(HWND owner, const std::wstring& dir) {
+    if (!IsRealDirectoryPath(dir)) return L"";
+    const maci18n::UiLang lang = maci18n::GetUiLang();
+
+    static bool s_reg = false;
+    if (!s_reg) {
+        WNDCLASSEXW wc{sizeof(wc)};
+        wc.lpfnWndProc = ShortcutDlgProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.lpszClassName = L"MacFinder_NewShortcutDlg";
+        RegisterClassExW(&wc);
+        s_reg = true;
+    }
+
+    ShortcutDlgState st;
+    st.bgBrush = CreateSolidBrush(macui::kCanvasColorRef);
+    st.editBrush = CreateSolidBrush(macui::kSurfaceColorRef);
+
+    const int dlgW = 460;
+    const int dlgH = 200;
+    RECT parentRc{};
+    if (owner && GetWindowRect(owner, &parentRc)) {
+        parentRc.left += ((parentRc.right - parentRc.left) - dlgW) / 2;
+        parentRc.top += ((parentRc.bottom - parentRc.top) - dlgH) / 2;
+    } else {
+        parentRc.left = (GetSystemMetrics(SM_CXSCREEN) - dlgW) / 2;
+        parentRc.top = (GetSystemMetrics(SM_CYSCREEN) - dlgH) / 2;
+    }
+
+    HWND hDlg = CreateWindowExW(
+        WS_EX_DLGMODALFRAME,
+        L"MacFinder_NewShortcutDlg",
+        maci18n::Pick(lang, L"Create Shortcut", L"Cr\u00e9er un raccourci", L"\u521b\u5efa\u5feb\u6377\u65b9\u5f0f"),
+        WS_POPUP | WS_CAPTION | WS_SYSMENU,
+        parentRc.left, parentRc.top, dlgW, dlgH,
+        owner, nullptr, GetModuleHandleW(nullptr), &st);
+    st.hDlg = hDlg;
+    if (hDlg) {
+        BOOL dark = TRUE;
+        DwmSetWindowAttribute(hDlg, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof(dark));
+
+        HFONT font = CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                 CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+        auto mk = [&](PCWSTR cls, PCWSTR txt, DWORD style, int x, int y, int w, int h, int id) {
+            HWND c = CreateWindowExW(0, cls, txt, WS_CHILD | WS_VISIBLE | style,
+                                     x, y, w, h, hDlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+                                     GetModuleHandleW(nullptr), nullptr);
+            if (c && font) SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+            return c;
+        };
+
+        mk(L"STATIC", maci18n::Pick(lang, L"Target path or URL:", L"Emplacement ou URL :", L"\u76ee\u6807\u8def\u5f84\u6216\u7f51\u5740\uff1a"),
+           0, 18, 16, 410, 20, 0);
+        st.hTarget = mk(L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, 18, 40, 326, 26, kScTargetId);
+        mk(L"BUTTON", maci18n::Pick(lang, L"Browse...", L"Parcourir...", L"\u6d4f\u89c8..."),
+           WS_TABSTOP | BS_PUSHBUTTON, 352, 39, 86, 28, kScBrowseId);
+
+        mk(L"STATIC", maci18n::Pick(lang, L"Shortcut name (optional):", L"Nom du raccourci (optionnel) :", L"\u5feb\u6377\u65b9\u5f0f\u540d\u79f0\uff08\u53ef\u9009\uff09\uff1a"),
+           0, 18, 78, 410, 20, 0);
+        st.hName = mk(L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, 18, 100, 420, 26, kScNameId);
+
+        mk(L"BUTTON", maci18n::Pick(lang, L"Create", L"Cr\u00e9er", L"\u521b\u5efa"),
+           WS_TABSTOP | BS_DEFPUSHBUTTON, 254, 138, 88, 28, kScOkId);
+        mk(L"BUTTON", maci18n::Pick(lang, L"Cancel", L"Annuler", L"\u53d6\u6d88"),
+           WS_TABSTOP | BS_PUSHBUTTON, 350, 138, 88, 28, kScCancelId);
+
+        if (owner) EnableWindow(owner, FALSE);
+        ShowWindow(hDlg, SW_SHOW);
+        SetFocus(st.hTarget);
+
+        MSG msg{};
+        while (!st.done && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            if (!IsDialogMessageW(hDlg, &msg)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        if (owner) {
+            EnableWindow(owner, TRUE);
+            SetForegroundWindow(owner);
+        }
+        if (font) DeleteObject(font);
+    }
+
+    if (st.bgBrush) DeleteObject(st.bgBrush);
+    if (st.editBrush) DeleteObject(st.editBrush);
+    if (!st.accepted || st.target.empty()) return L"";
+
+    const bool isUrl = (_wcsnicmp(st.target.c_str(), L"http://", 7) == 0 ||
+                        _wcsnicmp(st.target.c_str(), L"https://", 8) == 0);
+    std::wstring baseName = st.name;
+    while (!baseName.empty() && baseName.front() == L' ') baseName.erase(baseName.begin());
+    while (!baseName.empty() && baseName.back() == L' ') baseName.pop_back();
+    if (baseName.empty()) {
+        if (isUrl) {
+            baseName = maci18n::Pick(lang, L"New Shortcut", L"Nouveau raccourci", L"\u65b0\u5efa\u5feb\u6377\u65b9\u5f0f");
+        } else {
+            size_t sep = st.target.find_last_of(L"\\/");
+            baseName = (sep == std::wstring::npos) ? st.target : st.target.substr(sep + 1);
+            size_t dot = baseName.find_last_of(L'.');
+            if (dot != std::wstring::npos && dot > 0) baseName = baseName.substr(0, dot);
+        }
+    }
+    for (auto& c : baseName) {
+        if (wcschr(L"\\/:*?\"<>|", c)) c = L'_';
+    }
+    if (baseName.empty()) baseName = L"Shortcut";
+
+    std::wstring targetPath;
+    if (!GetUniquePathInDir(dir, baseName, isUrl ? L".url" : L".lnk", targetPath)) return L"";
+
+    if (isUrl) {
+        std::wstring ini = L"[InternetShortcut]\r\nURL=" + st.target + L"\r\n";
+        int utf8Len = WideCharToMultiByte(CP_UTF8, 0, ini.c_str(), -1, nullptr, 0, nullptr, nullptr);
+        if (utf8Len <= 1) return L"";
+        std::string utf8(static_cast<size_t>(utf8Len - 1), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, ini.c_str(), -1, utf8.data(), utf8Len - 1, nullptr, nullptr);
+        HANDLE h = CreateFileW(targetPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return L"";
+        DWORD written = 0;
+        WriteFile(h, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr);
+        CloseHandle(h);
+    } else {
+        ComPtr<IShellLinkW> link;
+        if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))) || !link) {
+            return L"";
+        }
+        link->SetPath(st.target.c_str());
+        size_t sep = st.target.find_last_of(L"\\/");
+        if (sep != std::wstring::npos && sep > 0) {
+            link->SetWorkingDirectory(st.target.substr(0, sep).c_str());
+        }
+        ComPtr<IPersistFile> pf;
+        if (FAILED(link.As(&pf)) || !pf || FAILED(pf->Save(targetPath.c_str(), TRUE))) {
+            return L"";
+        }
+    }
+
+    size_t pos = targetPath.find_last_of(L"\\/");
+    return pos != std::wstring::npos ? targetPath.substr(pos + 1) : targetPath;
 }
 
 void OpenPathInTerminal(const std::wstring& dir) {

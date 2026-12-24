@@ -65,17 +65,51 @@ void SplitStemExt(const std::wstring& name, bool isDir, std::wstring& stem, std:
     ext = name.substr(dot);
 }
 
-std::wstring MakeUniqueDestPath(const std::wstring& destDir, const std::wstring& name, bool isDir) {
+std::wstring MakeUniqueDestPath(const std::wstring& destDir,
+                                const std::wstring& name,
+                                bool isDir,
+                                std::unordered_set<std::wstring>& reservedLower) {
     std::wstring cand = JoinPath(destDir, name);
-    if (GetFileAttributesW(cand.c_str()) == INVALID_FILE_ATTRIBUTES) return cand;
+    std::wstring candLow = ToLowerW(cand);
+    if (reservedLower.find(candLow) == reservedLower.end() &&
+        GetFileAttributesW(cand.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        reservedLower.insert(candLow);
+        return cand;
+    }
 
     std::wstring stem, ext;
     SplitStemExt(name, isDir, stem, ext);
     for (int i = 2; i < 10000; i++) {
         cand = JoinPath(destDir, stem + L" (" + std::to_wstring(i) + L")" + ext);
-        if (GetFileAttributesW(cand.c_str()) == INVALID_FILE_ATTRIBUTES) return cand;
+        candLow = ToLowerW(cand);
+        if (reservedLower.find(candLow) == reservedLower.end() &&
+            GetFileAttributesW(cand.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            reservedLower.insert(candLow);
+            return cand;
+        }
     }
-    return JoinPath(destDir, stem + L"_" + std::to_wstring(GetTickCount64()) + ext);
+    cand = JoinPath(destDir, stem + L"_" + std::to_wstring(GetTickCount64()) + ext);
+    reservedLower.insert(ToLowerW(cand));
+    return cand;
+}
+
+bool VerifyCopiedFileMatches(const std::wstring& src, const std::wstring& dst) {
+    WIN32_FILE_ATTRIBUTE_DATA srcData{};
+    WIN32_FILE_ATTRIBUTE_DATA dstData{};
+    if (!GetFileAttributesExW(src.c_str(), GetFileExInfoStandard, &srcData) ||
+        !GetFileAttributesExW(dst.c_str(), GetFileExInfoStandard, &dstData)) {
+        return false;
+    }
+    if ((srcData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (dstData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        return false;
+    }
+    ULARGE_INTEGER srcSz{}, dstSz{};
+    srcSz.LowPart = srcData.nFileSizeLow;
+    srcSz.HighPart = srcData.nFileSizeHigh;
+    dstSz.LowPart = dstData.nFileSizeLow;
+    dstSz.HighPart = dstData.nFileSizeHigh;
+    return srcSz.QuadPart == dstSz.QuadPart;
 }
 
 bool SameVolumePath(const std::wstring& a, const std::wstring& b) {
@@ -135,10 +169,15 @@ std::wstring ReplaceAllCase(const std::wstring& input, const std::wstring& findS
 }
 
 bool CopySingleFileFast(const std::wstring& src, const std::wstring& dst, DWORD srcAttrs,
-                        DWORD* outErr = nullptr) {
+                        DWORD* outErr = nullptr, bool allowOverwrite = false) {
     if (outErr) *outErr = 0;
     DWORD dstAttrs = GetFileAttributesW(dst.c_str());
     const bool overwriting = (dstAttrs != INVALID_FILE_ATTRIBUTES);
+
+    if (overwriting && !allowOverwrite) {
+        if (outErr) *outErr = ERROR_FILE_EXISTS;
+        return false;
+    }
 
     std::wstring writeTarget = dst;
     if (overwriting) {
@@ -150,7 +189,7 @@ bool CopySingleFileFast(const std::wstring& src, const std::wstring& dst, DWORD 
 
     COPYFILE2_EXTENDED_PARAMETERS params{};
     params.dwSize = sizeof(params);
-    params.dwCopyFlags = 0;
+    params.dwCopyFlags = allowOverwrite ? 0 : COPY_FILE_FAIL_IF_EXISTS;
     HRESULT hr = CopyFile2(src.c_str(), writeTarget.c_str(), &params);
     if (FAILED(hr)) {
         if (overwriting) DeleteFileW(writeTarget.c_str());
@@ -395,13 +434,14 @@ bool FastCopyOrMove(HWND owner,
         bool isDir = false;
         std::vector<std::wstring> createdDirs;
         std::vector<std::wstring> srcDirs;
-        std::vector<std::wstring> srcFiles;
+        std::vector<std::pair<std::wstring, std::wstring>> srcToDstFiles;
         std::atomic<bool> failed{false};
         bool needsFallback = false;
     };
 
     std::vector<std::unique_ptr<RootState>> roots;
     std::vector<FileCopyJob> jobs;
+    std::unordered_set<std::wstring> reservedLower;
 
     for (const auto& rawSrc : srcPaths) {
         std::wstring src = StripTrailingSlash(rawSrc);
@@ -411,7 +451,7 @@ bool FastCopyOrMove(HWND owner,
         const bool isDir = (srcAttr & FILE_ATTRIBUTE_DIRECTORY) != 0;
         const bool isReparse = (srcAttr & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
         std::wstring baseName = BaseNameOf(src);
-        std::wstring dst = MakeUniqueDestPath(normDest, baseName, isDir);
+        std::wstring dst = MakeUniqueDestPath(normDest, baseName, isDir, reservedLower);
 
         // Reparse points/junctions go cleanly through SHFileOperationW.
         if (isReparse) {
@@ -487,7 +527,7 @@ bool FastCopyOrMove(HWND owner,
                     rs->createdDirs.push_back(childDst);
                     queue.push_back({std::move(childSrc), std::move(childDst)});
                 } else {
-                    rs->srcFiles.push_back(childSrc);
+                    rs->srcToDstFiles.push_back({childSrc, childDst});
                     jobs.push_back({std::move(childSrc), std::move(childDst),
                                     fd.dwFileAttributes, rootIdx});
                 }
@@ -548,9 +588,28 @@ bool FastCopyOrMove(HWND owner,
         }
         if (move) {
             if (rs->isDir) {
-                for (const auto& f : rs->srcFiles) DeleteSingleFileFast(f, GetFileAttributesW(f.c_str()));
+                bool allVerified = true;
+                for (const auto& [sf, df] : rs->srcToDstFiles) {
+                    if (!VerifyCopiedFileMatches(sf, df)) {
+                        allVerified = false;
+                        break;
+                    }
+                }
+                if (!allVerified) {
+                    fallbackPaths.push_back(rs->src);
+                    continue;
+                }
+                for (const auto& [sf, df] : rs->srcToDstFiles) {
+                    if (VerifyCopiedFileMatches(sf, df)) {
+                        DeleteSingleFileFast(sf, GetFileAttributesW(sf.c_str()));
+                    }
+                }
                 RemoveEmptyTreeBottomUp(rs->srcDirs);
             } else {
+                if (!VerifyCopiedFileMatches(rs->src, rs->dst)) {
+                    fallbackPaths.push_back(rs->src);
+                    continue;
+                }
                 DeleteSingleFileFast(rs->src, GetFileAttributesW(rs->src.c_str()));
             }
         }

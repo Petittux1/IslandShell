@@ -160,6 +160,18 @@ bool EmptyRecycleBin(HWND owner);
 std::wstring CreateNewFolder(const std::wstring& dir);
 std::wstring CreateNewTextFile(const std::wstring& dir);
 
+struct ShellNewEntry {
+    std::wstring ext;
+    std::wstring label;
+    std::wstring templatePath;
+    std::vector<uint8_t> data;
+    bool isZip = false;
+};
+
+const std::vector<ShellNewEntry>& GetShellNewEntries();
+std::wstring CreateNewFromShellNew(const std::wstring& dir, const ShellNewEntry& entry);
+std::wstring CreateNewShortcutDialog(HWND owner, const std::wstring& dir);
+
 void OpenPathInTerminal(const std::wstring& dir);
 void OpenInStockExplorer(const std::wstring& dir);
 
