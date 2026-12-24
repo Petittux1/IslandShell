@@ -100,6 +100,10 @@ class WindowAnimator {
     bool HideWindowForAnim(HWND hWnd);
     void RestoreWindowAfterAnim(HWND hWnd);
     void RestoreAllHiddenWindows();
+    bool EnsureStillCloaked(HWND hWnd);
+    void SchedulePendingUncloak(HWND hWnd);
+    void ProcessPendingUncloaks();
+    void UncloakOrphanedWindows();
     bool WasOriginallyLayered(HWND hWnd) const;
 
     bool IsEligibleWindow(HWND hWnd, bool allowIconic = false) const;
@@ -172,6 +176,8 @@ class WindowAnimator {
 
     std::mutex m_cloakedMutex;
     std::unordered_set<HWND> m_hookCloakedHwnds;
+    std::unordered_map<HWND, ULONGLONG> m_pendingUncloaks;
+    UINT_PTR m_uncloakTimerId = 0;
 
     std::mutex m_recentCloseMutex;
     std::unordered_map<HWND, ULONGLONG> m_recentHookCloses;

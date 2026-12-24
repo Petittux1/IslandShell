@@ -13,11 +13,68 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <thread>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
+
+namespace {
+
+std::mutex g_traceMutex;
+std::atomic<bool> g_debugTraceEnabled{false};
+
+void TraceAnim(const char* stage, HWND hWnd, int a = 0, int b = 0) {
+    if (!g_debugTraceEnabled.load(std::memory_order_relaxed)) return;
+    static std::wstring s_path;
+    if (s_path.empty()) {
+        PWSTR localApp = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &localApp)) && localApp) {
+            s_path = std::wstring(localApp) + L"\\MacIslandDock\\anim_trace.log";
+            CoTaskMemFree(localApp);
+        } else {
+            return;
+        }
+    }
+    DWORD pid = 0;
+    if (hWnd) GetWindowThreadProcessId(hWnd, &pid);
+    char cls[64]{};
+    if (hWnd && IsWindow(hWnd)) {
+        GetClassNameA(hWnd, cls, static_cast<int>(sizeof(cls)));
+    }
+    DWORD cloaked = 0;
+    if (hWnd && IsWindow(hWnd)) {
+        DwmGetWindowAttribute(hWnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+    }
+    std::lock_guard<std::mutex> lock(g_traceMutex);
+    HANDLE hFile = CreateFileW(s_path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) return;
+    LARGE_INTEGER sz{};
+    if (GetFileSizeEx(hFile, &sz) && sz.QuadPart > 32768) {
+        CloseHandle(hFile);
+        hFile = CreateFileW(s_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hFile == INVALID_HANDLE_VALUE) return;
+    }
+    char line[256]{};
+    const int n = std::snprintf(line, sizeof(line), "%llu %-14s hwnd=0x%llX pid=%lu cls=%s cloak=%lu a=%d b=%d\r\n",
+                                static_cast<unsigned long long>(GetTickCount64()),
+                                stage ? stage : "",
+                                static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(hWnd)),
+                                static_cast<unsigned long>(pid),
+                                cls[0] ? cls : "-",
+                                static_cast<unsigned long>(cloaked),
+                                a, b);
+    if (n > 0) {
+        DWORD written = 0;
+        WriteFile(hFile, line, static_cast<DWORD>(n), &written, nullptr);
+    }
+    CloseHandle(hFile);
+}
+
+}  // namespace
 
 struct WindowAnimator::CloseReadySignal {
     std::mutex m;
@@ -1186,6 +1243,8 @@ void WindowAnimator::ReloadSettings() {
     m_minDurationMs.store(minMs, std::memory_order_release);
     m_closeDurationMs.store(closeMs, std::memory_order_release);
     m_targetFps.store(fps, std::memory_order_release);
+    g_debugTraceEnabled.store(WhShim_GetSettingInt(L"anim.debugTrace", 0) != 0,
+                              std::memory_order_release);
     const bool wasEnabled = m_enabled.exchange(en, std::memory_order_acq_rel);
 
     if (!m_started.load(std::memory_order_acquire)) return;
@@ -1272,15 +1331,98 @@ bool WindowAnimator::HideWindowForAnim(HWND hWnd) {
     return true;
 }
 
+bool WindowAnimator::EnsureStillCloaked(HWND hWnd) {
+    if (!hWnd || !IsWindow(hWnd)) return false;
+    if (m_cwpHook.load(std::memory_order_acquire) == nullptr || m_msgCloak == 0) return false;
+    if (GetPropW(hWnd, L"MacAnim_Cloaked") == nullptr) return false;
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(hWnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
+        cloaked == 0) {
+        DWORD_PTR res = 0;
+        SendMessageTimeoutW(hWnd, m_msgCloak, 0, 0, SMTO_NORMAL, 30, &res);
+        return true;
+    }
+    return false;
+}
+
+void WindowAnimator::SchedulePendingUncloak(HWND hWnd) {
+    if (!hWnd || !IsWindow(hWnd)) return;
+    {
+        std::lock_guard<std::mutex> lock(m_cloakedMutex);
+        if (m_pendingUncloaks.find(hWnd) == m_pendingUncloaks.end()) {
+            m_pendingUncloaks[hWnd] = GetTickCount64();
+        }
+    }
+    if (m_ipcHwnd && IsWindow(m_ipcHwnd)) {
+        PostMessageW(m_ipcHwnd, WM_APP + 312 /*WM_MACANIM_RETRY_UNCLOAK*/, 0, 0);
+    }
+}
+
+void WindowAnimator::ProcessPendingUncloaks() {
+    std::vector<std::pair<HWND, ULONGLONG>> snapshot;
+    {
+        std::lock_guard<std::mutex> lock(m_cloakedMutex);
+        snapshot.assign(m_pendingUncloaks.begin(), m_pendingUncloaks.end());
+    }
+    const ULONGLONG now = GetTickCount64();
+    std::vector<HWND> resolved;
+    for (const auto& kv : snapshot) {
+        HWND h = kv.first;
+        if (!IsWindow(h) || (now - kv.second) > 8000) {
+            resolved.push_back(h);
+            continue;
+        }
+        if (m_msgUncloak != 0) {
+            DWORD_PTR res = 0;
+            SendMessageTimeoutW(h, m_msgUncloak, 0, 0, SMTO_NORMAL, 200, &res);
+        }
+        DWORD cloaked = 0;
+        const bool stillCloaked =
+            (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
+             cloaked != 0) ||
+            (GetPropW(h, L"MacAnim_Cloaked") != nullptr) ||
+            (GetPropW(h, L"MacAnim_AlphaCloaked") != nullptr);
+        if (!stillCloaked) {
+            resolved.push_back(h);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_cloakedMutex);
+        for (HWND h : resolved) {
+            m_pendingUncloaks.erase(h);
+        }
+        if (m_pendingUncloaks.empty() && m_uncloakTimerId != 0 && m_ipcHwnd) {
+            KillTimer(m_ipcHwnd, 9101 /*kUncloakRetryTimerId*/);
+            m_uncloakTimerId = 0;
+        }
+    }
+}
+
 void WindowAnimator::RestoreWindowAfterAnim(HWND hWnd) {
     bool wasHookCloaked = false;
     {
         std::lock_guard<std::mutex> lock(m_cloakedMutex);
         wasHookCloaked = (m_hookCloakedHwnds.erase(hWnd) > 0);
     }
-    if (wasHookCloaked && IsWindow(hWnd) && m_msgUncloak != 0) {
+    const bool hasProp = IsWindow(hWnd) &&
+                         ((GetPropW(hWnd, L"MacAnim_Cloaked") != nullptr) ||
+                          (GetPropW(hWnd, L"MacAnim_AlphaCloaked") != nullptr));
+    if ((wasHookCloaked || hasProp) && IsWindow(hWnd) && m_msgUncloak != 0) {
         DWORD_PTR res = 0;
-        SendMessageTimeoutW(hWnd, m_msgUncloak, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 60, &res);
+        SendMessageTimeoutW(hWnd, m_msgUncloak, 0, 0, SMTO_NORMAL, 250, &res);
+        DWORD cloaked = 0;
+        const bool stillCloaked =
+            IsWindow(hWnd) &&
+            ((SUCCEEDED(DwmGetWindowAttribute(hWnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
+              cloaked != 0) ||
+             (GetPropW(hWnd, L"MacAnim_Cloaked") != nullptr) ||
+             (GetPropW(hWnd, L"MacAnim_AlphaCloaked") != nullptr));
+        if (stillCloaked) {
+            TraceAnim("uncloak_retry", hWnd, static_cast<int>(cloaked), hasProp ? 1 : 0);
+            SchedulePendingUncloak(hWnd);
+        } else {
+            TraceAnim("uncloak_ok", hWnd, 0, hasProp ? 1 : 0);
+        }
     }
 
     HiddenWindowState st{};
@@ -1308,13 +1450,21 @@ void WindowAnimator::RestoreAllHiddenWindows() {
     {
         std::lock_guard<std::mutex> lock(m_cloakedMutex);
         cloakedCopy.assign(m_hookCloakedHwnds.begin(), m_hookCloakedHwnds.end());
+        for (const auto& kv : m_pendingUncloaks) {
+            cloakedCopy.push_back(kv.first);
+        }
         m_hookCloakedHwnds.clear();
+        m_pendingUncloaks.clear();
+        if (m_uncloakTimerId != 0 && m_ipcHwnd) {
+            KillTimer(m_ipcHwnd, 9101 /*kUncloakRetryTimerId*/);
+            m_uncloakTimerId = 0;
+        }
     }
     if (m_msgUncloak != 0) {
         for (HWND h : cloakedCopy) {
             if (!IsWindow(h)) continue;
             DWORD_PTR res = 0;
-            SendMessageTimeoutW(h, m_msgUncloak, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 60, &res);
+            SendMessageTimeoutW(h, m_msgUncloak, 0, 0, SMTO_NORMAL, 250, &res);
         }
     }
 
@@ -1339,6 +1489,9 @@ void WindowAnimator::RestoreAllHiddenWindows() {
 }
 
 bool WindowAnimator::WasOriginallyLayered(HWND hWnd) const {
+    if (IsWindow(hWnd) && GetPropW(hWnd, L"MacAnim_AlphaCloaked") != nullptr) {
+        return false;
+    }
     {
         std::lock_guard<std::mutex> lock(m_hiddenMutex);
         auto it = m_hiddenWindows.find(hWnd);
@@ -1444,6 +1597,33 @@ void WindowAnimator::UpdateSharedHookFlags() {
     InterlockedExchange(&m_hookState->minEnabled, CurrentMinStyle() != MinAnimStyle::Off ? 1 : 0);
 }
 
+void WindowAnimator::UncloakOrphanedWindows() {
+    if (m_msgUncloak == 0) return;
+    std::vector<HWND> orphans;
+    EnumWindows([](HWND h, LPARAM lp) -> BOOL {
+        if (GetPropW(h, L"MacAnim_Cloaked") != nullptr ||
+            GetPropW(h, L"MacAnim_AlphaCloaked") != nullptr) {
+            reinterpret_cast<std::vector<HWND>*>(lp)->push_back(h);
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&orphans));
+    for (HWND h : orphans) {
+        if (!IsWindow(h)) continue;
+        DWORD_PTR res = 0;
+        SendMessageTimeoutW(h, m_msgUncloak, 0, 0, SMTO_NORMAL, 250, &res);
+        DWORD cloaked = 0;
+        const bool stillCloaked =
+            (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
+             cloaked != 0) ||
+            (GetPropW(h, L"MacAnim_Cloaked") != nullptr) ||
+            (GetPropW(h, L"MacAnim_AlphaCloaked") != nullptr);
+        TraceAnim("orphan_uncloak", h, stillCloaked ? 1 : 0, static_cast<int>(cloaked));
+        if (stillCloaked) {
+            SchedulePendingUncloak(h);
+        }
+    }
+}
+
 void WindowAnimator::StartCwpHookOnThread() {
     m_msgCloak = RegisterWindowMessageW(kAnimHookCloakMsg);
     m_msgUncloak = RegisterWindowMessageW(kAnimHookUncloakMsg);
@@ -1484,6 +1664,7 @@ void WindowAnimator::StartCwpHookOnThread() {
     m_hookState->magic = kAnimHookMagic;
     m_hookState->hostPid = GetCurrentProcessId();
     m_hookState->hostHwnd = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(m_ipcHwnd));
+    InterlockedExchange(&m_hookState->activeOpenAnims, 0);
     UpdateSharedHookFlags();
     InterlockedExchange(&m_hookState->active, 1);
 
@@ -1512,6 +1693,7 @@ void WindowAnimator::StartCwpHookOnThread() {
         return;
     }
     m_cwpHook.store(hHook, std::memory_order_release);
+    UncloakOrphanedWindows();
 }
 
 void WindowAnimator::StopCwpHookOnThread() {
@@ -1544,13 +1726,26 @@ void WindowAnimator::StopCwpHookOnThread() {
 
 LRESULT CALLBACK WindowAnimator::IpcWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     WindowAnimator* self = g_animInstance;
-    if (self && self->m_enabled.load(std::memory_order_acquire)) {
-        if (msg == WM_MACANIM_HOOK_OPEN) {
-            self->OnHookOpen(reinterpret_cast<HWND>(wParam));
+    if (self) {
+        if (msg == (WM_APP + 312) /*WM_MACANIM_RETRY_UNCLOAK*/) {
+            std::lock_guard<std::mutex> lock(self->m_cloakedMutex);
+            if (self->m_uncloakTimerId == 0 && !self->m_pendingUncloaks.empty()) {
+                self->m_uncloakTimerId = SetTimer(hWnd, 9101 /*kUncloakRetryTimerId*/, 100, nullptr);
+            }
             return 0;
         }
-        if (msg == WM_MACANIM_HOOK_CLOSE_PREP) {
-            return self->OnHookClosePrep(reinterpret_cast<HWND>(wParam));
+        if (msg == WM_TIMER && wParam == 9101 /*kUncloakRetryTimerId*/) {
+            self->ProcessPendingUncloaks();
+            return 0;
+        }
+        if (self->m_enabled.load(std::memory_order_acquire)) {
+            if (msg == WM_MACANIM_HOOK_OPEN) {
+                self->OnHookOpen(reinterpret_cast<HWND>(wParam));
+                return 0;
+            }
+            if (msg == WM_MACANIM_HOOK_CLOSE_PREP) {
+                return self->OnHookClosePrep(reinterpret_cast<HWND>(wParam));
+            }
         }
     }
     return DefWindowProcW(hWnd, msg, wParam, lParam);
@@ -1558,6 +1753,7 @@ LRESULT CALLBACK WindowAnimator::IpcWndProc(HWND hWnd, UINT msg, WPARAM wParam, 
 
 void WindowAnimator::OnHookOpen(HWND hWnd) {
     if (!hWnd || !IsWindow(hWnd)) return;
+    TraceAnim("hook_open", hWnd, 0, 0);
     {
         std::lock_guard<std::mutex> lock(m_cloakedMutex);
         m_hookCloakedHwnds.insert(hWnd);
@@ -1573,7 +1769,9 @@ void WindowAnimator::OnHookOpen(HWND hWnd) {
     }
     {
         std::lock_guard<std::mutex> lock(m_activeMutex);
-        if (m_activeHwnds.count(hWnd) > 0) return;
+        if (m_activeHwnds.count(hWnd) > 0) {
+            return;
+        }
     }
     RECT winRc{};
     for (int i = 0; i < 4; i++) {
@@ -2193,8 +2391,22 @@ void WindowAnimator::SpawnGpuRectAnim(HWND hWnd, int kind, const RECT& targetRec
             WindowAnimator* self;
             HWND h;
             bool restored = false;
+            bool openCounted = false;
+            void ReleaseOpenCount() {
+                if (openCounted) {
+                    openCounted = false;
+                    if (self->m_hookState) {
+                        InterlockedDecrement(&self->m_hookState->activeOpenAnims);
+                    }
+                }
+            }
             ~Guard() {
-                if (!restored) self->RestoreWindowAfterAnim(h);
+                ReleaseOpenCount();
+                if (!restored || (IsWindow(h) &&
+                                  ((GetPropW(h, L"MacAnim_Cloaked") != nullptr) ||
+                                   (GetPropW(h, L"MacAnim_AlphaCloaked") != nullptr)))) {
+                    self->RestoreWindowAfterAnim(h);
+                }
                 self->EndAnim(h);
                 self->m_activeThreads.fetch_sub(1, std::memory_order_acq_rel);
             }
@@ -2208,6 +2420,10 @@ void WindowAnimator::SpawnGpuRectAnim(HWND hWnd, int kind, const RECT& targetRec
         const bool isOpen =
             (kind == kAnimKindOpenPop || kind == kAnimKindOpenScale ||
              kind == kAnimKindOpenGlide3D || kind == kAnimKindOpenSheet3D || kind == kAnimKindOpenBloom);
+        if ((isOpen || isRestore) && m_hookState) {
+            InterlockedIncrement(&m_hookState->activeOpenAnims);
+            guard.openCounted = true;
+        }
 
         RECT winRc{};
         if (hasPreCaptured) {
@@ -2230,15 +2446,28 @@ void WindowAnimator::SpawnGpuRectAnim(HWND hWnd, int kind, const RECT& targetRec
             snap = std::move(ownedSnap);
         } else {
             bool captured = false;
-            const int attempts = (isOpen || isRestore) ? 6 : 2;
-            for (int i = 0; i < attempts && !captured; i++) {
-                if (!IsWindow(hWnd)) return;
-                if ((isOpen || isRestore) && !IsWindowVisible(hWnd)) {
-                    DwmFlush();
-                    continue;
+            if (isOpen || isRestore) {
+                const double capStart = QpcSeconds();
+                const double capDeadline = capStart + 0.22;
+                int reCloaked = 0;
+                while (!captured && IsWindow(hWnd)) {
+                    if (EnsureStillCloaked(hWnd)) reCloaked++;
+                    if (IsWindowVisible(hWnd)) {
+                        captured = CaptureWindowBgra(hWnd, snap, false);
+                    }
+                    if (!captured) {
+                        if (QpcSeconds() >= capDeadline) break;
+                        Sleep(4);
+                    }
                 }
-                captured = CaptureWindowBgra(hWnd, snap, false);
-                if (!captured && i + 1 < attempts) DwmFlush();
+                const int elapsedMs = static_cast<int>((QpcSeconds() - capStart) * 1000.0);
+                TraceAnim(captured ? "cap_ok" : "cap_fail", hWnd, elapsedMs, reCloaked);
+            } else {
+                for (int i = 0; i < 2 && !captured; i++) {
+                    if (!IsWindow(hWnd)) return;
+                    captured = CaptureWindowBgra(hWnd, snap, false);
+                    if (!captured && i + 1 < 2) DwmFlush();
+                }
             }
             if (!captured) return;
         }
@@ -2500,6 +2729,9 @@ void WindowAnimator::SpawnGpuRectAnim(HWND hWnd, int kind, const RECT& targetRec
         };
 
         renderAt(0.0f);
+        if (!isMinimize && EnsureStillCloaked(hWnd)) {
+            DwmFlush();
+        }
         ShowWindow(hGhost, SW_SHOWNOACTIVATE);
         DwmFlush();
 
@@ -2519,6 +2751,7 @@ void WindowAnimator::SpawnGpuRectAnim(HWND hWnd, int kind, const RECT& targetRec
             AnimVertex finalV[4]{};
             WriteTiltedQuad(finalV, wL, wT, wR, wB, 0.0f, wCx, wCy, focal, gw, gh, 1.0f, 1.0f);
             drawVerts(finalV, 1.0f, 1.0f);
+            guard.ReleaseOpenCount();
             RestoreWindowAfterAnim(hWnd);
             guard.restored = true;
             DwmFlush();
@@ -2526,6 +2759,7 @@ void WindowAnimator::SpawnGpuRectAnim(HWND hWnd, int kind, const RECT& targetRec
             DestroyWindow(hGhost);
         } else {
             DestroyWindow(hGhost);
+            guard.ReleaseOpenCount();
             RestoreWindowAfterAnim(hWnd);
             guard.restored = true;
         }
@@ -2555,8 +2789,22 @@ void WindowAnimator::SpawnGenieAnim(HWND hWnd, bool minimize, const RECT& iconRe
             WindowAnimator* self;
             HWND h;
             bool restored = false;
+            bool openCounted = false;
+            void ReleaseOpenCount() {
+                if (openCounted) {
+                    openCounted = false;
+                    if (self->m_hookState) {
+                        InterlockedDecrement(&self->m_hookState->activeOpenAnims);
+                    }
+                }
+            }
             ~Guard() {
-                if (!restored) self->RestoreWindowAfterAnim(h);
+                ReleaseOpenCount();
+                if (!restored || (IsWindow(h) &&
+                                  ((GetPropW(h, L"MacAnim_Cloaked") != nullptr) ||
+                                   (GetPropW(h, L"MacAnim_AlphaCloaked") != nullptr)))) {
+                    self->RestoreWindowAfterAnim(h);
+                }
                 self->EndAnim(h);
                 self->m_activeThreads.fetch_sub(1, std::memory_order_acq_rel);
             }
@@ -2564,6 +2812,10 @@ void WindowAnimator::SpawnGenieAnim(HWND hWnd, bool minimize, const RECT& iconRe
 
         EnsureGhostClassRegistered();
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        if (!minimize && m_hookState) {
+            InterlockedIncrement(&m_hookState->activeOpenAnims);
+            guard.openCounted = true;
+        }
 
         RECT winRc{};
         if (hasPreCaptured) {
@@ -2586,16 +2838,21 @@ void WindowAnimator::SpawnGenieAnim(HWND hWnd, bool minimize, const RECT& iconRe
             snap = std::move(ownedSnap);
         } else {
             bool captured = false;
-            const int attempts = 6;
-            for (int i = 0; i < attempts && !captured; i++) {
-                if (!IsWindow(hWnd)) return;
-                if (!IsWindowVisible(hWnd)) {
-                    DwmFlush();
-                    continue;
+            const double capStart = QpcSeconds();
+            const double capDeadline = capStart + 0.22;
+            int reCloaked = 0;
+            while (!captured && IsWindow(hWnd)) {
+                if (EnsureStillCloaked(hWnd)) reCloaked++;
+                if (IsWindowVisible(hWnd)) {
+                    captured = CaptureWindowBgra(hWnd, snap, false);
                 }
-                captured = CaptureWindowBgra(hWnd, snap, false);
-                if (!captured && i + 1 < attempts) DwmFlush();
+                if (!captured) {
+                    if (QpcSeconds() >= capDeadline) break;
+                    Sleep(4);
+                }
             }
+            const int elapsedMs = static_cast<int>((QpcSeconds() - capStart) * 1000.0);
+            TraceAnim(captured ? "cap_ok" : "cap_fail", hWnd, elapsedMs, reCloaked);
             if (!captured) return;
         }
 
@@ -2770,6 +3027,9 @@ void WindowAnimator::SpawnGenieAnim(HWND hWnd, bool minimize, const RECT& iconRe
         };
 
         renderFrame(0.0f);
+        if (!minimize && EnsureStillCloaked(hWnd)) {
+            DwmFlush();
+        }
         ShowWindow(hGhost, SW_SHOWNOACTIVATE);
         DwmFlush();
 
@@ -2787,6 +3047,7 @@ void WindowAnimator::SpawnGenieAnim(HWND hWnd, bool minimize, const RECT& iconRe
 
         if (!minimize && IsWindow(hWnd)) {
             renderFrame(1.0f);
+            guard.ReleaseOpenCount();
             RestoreWindowAfterAnim(hWnd);
             guard.restored = true;
             DwmFlush();
@@ -2794,6 +3055,7 @@ void WindowAnimator::SpawnGenieAnim(HWND hWnd, bool minimize, const RECT& iconRe
             DestroyWindow(hGhost);
         } else {
             DestroyWindow(hGhost);
+            guard.ReleaseOpenCount();
             RestoreWindowAfterAnim(hWnd);
             guard.restored = true;
         }
@@ -2824,7 +3086,11 @@ void WindowAnimator::SpawnFoldAnim(HWND hWnd, bool minimize, const RECT& iconRec
             HWND h;
             bool restored = false;
             ~Guard() {
-                if (!restored) self->RestoreWindowAfterAnim(h);
+                if (!restored || (IsWindow(h) &&
+                                  ((GetPropW(h, L"MacAnim_Cloaked") != nullptr) ||
+                                   (GetPropW(h, L"MacAnim_AlphaCloaked") != nullptr)))) {
+                    self->RestoreWindowAfterAnim(h);
+                }
                 self->EndAnim(h);
                 self->m_activeThreads.fetch_sub(1, std::memory_order_acq_rel);
             }
@@ -3332,10 +3598,15 @@ void CALLBACK WindowAnimator::WinEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd
             std::lock_guard<std::mutex> lock(self->m_preHideMutex);
             wasPreHidden = (self->m_preHiddenCreate.erase(hwnd) > 0);
         }
+        if (GetPropW(hwnd, L"MacAnim_Cloaked") != nullptr ||
+            GetPropW(hwnd, L"MacAnim_SeenShown") != nullptr) {
+            return;
+        }
         if (!self->IsEligibleWindow(hwnd, false)) {
             if (wasPreHidden) self->RestoreWindowAfterAnim(hwnd);
             return;
         }
+        TraceAnim("winevent_show", hwnd, wasPreHidden ? 1 : 0, 0);
         SetWindowTransitionsDisabled(hwnd, TRUE);
 
         const OpenAnimStyle openStyle = self->CurrentOpenStyle();

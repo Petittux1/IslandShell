@@ -21,4 +21,5 @@ struct AnimHookSharedState {
     volatile LONG openEnabled;
     volatile LONG closeEnabled;
     volatile LONG minEnabled;
+    volatile LONG activeOpenAnims;
 };

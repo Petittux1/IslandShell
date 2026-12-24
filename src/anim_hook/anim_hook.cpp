@@ -9,7 +9,11 @@
 namespace {
 
 constexpr PCWSTR kCloakedProp = L"MacAnim_Cloaked";
+constexpr PCWSTR kCloakedAtProp = L"MacAnim_CloakedAt";
+constexpr PCWSTR kAlphaCloakedProp = L"MacAnim_AlphaCloaked";
+constexpr PCWSTR kSeenShownProp = L"MacAnim_SeenShown";
 constexpr PCWSTR kClosingProp = L"MacAnim_Closing";
+constexpr DWORD kMaxCloakMs = 2000;
 
 DWORD g_pid = 0;
 UINT g_msgCloak = 0;
@@ -54,13 +58,58 @@ const AnimHookSharedState* GetSharedState() {
     return g_state;
 }
 
+bool CloakSelf(HWND hwnd, bool allowAlphaBackup = false) {
+    if (!hwnd) return false;
+    const DWORD stamp = GetTickCount() | 1u;
+    SetPropW(hwnd, kCloakedProp, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(1)));
+    SetPropW(hwnd, kCloakedAtProp, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(stamp)));
+    BOOL yes = TRUE;
+    DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &yes, sizeof(yes));
+    if (SUCCEEDED(DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &yes, sizeof(yes)))) {
+        if (allowAlphaBackup) {
+            const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if ((ex & (WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP)) == 0) {
+                SetPropW(hwnd, kAlphaCloakedProp, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(1)));
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+                if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) != 0) {
+                    SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+                } else {
+                    RemovePropW(hwnd, kAlphaCloakedProp);
+                }
+            }
+        }
+        return true;
+    }
+    RemovePropW(hwnd, kCloakedProp);
+    RemovePropW(hwnd, kCloakedAtProp);
+    return false;
+}
+
 void UncloakSelf(HWND hwnd) {
     if (!hwnd) return;
-    if (GetPropW(hwnd, kCloakedProp)) {
+    if (GetPropW(hwnd, kAlphaCloakedProp)) {
+        RemovePropW(hwnd, kAlphaCloakedProp);
+        SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+        const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if (ex & WS_EX_LAYERED) {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+        }
+    }
+    if (GetPropW(hwnd, kCloakedProp) || GetPropW(hwnd, kCloakedAtProp)) {
         BOOL no = FALSE;
         DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &no, sizeof(no));
         RemovePropW(hwnd, kCloakedProp);
+        RemovePropW(hwnd, kCloakedAtProp);
     }
+}
+
+bool IsCloakStale(HWND hwnd) {
+    if (!hwnd) return false;
+    const uintptr_t raw = reinterpret_cast<uintptr_t>(GetPropW(hwnd, kCloakedAtProp));
+    // Orphaned/legacy cloak from an older session without timestamp: always heal immediately.
+    if (raw == 0) return true;
+    const DWORD stamped = static_cast<DWORD>(raw);
+    return (GetTickCount() - stamped) > kMaxCloakMs;
 }
 
 bool IsExcludedClass(HWND hwnd) {
@@ -137,26 +186,61 @@ LRESULT CALLBACK MacAnimCallWndProc(int nCode, WPARAM wParam, LPARAM lParam) {
     const UINT msg = cwp->message;
 
     // Ultra-fast reject (~5 ns) for 99.99% of messages.
-    if (msg != WM_WINDOWPOSCHANGING && msg != WM_DESTROY &&
-        msg != g_msgCloak && msg != g_msgUncloak) {
+    const bool checkPaint = (msg == WM_PAINT || msg == WM_NCPAINT);
+    if (!checkPaint &&
+        msg != WM_WINDOWPOSCHANGING && msg != WM_WINDOWPOSCHANGED &&
+        msg != WM_SHOWWINDOW && msg != WM_ACTIVATE && msg != WM_SETFOCUS &&
+        msg != WM_DESTROY && msg != g_msgCloak && msg != g_msgUncloak) {
         return CallNextHookEx(nullptr, nCode, wParam, lParam);
     }
 
     HWND hwnd = cwp->hwnd;
+    if (checkPaint) {
+        const AnimHookSharedState* stPaint = g_state;
+        if (!stPaint || stPaint->magic != kAnimHookMagic || stPaint->activeOpenAnims <= 0) {
+            return CallNextHookEx(nullptr, nCode, wParam, lParam);
+        }
+        if (GetPropW(hwnd, kCloakedProp)) {
+            if (IsCloakStale(hwnd)) {
+                UncloakSelf(hwnd);
+            } else {
+                DWORD cloaked = 0;
+                if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
+                    cloaked == 0) {
+                    BOOL yes = TRUE;
+                    DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &yes, sizeof(yes));
+                }
+            }
+        }
+        return CallNextHookEx(nullptr, nCode, wParam, lParam);
+    }
+
     if (msg == g_msgUncloak) {
+        if (GetPropW(hwnd, kAlphaCloakedProp)) {
+            RemovePropW(hwnd, kAlphaCloakedProp);
+            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+            const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if (ex & WS_EX_LAYERED) {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+            }
+        }
         BOOL no = FALSE;
         DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &no, sizeof(no));
         RemovePropW(hwnd, kCloakedProp);
+        RemovePropW(hwnd, kCloakedAtProp);
         return CallNextHookEx(nullptr, nCode, wParam, lParam);
     }
 
     if (msg == g_msgCloak) {
-        BOOL yes = TRUE;
-        DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &yes, sizeof(yes));
-        if (SUCCEEDED(DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &yes, sizeof(yes)))) {
-            SetPropW(hwnd, kCloakedProp, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(1)));
-        }
+        CloakSelf(hwnd, false);
         return CallNextHookEx(nullptr, nCode, wParam, lParam);
+    }
+
+    // Self-healing watchdog: never leave a window stuck cloaked if IPC fails or times out.
+    if ((msg == WM_ACTIVATE || msg == WM_SETFOCUS ||
+         msg == WM_WINDOWPOSCHANGING || msg == WM_WINDOWPOSCHANGED) &&
+        GetPropW(hwnd, kCloakedProp) && IsCloakStale(hwnd)) {
+        UncloakSelf(hwnd);
     }
 
     const AnimHookSharedState* st = GetSharedState();
@@ -171,6 +255,42 @@ LRESULT CALLBACK MacAnimCallWndProc(int nCode, WPARAM wParam, LPARAM lParam) {
         return CallNextHookEx(nullptr, nCode, wParam, lParam);
     }
 
+    // Anti-self-uncloak for Electron / VS Code: re-apply cloak immediately if app cleared it during open animation.
+    if (msg == WM_WINDOWPOSCHANGED || msg == WM_ACTIVATE) {
+        if (GetPropW(hwnd, kCloakedProp) && !IsCloakStale(hwnd)) {
+            DWORD cloaked = 0;
+            if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
+                cloaked == 0) {
+                BOOL yes = TRUE;
+                DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &yes, sizeof(yes));
+            }
+        }
+        return CallNextHookEx(nullptr, nCode, wParam, lParam);
+    }
+
+    if (msg == WM_SETFOCUS) {
+        return CallNextHookEx(nullptr, nCode, wParam, lParam);
+    }
+
+    if (msg == WM_SHOWWINDOW) {
+        if (cwp->wParam == TRUE && cwp->lParam == 0 && !IsIconic(hwnd) && st->openEnabled) {
+            RemovePropW(hwnd, kClosingProp);
+            RECT rc{};
+            const bool needOpen = (!IsWindowVisible(hwnd) || !GetPropW(hwnd, kSeenShownProp));
+            if (needOpen && !GetPropW(hwnd, kCloakedProp) && GetWindowRect(hwnd, &rc) &&
+                IsEligibleHookWindow(hwnd, rc.right - rc.left, rc.bottom - rc.top)) {
+                SetPropW(hwnd, kSeenShownProp, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(1)));
+                if (CloakSelf(hwnd, true)) {
+                    if (!PostMessageW(hostHwnd, WM_MACANIM_HOOK_OPEN,
+                                      reinterpret_cast<WPARAM>(hwnd), 0)) {
+                        UncloakSelf(hwnd);
+                    }
+                }
+            }
+        }
+        return CallNextHookEx(nullptr, nCode, wParam, lParam);
+    }
+
     if (msg == WM_WINDOWPOSCHANGING) {
         const auto* wp = reinterpret_cast<const WINDOWPOS*>(cwp->lParam);
         if (!wp) return CallNextHookEx(nullptr, nCode, wParam, lParam);
@@ -179,8 +299,9 @@ LRESULT CALLBACK MacAnimCallWndProc(int nCode, WPARAM wParam, LPARAM lParam) {
         const bool isVisible = IsWindowVisible(hwnd) != FALSE;
         const bool isIconic = IsIconic(hwnd) != FALSE;
 
-        // Case A: Opening / showing a hidden window (including tray re-opens!)
-        if ((wp->flags & SWP_SHOWWINDOW) && !isVisible && !isIconic && st->openEnabled) {
+        // Case A1: Opening / showing a hidden or first-seen WS_VISIBLE window (incl. tray re-opens)
+        if ((wp->flags & SWP_SHOWWINDOW) && (!isVisible || !GetPropW(hwnd, kSeenShownProp)) &&
+            !isIconic && st->openEnabled) {
             RemovePropW(hwnd, kClosingProp);
             int candW = 0, candH = 0;
             if (!(wp->flags & SWP_NOSIZE) && wp->cx > 0 && wp->cy > 0) {
@@ -194,16 +315,26 @@ LRESULT CALLBACK MacAnimCallWndProc(int nCode, WPARAM wParam, LPARAM lParam) {
                 }
             }
             if (!GetPropW(hwnd, kCloakedProp) && IsEligibleHookWindow(hwnd, candW, candH)) {
-                BOOL yes = TRUE;
-                DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &yes, sizeof(yes));
-                if (SUCCEEDED(DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &yes, sizeof(yes)))) {
-                    SetPropW(hwnd, kCloakedProp, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(1)));
+                SetPropW(hwnd, kSeenShownProp, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(1)));
+                if (CloakSelf(hwnd, true)) {
                     if (!PostMessageW(hostHwnd, WM_MACANIM_HOOK_OPEN,
                                       reinterpret_cast<WPARAM>(hwnd), 0)) {
                         // Safety fallback: never leave a window stuck cloaked if IPC is rejected.
-                        BOOL no = FALSE;
-                        DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &no, sizeof(no));
-                        RemovePropW(hwnd, kCloakedProp);
+                        UncloakSelf(hwnd);
+                    }
+                }
+            }
+        }
+        // Case A2: First real-size transition for windows shown at <160x120 then resized (e.g. Electron)
+        else if (isVisible && !isIconic && !GetPropW(hwnd, kSeenShownProp) &&
+                 !(wp->flags & SWP_NOSIZE) && wp->cx >= 160 && wp->cy >= 120 &&
+                 st->openEnabled) {
+            if (!GetPropW(hwnd, kCloakedProp) && IsEligibleHookWindow(hwnd, wp->cx, wp->cy)) {
+                SetPropW(hwnd, kSeenShownProp, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(1)));
+                if (CloakSelf(hwnd, true)) {
+                    if (!PostMessageW(hostHwnd, WM_MACANIM_HOOK_OPEN,
+                                      reinterpret_cast<WPARAM>(hwnd), 0)) {
+                        UncloakSelf(hwnd);
                     }
                 }
             }
@@ -211,6 +342,7 @@ LRESULT CALLBACK MacAnimCallWndProc(int nCode, WPARAM wParam, LPARAM lParam) {
         // Case B: Hiding / closing a visible non-minimized window
         else if ((wp->flags & SWP_HIDEWINDOW) && isVisible && !isIconic &&
                  !(style & WS_MINIMIZE) && st->closeEnabled) {
+            RemovePropW(hwnd, kSeenShownProp);
             if (!GetPropW(hwnd, kCloakedProp) && !GetPropW(hwnd, kClosingProp)) {
                 RECT rc{};
                 if (GetWindowRect(hwnd, &rc) &&
@@ -225,6 +357,9 @@ LRESULT CALLBACK MacAnimCallWndProc(int nCode, WPARAM wParam, LPARAM lParam) {
                                         SMTO_ABORTIFHUNG | SMTO_BLOCK, 120, &res);
                 }
             }
+        }
+        else if ((wp->flags & SWP_HIDEWINDOW) && isVisible && !isIconic && !(style & WS_MINIMIZE)) {
+            RemovePropW(hwnd, kSeenShownProp);
         }
     } else if (msg == WM_DESTROY) {
         if (st->closeEnabled && IsWindowVisible(hwnd) && !IsIconic(hwnd) &&
@@ -242,7 +377,10 @@ LRESULT CALLBACK MacAnimCallWndProc(int nCode, WPARAM wParam, LPARAM lParam) {
                                     SMTO_ABORTIFHUNG | SMTO_BLOCK, 120, &res);
             }
         }
+        RemovePropW(hwnd, kSeenShownProp);
+        RemovePropW(hwnd, kAlphaCloakedProp);
         RemovePropW(hwnd, kCloakedProp);
+        RemovePropW(hwnd, kCloakedAtProp);
         RemovePropW(hwnd, kClosingProp);
     }
 
