@@ -16,7 +16,7 @@
 
 <br>
 
-<img src="docs/screenshots/desktop_overview.jpg" alt="IslandShell 桌面总览：灵动岛、MacFinder、MacActivityMonitor 与 macOS 程序坞" width="100%">
+<img src="docs/social_preview_zh.png" alt="IslandShell 桌面总览：灵动岛、MacFinder、MacActivityMonitor 与 macOS 程序坞" width="100%">
 
 <br>
 

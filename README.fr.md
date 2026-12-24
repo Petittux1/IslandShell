@@ -16,7 +16,7 @@
 
 <br>
 
-<img src="docs/screenshots/desktop_overview.jpg" alt="Bureau IslandShell avec Dynamic Island, MacFinder, MacActivityMonitor et le Dock macOS" width="100%">
+<img src="docs/social_preview_fr.png" alt="Bureau IslandShell avec Dynamic Island, MacFinder, MacActivityMonitor et le Dock macOS" width="100%">
 
 <br>
 
