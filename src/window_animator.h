@@ -108,6 +108,8 @@ class WindowAnimator {
     int OpenDurationMs() const;
     int MinDurationMs() const;
     int CloseDurationMs() const;
+    int TargetFps() const;
+    int EffectiveFpsForMonitor(HMONITOR mon) const;
     OpenAnimStyle CurrentOpenStyle() const;
     MinAnimStyle CurrentMinStyle() const;
     CloseAnimStyle CurrentCloseStyle() const;
@@ -149,6 +151,7 @@ class WindowAnimator {
     std::atomic<int> m_openDurationMs{260};
     std::atomic<int> m_minDurationMs{260};
     std::atomic<int> m_closeDurationMs{260};
+    std::atomic<int> m_targetFps{60};
     std::atomic<int> m_activeThreads{0};
 
     HWINEVENTHOOK m_hookObj = nullptr;

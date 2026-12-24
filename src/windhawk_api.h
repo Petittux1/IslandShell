@@ -67,6 +67,9 @@ bool WhShim_SetSettingInt(PCWSTR name, int value);
 void WhShim_NotifyDockSettingsChanged();
 int WhShim_GetUiLang();
 void WhShim_BroadcastLanguageChanged();
+int WhShim_GetMonitorAnimFps(HMONITOR mon);
+double WhShim_GetMonitorNativeHz(HMONITOR mon);
+double WhShim_GetMonitorEffectiveHz(HMONITOR mon);
 
 typedef struct tagWH_SETTING_SEARCH_HIT {
     WCHAR title[128];

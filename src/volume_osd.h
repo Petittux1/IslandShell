@@ -45,6 +45,7 @@ class VolumeOsd {
     static double QpcSeconds();
 
     HWND m_hwnd = nullptr;
+    HMONITOR m_monitor = nullptr;
     HDC m_memDc = nullptr;
     HBITMAP m_dib = nullptr;
     HBITMAP m_oldBmp = nullptr;
@@ -63,6 +64,7 @@ class VolumeOsd {
 
     Phase m_phase = Phase::Hidden;
     bool m_animRunning = false;
+    UINT m_animIntervalMs = 16;
     bool m_muted = false;
     bool m_hasDb = false;
     float m_targetVol = 0.0f;

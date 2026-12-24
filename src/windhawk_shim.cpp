@@ -2,10 +2,13 @@
 #include "windhawk_api.h"
 #include "mac_i18n.h"
 
+#include <dwmapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <winhttp.h>
+#include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cwchar>
 #include <cstdio>
 #include <string>
@@ -27,6 +30,16 @@ constexpr PCWSTR kOldWhIconPacksDir =
 SRWLOCK g_logLock = SRWLOCK_INIT;
 bool g_logEnabled = false;
 std::atomic<void (*)()> g_dockReloadCb{nullptr};
+std::atomic<uint32_t> g_animFpsCacheGen{1};
+SRWLOCK g_animFpsLock = SRWLOCK_INIT;
+struct MonitorFpsCacheEntry {
+    HMONITOR mon = nullptr;
+    int targetFps = 60;
+    double nativeHz = 60.0;
+    ULONGLONG updatedMs = 0;
+};
+uint32_t g_animFpsCachedGen = 0;
+std::vector<MonitorFpsCacheEntry> g_animFpsCache;
 std::wstring g_appDataDir;
 std::wstring g_storageDir;
 std::wstring g_logPath;
@@ -379,6 +392,9 @@ bool WhShim_SetSettingInt(PCWSTR name, int value) {
     LSTATUS st = RegSetValueExW(hKey, name, 0, REG_DWORD,
                                 reinterpret_cast<const BYTE*>(&dw), sizeof(dw));
     RegCloseKey(hKey);
+    if (st == ERROR_SUCCESS && wcsncmp(name, L"anim.frameRateHz", 16) == 0) {
+        g_animFpsCacheGen.fetch_add(1, std::memory_order_release);
+    }
     return st == ERROR_SUCCESS;
 }
 
@@ -537,10 +553,135 @@ void WhShim_SetDockReloadCallback(void (*cb)()) {
 }
 
 void WhShim_NotifyDockSettingsChanged() {
+    g_animFpsCacheGen.fetch_add(1, std::memory_order_release);
     auto cb = g_dockReloadCb.load(std::memory_order_acquire);
     if (cb) {
         cb();
     }
+}
+
+namespace {
+
+void ResolveMonitorFps(HMONITOR mon, int& outTargetFps, double& outNativeHz) {
+    if (!mon) {
+        mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    }
+    const ULONGLONG nowMs = GetTickCount64();
+    const uint32_t curGen = g_animFpsCacheGen.load(std::memory_order_acquire);
+
+    AcquireSRWLockShared(&g_animFpsLock);
+    if (g_animFpsCachedGen == curGen) {
+        for (const auto& entry : g_animFpsCache) {
+            if (entry.mon == mon && (nowMs - entry.updatedMs) < 5000) {
+                outTargetFps = entry.targetFps;
+                outNativeHz = entry.nativeHz;
+                ReleaseSRWLockShared(&g_animFpsLock);
+                return;
+            }
+        }
+    }
+    ReleaseSRWLockShared(&g_animFpsLock);
+
+    double nativeHz = 60.0;
+    std::wstring devId;
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (mon && GetMonitorInfoW(mon, &mi) && mi.szDevice[0]) {
+        std::wstring dev = mi.szDevice;
+        size_t slash = dev.find_last_of(L"\\/");
+        devId = (slash == std::wstring::npos) ? dev : dev.substr(slash + 1);
+        DEVMODEW dm{};
+        dm.dmSize = sizeof(dm);
+        if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) &&
+            dm.dmDisplayFrequency >= 15 && dm.dmDisplayFrequency <= 480) {
+            nativeHz = static_cast<double>(dm.dmDisplayFrequency);
+        } else {
+            DWM_TIMING_INFO timing{sizeof(timing)};
+            if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &timing)) &&
+                timing.rateRefresh.uiDenominator &&
+                timing.rateRefresh.uiNumerator) {
+                nativeHz = static_cast<double>(timing.rateRefresh.uiNumerator) /
+                           static_cast<double>(timing.rateRefresh.uiDenominator);
+            }
+        }
+    } else {
+        DWM_TIMING_INFO timing{sizeof(timing)};
+        if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &timing)) &&
+            timing.rateRefresh.uiDenominator &&
+            timing.rateRefresh.uiNumerator) {
+            nativeHz = static_cast<double>(timing.rateRefresh.uiNumerator) /
+                       static_cast<double>(timing.rateRefresh.uiDenominator);
+        }
+    }
+
+    int targetFps = -1;
+    if (!devId.empty()) {
+        std::wstring perKey = L"anim.frameRateHz." + devId;
+        const int perScreen = WhShim_GetSettingInt(perKey.c_str(), -1);
+        if (perScreen == 0 || (perScreen >= 15 && perScreen <= 480)) {
+            targetFps = perScreen;
+        }
+    }
+    if (targetFps < 0) {
+        const int globalFps = WhShim_GetSettingInt(L"anim.frameRateHz", 60);
+        targetFps = (globalFps == 0 || (globalFps >= 15 && globalFps <= 480)) ? globalFps : 60;
+    }
+
+    AcquireSRWLockExclusive(&g_animFpsLock);
+    if (g_animFpsCachedGen != curGen) {
+        g_animFpsCache.clear();
+        g_animFpsCachedGen = curGen;
+    }
+    bool updated = false;
+    for (auto& entry : g_animFpsCache) {
+        if (entry.mon == mon) {
+            entry.targetFps = targetFps;
+            entry.nativeHz = nativeHz;
+            entry.updatedMs = nowMs;
+            updated = true;
+            break;
+        }
+    }
+    if (!updated) {
+        if (g_animFpsCache.size() >= 8) {
+            size_t oldest = 0;
+            for (size_t i = 1; i < g_animFpsCache.size(); ++i) {
+                if (g_animFpsCache[i].updatedMs < g_animFpsCache[oldest].updatedMs) {
+                    oldest = i;
+                }
+            }
+            g_animFpsCache[oldest] = {mon, targetFps, nativeHz, nowMs};
+        } else {
+            g_animFpsCache.push_back({mon, targetFps, nativeHz, nowMs});
+        }
+    }
+    ReleaseSRWLockExclusive(&g_animFpsLock);
+
+    outTargetFps = targetFps;
+    outNativeHz = nativeHz;
+}
+
+}  // namespace
+
+int WhShim_GetMonitorAnimFps(HMONITOR mon) {
+    int targetFps = 60;
+    double nativeHz = 60.0;
+    ResolveMonitorFps(mon, targetFps, nativeHz);
+    return targetFps;
+}
+
+double WhShim_GetMonitorNativeHz(HMONITOR mon) {
+    int targetFps = 60;
+    double nativeHz = 60.0;
+    ResolveMonitorFps(mon, targetFps, nativeHz);
+    return nativeHz;
+}
+
+double WhShim_GetMonitorEffectiveHz(HMONITOR mon) {
+    int targetFps = 60;
+    double nativeHz = 60.0;
+    ResolveMonitorFps(mon, targetFps, nativeHz);
+    return std::max(15.0, targetFps > 0 ? std::min<double>(targetFps, nativeHz) : nativeHz);
 }
 
 int WhShim_GetUiLang() {

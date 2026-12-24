@@ -117,6 +117,7 @@ class StandaloneDock {
 
     HMONITOR TargetMonitor() const;
     void ApplyMonitorIconSize(HMONITOR mon);
+    void ApplyMonitorFrameRate(HMONITOR mon);
     bool IsFullscreenOnMonitor(HMONITOR mon) const;
     void UpdateTriggerWindow();
     void ShowDock(bool bypassFullscreen = false);
@@ -154,6 +155,7 @@ class StandaloneDock {
 
     // Animation & hover state
     std::atomic<bool> m_animating{false};
+    std::atomic<int> m_targetFps{60};
     std::atomic<bool> m_vsyncStop{false};
     std::atomic<bool> m_framePending{false};
     std::thread m_vsyncThread;

@@ -13,3 +13,6 @@ void WhShim_GetSettingString(PCWSTR name, PWSTR buf, size_t bufChars, PCWSTR fal
 bool WhShim_SetSettingString(PCWSTR name, PCWSTR value);
 void WhShim_SetDockReloadCallback(void (*cb)());
 void WhShim_NotifyDockSettingsChanged();
+int WhShim_GetMonitorAnimFps(HMONITOR mon);
+double WhShim_GetMonitorNativeHz(HMONITOR mon);
+double WhShim_GetMonitorEffectiveHz(HMONITOR mon);

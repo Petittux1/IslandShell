@@ -705,6 +705,7 @@ bool StandaloneDock::Start() {
 
     m_monitor = TargetMonitor();
     ApplyMonitorIconSize(m_monitor);
+    ApplyMonitorFrameRate(m_monitor);
     m_hwnd = CreateWindowExW(
         WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         L"MacIslandDock_Bar", L"", WS_POPUP,
@@ -816,6 +817,7 @@ void StandaloneDock::ReloadSettings() {
 void StandaloneDock::OnDisplayChange() {
     m_monitor = TargetMonitor();
     ApplyMonitorIconSize(m_monitor);
+    ApplyMonitorFrameRate(m_monitor);
     RefreshDxgiOutput();
     UpdateTriggerWindow();
     UpdateGeometryAndRender(true);
@@ -825,6 +827,7 @@ void StandaloneDock::LoadSettings() {
     m_cfg.baseIconSize = std::clamp(WhShim_GetSettingInt(L"dock.iconSize", 44), 24, 64);
     m_cfg.iconSize = m_cfg.baseIconSize;
     ApplyMonitorIconSize(m_monitor);
+    ApplyMonitorFrameRate(m_monitor);
     m_cfg.iconGap = std::clamp(WhShim_GetSettingInt(L"dock.iconGap", 10), 0, 32);
     m_cfg.bottomGap = std::clamp(WhShim_GetSettingInt(L"dock.bottomGap", 2), 0, 24);
     m_cfg.cornerRadius = std::clamp(WhShim_GetSettingInt(L"dock.cornerRadius", 22), 0, 32);
@@ -1525,10 +1528,15 @@ void StandaloneDock::RefreshDxgiOutput() {
 }
 
 void StandaloneDock::VSyncLoop() {
+    double lastPostSec = 0.0;
     while (!m_vsyncStop.load(std::memory_order_relaxed)) {
+        if (!m_animating.load(std::memory_order_acquire)) {
+            lastPostSec = 0.0;
+        }
         WaitForSingleObject(m_animWakeEvent, INFINITE);
         if (m_vsyncStop.load(std::memory_order_relaxed)) break;
         if (!m_animating.load(std::memory_order_acquire)) {
+            lastPostSec = 0.0;
             continue;
         }
 
@@ -1551,9 +1559,20 @@ void StandaloneDock::VSyncLoop() {
         }
 
         if (m_vsyncStop.load(std::memory_order_relaxed)) break;
-        if (m_animating.load(std::memory_order_acquire) && m_hwnd &&
-            !m_framePending.exchange(true, std::memory_order_acq_rel)) {
-            PostMessageW(m_hwnd, WM_APP_DOCK_VSYNC, 0, 0);
+        if (m_animating.load(std::memory_order_acquire) && m_hwnd) {
+            const int fps = m_targetFps.load(std::memory_order_acquire);
+            const double now = QpcSeconds();
+            if (fps > 0 && lastPostSec > 0.0) {
+                const double minInterval = 1.0 / static_cast<double>(fps);
+                const double tol = std::min(0.0015, minInterval * 0.25);
+                if ((now - lastPostSec) < (minInterval - tol)) {
+                    continue;
+                }
+            }
+            lastPostSec = now;
+            if (!m_framePending.exchange(true, std::memory_order_acq_rel)) {
+                PostMessageW(m_hwnd, WM_APP_DOCK_VSYNC, 0, 0);
+            }
         }
     }
 }
@@ -2216,6 +2235,13 @@ void StandaloneDock::ApplyMonitorIconSize(HMONITOR mon) {
     }
 }
 
+void StandaloneDock::ApplyMonitorFrameRate(HMONITOR mon) {
+    HMONITOR target = mon ? mon : TargetMonitor();
+    const int fps = WhShim_GetMonitorAnimFps(target);
+    m_targetFps.store((fps == 0 || (fps >= 15 && fps <= 480)) ? fps : 60,
+                      std::memory_order_release);
+}
+
 bool StandaloneDock::IsFullscreenOnMonitor(HMONITOR mon) const {
     if (!m_cfg.fullscreenGuard || !mon) return false;
     if (IsIslandPanelOpen()) return false;
@@ -2394,6 +2420,7 @@ void StandaloneDock::ShowDock(bool bypassFullscreen) {
     m_monitor = targetMon;
     if (monitorChanged) {
         ApplyMonitorIconSize(m_monitor);
+        ApplyMonitorFrameRate(m_monitor);
     }
     RefreshDxgiOutput();
 

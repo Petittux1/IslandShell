@@ -1,7 +1,9 @@
 #include "volume_osd.h"
 #include "mac_i18n.h"
 #include "mac_ui_theme.h"
+#include "windhawk_api.h"
 
+#include <dwmapi.h>
 #include <shellscalingapi.h>
 
 #include <algorithm>
@@ -15,6 +17,11 @@ constexpr UINT_PTR kAnimTimerId = 1;
 constexpr UINT_PTR kHideTimerId = 2;
 constexpr UINT kAnimIntervalMs = 16;   // ~60 Hz while actively animating only
 constexpr UINT kHoldDurationMs = 1400; // Static hold with anim timer stopped (0% CPU)
+
+UINT GetOsdAnimIntervalMs(HMONITOR mon) {
+    const double targetHz = WhShim_GetMonitorEffectiveHz(mon);
+    return std::clamp(static_cast<UINT>(std::lround(1000.0 / std::max(15.0, targetHz))), 4u, 33u);
+}
 
 constexpr float kCardW = 320.0f;
 constexpr float kCardH = 72.0f;
@@ -216,6 +223,7 @@ void VolumeOsd::UpdatePositionAndSize() {
     if (!mon) {
         mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
     }
+    m_monitor = mon;
     MONITORINFO mi{sizeof(mi)};
     if (!mon || !GetMonitorInfoW(mon, &mi)) {
         mi.rcMonitor = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
@@ -231,9 +239,11 @@ void VolumeOsd::UpdatePositionAndSize() {
 
 void VolumeOsd::StartAnimTimer() {
     if (!m_hwnd) return;
-    if (!m_animRunning) {
-        SetTimer(m_hwnd, kAnimTimerId, kAnimIntervalMs, nullptr);
+    const UINT intervalMs = GetOsdAnimIntervalMs(m_monitor);
+    if (!m_animRunning || m_animIntervalMs != intervalMs) {
+        SetTimer(m_hwnd, kAnimTimerId, intervalMs, nullptr);
         m_animRunning = true;
+        m_animIntervalMs = intervalMs;
     }
     m_lastTickTime = QpcSeconds();
 }

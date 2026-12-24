@@ -644,6 +644,19 @@ double QpcSeconds() {
     return static_cast<double>(now.QuadPart) * s_invFreq;
 }
 
+void WaitNextAnimFrame(int targetFps, double& lastRenderSec, double startSec, double totalSec) {
+    DwmFlush();
+    if (targetFps > 0) {
+        const double minInterval = 1.0 / static_cast<double>(std::clamp(targetFps, 15, 480));
+        const double tol = std::min(0.0015, minInterval * 0.25);
+        while ((QpcSeconds() - lastRenderSec) < minInterval - tol &&
+               (QpcSeconds() - startSec) < totalSec) {
+            DwmFlush();
+        }
+    }
+    lastRenderSec = QpcSeconds();
+}
+
 float Lerp(float a, float b, float t) {
     return a + (b - a) * t;
 }
@@ -1162,6 +1175,8 @@ void WindowAnimator::ReloadSettings() {
     const int openMs = std::clamp(WhShim_GetSettingInt(L"anim.openDurationMs", legacyMs), 100, 800);
     const int minMs = std::clamp(WhShim_GetSettingInt(L"anim.minDurationMs", legacyMs), 100, 800);
     const int closeMs = std::clamp(WhShim_GetSettingInt(L"anim.closeDurationMs", legacyMs), 100, 800);
+    const int rawFps = WhShim_GetSettingInt(L"anim.frameRateHz", 60);
+    const int fps = (rawFps == 0 || (rawFps >= 15 && rawFps <= 480)) ? rawFps : 60;
 
     m_openStyle.store(openStyle, std::memory_order_release);
     m_minStyle.store(minStyle, std::memory_order_release);
@@ -1170,6 +1185,7 @@ void WindowAnimator::ReloadSettings() {
     m_openDurationMs.store(openMs, std::memory_order_release);
     m_minDurationMs.store(minMs, std::memory_order_release);
     m_closeDurationMs.store(closeMs, std::memory_order_release);
+    m_targetFps.store(fps, std::memory_order_release);
     const bool wasEnabled = m_enabled.exchange(en, std::memory_order_acq_rel);
 
     if (!m_started.load(std::memory_order_acquire)) return;
@@ -1364,6 +1380,16 @@ int WindowAnimator::MinDurationMs() const {
 
 int WindowAnimator::CloseDurationMs() const {
     return std::clamp(m_closeDurationMs.load(std::memory_order_acquire), 100, 800);
+}
+
+int WindowAnimator::TargetFps() const {
+    const int fps = m_targetFps.load(std::memory_order_acquire);
+    return (fps == 0 || (fps >= 15 && fps <= 480)) ? fps : 60;
+}
+
+int WindowAnimator::EffectiveFpsForMonitor(HMONITOR mon) const {
+    const double hz = WhShim_GetMonitorEffectiveHz(mon);
+    return std::clamp(static_cast<int>(std::lround(hz)), 15, 480);
 }
 
 OpenAnimStyle WindowAnimator::CurrentOpenStyle() const {
@@ -2478,13 +2504,15 @@ void WindowAnimator::SpawnGpuRectAnim(HWND hWnd, int kind, const RECT& targetRec
         DwmFlush();
 
         const double startSec = QpcSeconds();
+        double lastRenderSec = startSec;
+        const int targetFps = EffectiveFpsForMonitor(MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST));
         const double totalSec = std::max(0.08, static_cast<double>(durationMs) / 1000.0);
         for (;;) {
             if (!m_enabled.load(std::memory_order_acquire) || !IsWindow(hWnd)) break;
             const float t = static_cast<float>((QpcSeconds() - startSec) / totalSec);
             if (t >= 1.0f) break;
             renderAt(t);
-            DwmFlush();
+            WaitNextAnimFrame(targetFps, lastRenderSec, startSec, totalSec);
         }
 
         if (!isMinimize && IsWindow(hWnd)) {
@@ -2746,13 +2774,15 @@ void WindowAnimator::SpawnGenieAnim(HWND hWnd, bool minimize, const RECT& iconRe
         DwmFlush();
 
         const double startSec = QpcSeconds();
+        double lastRenderSec = startSec;
+        const int targetFps = EffectiveFpsForMonitor(MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST));
         const double totalSec = std::max(0.14, static_cast<double>(durationMs) / 1000.0);
         for (;;) {
             if (!m_enabled.load(std::memory_order_acquire) || !IsWindow(hWnd)) break;
             const float rawT = static_cast<float>((QpcSeconds() - startSec) / totalSec);
             if (rawT >= 1.0f) break;
             renderFrame(rawT);
-            DwmFlush();
+            WaitNextAnimFrame(targetFps, lastRenderSec, startSec, totalSec);
         }
 
         if (!minimize && IsWindow(hWnd)) {
@@ -3000,13 +3030,15 @@ void WindowAnimator::SpawnFoldAnim(HWND hWnd, bool minimize, const RECT& iconRec
         DwmFlush();
 
         const double startSec = QpcSeconds();
+        double lastRenderSec = startSec;
+        const int targetFps = EffectiveFpsForMonitor(MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST));
         const double totalSec = std::max(0.14, static_cast<double>(durationMs) / 1000.0);
         for (;;) {
             if (!m_enabled.load(std::memory_order_acquire) || !IsWindow(hWnd)) break;
             const float rawT = static_cast<float>((QpcSeconds() - startSec) / totalSec);
             if (rawT >= 1.0f) break;
             renderFold(rawT);
-            DwmFlush();
+            WaitNextAnimFrame(targetFps, lastRenderSec, startSec, totalSec);
         }
 
         if (!minimize && IsWindow(hWnd)) {
@@ -3248,13 +3280,15 @@ void WindowAnimator::SpawnCloseGpuAnim(Snapshot&& snap, CloseAnimStyle style, in
         }
 
         const double startSec = QpcSeconds();
+        double lastRenderSec = startSec;
+        const int targetFps = EffectiveFpsForMonitor(MonitorFromRect(&s.rect, MONITOR_DEFAULTTONEAREST));
         const double totalSec = std::max(0.10, static_cast<double>(effDurationMs) / 1000.0);
         for (;;) {
             if (!m_enabled.load(std::memory_order_acquire)) break;
             const float t = static_cast<float>((QpcSeconds() - startSec) / totalSec);
             if (t >= 1.0f) break;
             renderClose(t);
-            DwmFlush();
+            WaitNextAnimFrame(targetFps, lastRenderSec, startSec, totalSec);
         }
         DestroyWindow(hGhost);
     }).detach();

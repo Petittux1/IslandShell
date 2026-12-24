@@ -56,23 +56,93 @@ text = replace_exact(
     "kPlaceRecheckMs"
 )
 
-# 3. Cap "screen" frame rate (limit == 0) at 60 FPS so 120/180 Hz screens don't burn DWM/CPU
+# 3. Respect chosen frame rate per monitor: Screen (limit == 0) runs at full native monitor refresh rate
 text = replace_exact(
     text,
-    "const int limit = g_frameRateLimit.load(std::memory_order_relaxed);\r\n"
+    "void WaitForAnimationFrame(FrameTimer& timer) {\r\n"
+    "    if (!timer.handle) {",
+    "void WaitForAnimationFrame(FrameTimer& timer, double targetHzOverride = 0.0) {\r\n"
+    "    if (!timer.handle) {",
+    "WaitForAnimationFrame_Sig_CRLF"
+) if "\r\n" in text else replace_exact(
+    text,
+    "void WaitForAnimationFrame(FrameTimer& timer) {\n"
+    "    if (!timer.handle) {",
+    "void WaitForAnimationFrame(FrameTimer& timer, double targetHzOverride = 0.0) {\n"
+    "    if (!timer.handle) {",
+    "WaitForAnimationFrame_Sig_LF"
+)
+
+text = replace_exact(
+    text,
+    "    const double now = NowSeconds();\r\n"
+    "    if (now - timer.rateReadAt > 5) {\r\n"
+    "        timer.rateReadAt = now;\r\n"
+    "        DWM_TIMING_INFO timing{sizeof(timing)};\r\n"
+    "        if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &timing)) &&\r\n"
+    "            timing.rateRefresh.uiDenominator &&\r\n"
+    "            timing.rateRefresh.uiNumerator) {\r\n"
+    "            timer.rate = (double)timing.rateRefresh.uiNumerator /\r\n"
+    "                         timing.rateRefresh.uiDenominator;\r\n"
+    "        }\r\n"
+    "    }\r\n"
+    "    const int limit = g_frameRateLimit.load(std::memory_order_relaxed);\r\n"
     "    const double interval =\r\n"
     "        1.0 / (limit ? std::min((double)limit, timer.rate) : timer.rate);",
-    "const int limit = g_frameRateLimit.load(std::memory_order_relaxed);\r\n"
-    "    const double effectiveLimit = limit ? std::min((double)limit, timer.rate) : std::min(timer.rate, 60.0);\r\n"
+    "    const double now = NowSeconds();\r\n"
+    "    double effectiveLimit = 60.0;\r\n"
+    "    if (targetHzOverride > 0.0) {\r\n"
+    "        effectiveLimit = std::max(15.0, targetHzOverride);\r\n"
+    "    } else {\r\n"
+    "        if (now - timer.rateReadAt > 5) {\r\n"
+    "            timer.rateReadAt = now;\r\n"
+    "            DWM_TIMING_INFO timing{sizeof(timing)};\r\n"
+    "            if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &timing)) &&\r\n"
+    "                timing.rateRefresh.uiDenominator &&\r\n"
+    "                timing.rateRefresh.uiNumerator) {\r\n"
+    "                timer.rate = (double)timing.rateRefresh.uiNumerator /\r\n"
+    "                             timing.rateRefresh.uiDenominator;\r\n"
+    "            }\r\n"
+    "        }\r\n"
+    "        const int limit = g_frameRateLimit.load(std::memory_order_relaxed);\r\n"
+    "        effectiveLimit = limit > 0 ? std::min((double)limit, timer.rate) : timer.rate;\r\n"
+    "    }\r\n"
     "    const double interval = 1.0 / std::max(15.0, effectiveLimit);",
     "WaitForAnimationFrame_FPSCap_CRLF"
 ) if "\r\n" in text else replace_exact(
     text,
-    "const int limit = g_frameRateLimit.load(std::memory_order_relaxed);\n"
+    "    const double now = NowSeconds();\n"
+    "    if (now - timer.rateReadAt > 5) {\n"
+    "        timer.rateReadAt = now;\n"
+    "        DWM_TIMING_INFO timing{sizeof(timing)};\n"
+    "        if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &timing)) &&\n"
+    "            timing.rateRefresh.uiDenominator &&\n"
+    "            timing.rateRefresh.uiNumerator) {\n"
+    "            timer.rate = (double)timing.rateRefresh.uiNumerator /\n"
+    "                         timing.rateRefresh.uiDenominator;\n"
+    "        }\n"
+    "    }\n"
+    "    const int limit = g_frameRateLimit.load(std::memory_order_relaxed);\n"
     "    const double interval =\n"
     "        1.0 / (limit ? std::min((double)limit, timer.rate) : timer.rate);",
-    "const int limit = g_frameRateLimit.load(std::memory_order_relaxed);\n"
-    "    const double effectiveLimit = limit ? std::min((double)limit, timer.rate) : std::min(timer.rate, 60.0);\n"
+    "    const double now = NowSeconds();\n"
+    "    double effectiveLimit = 60.0;\n"
+    "    if (targetHzOverride > 0.0) {\n"
+    "        effectiveLimit = std::max(15.0, targetHzOverride);\n"
+    "    } else {\n"
+    "        if (now - timer.rateReadAt > 5) {\n"
+    "            timer.rateReadAt = now;\n"
+    "            DWM_TIMING_INFO timing{sizeof(timing)};\n"
+    "            if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &timing)) &&\n"
+    "                timing.rateRefresh.uiDenominator &&\n"
+    "                timing.rateRefresh.uiNumerator) {\n"
+    "                timer.rate = (double)timing.rateRefresh.uiNumerator /\n"
+    "                             timing.rateRefresh.uiDenominator;\n"
+    "            }\n"
+    "        }\n"
+    "        const int limit = g_frameRateLimit.load(std::memory_order_relaxed);\n"
+    "        effectiveLimit = limit > 0 ? std::min((double)limit, timer.rate) : timer.rate;\n"
+    "    }\n"
     "    const double interval = 1.0 / std::max(15.0, effectiveLimit);",
     "WaitForAnimationFrame_FPSCap_LF"
 )
@@ -1925,6 +1995,9 @@ new_size_row_decl = (
     f"    static constexpr int kPageAnimOpenCycle = 9002;{nl}"
     f"    static constexpr int kPageAnimMinCycle = 9003;{nl}"
     f"    static constexpr int kPageAnimCloseCycle = 9004;{nl}"
+    f"    static constexpr int kAnimScreenMax = 8;{nl}"
+    f"    static constexpr int kAnimScreenValueBase = 210;{nl}"
+    f"    static constexpr int kPageAnimScreenFpsBase = 9100;{nl}"
     f"    struct DockToggleSpec {{{nl}"
     f"        PCWSTR key;{nl}"
     f"        int defVal;{nl}"
@@ -2163,6 +2236,13 @@ new_dock_name = (
     f"                                          L\"\\u58f0\\u5361\\u63a7\\u5236\\u8f93\\u51fa\\u901a\\u9053\",{nl}"
     f"                                          L\"Sortie carte son contr\\u00f4l\\u00e9e\");{nl}"
     f"            }}{nl}"
+    f"            if (entry.value >= kAnimScreenValueBase && entry.value < kAnimScreenValueBase + kAnimScreenMax) {{{nl}"
+    f"                const int ai = entry.value - kAnimScreenValueBase;{nl}"
+    f"                EnsureAnimScreens();{nl}"
+    f"                if (ai >= 0 && ai < g_animScreenCount) {{{nl}"
+    f"                    return StandaloneDockText(AnimScreens().en[ai], AnimScreens().zh[ai], AnimScreens().fr[ai]);{nl}"
+    f"                }}{nl}"
+    f"            }}{nl}"
     f"            return StandaloneDockText(L\"Reset Dock settings\",{nl}"
     f"                                      L\"\\u91cd\\u7f6e\\u7a0b\\u5e8f\\u575e\\u8bbe\\u7f6e\",{nl}"
     f"                                      L\"R\\u00e9initialiser les param\\u00e8tres du Dock\");{nl}"
@@ -2212,6 +2292,13 @@ new_dock_desc = (
     f"                L\"\\u70b9\\u51fb\\u5207\\u6362\\u952e\\u76d8\\u97f3\\u91cf\\u952e\\u63a7\\u5236\\u7684 CONNECT 6 \\u786c\\u4ef6\\u8f93\\u51fa\\u901a\\u9053\",{nl}"
     f"                L\"Cliquez pour choisir la sortie CONNECT 6 pilot\\u00e9e par le clavier\");{nl}"
     f"        }}{nl}"
+    f"        if (entry.value >= kAnimScreenValueBase && entry.value < kAnimScreenValueBase + kAnimScreenMax) {{{nl}"
+    f"            const int ai = entry.value - kAnimScreenValueBase;{nl}"
+    f"            EnsureAnimScreens();{nl}"
+    f"            if (ai >= 0 && ai < g_animScreenCount) {{{nl}"
+    f"                return StandaloneDockText(AnimScreens().descEn[ai], AnimScreens().descZh[ai], AnimScreens().descFr[ai]);{nl}"
+    f"            }}{nl}"
+    f"        }}{nl}"
     f"        return StandaloneDockText({nl}"
     f"            L\"Restore all standalone Dock sizes, hiding and appearance options to defaults\",{nl}"
     f"            L\"\\u5c06\\u72ec\\u7acb\\u7a0b\\u5e8f\\u575e\\u7684\\u5c3a\\u5bf8\\u3001\\u9690\\u85cf\\u4e0e\\u5916\\u89c2\\u9009\\u9879\\u5168\\u90e8\\u6062\\u590d\\u4e3a\\u9ed8\\u8ba4\\u503c\",{nl}"
@@ -2246,6 +2333,13 @@ new_dock_search = (
     f"                text += L\" \"; text += sl.descEn; text += L\" \"; text += sl.descZh; text += L\" \"; text += sl.descFr;{nl}"
     f"            }} else if (entry.value >= 202 && entry.value <= 204) {{{nl}"
     f"                text += L\" window animation genie magic lamp pop dock zoom spring scale fade kde glide 3d sheet drop liquid bloom origami fold fire burn disintegration thanos dust shatter tv speed duration \\u7a97\\u53e3 \\u52a8\\u753b \\u795e\\u706f \\u6d88\\u878d \\u7070\\u98de\\u70df\\u706d \\u788e\\u88c2 \\u706b\\u7130 \\u6298\\u7eb8 \\u5f39\\u7c27 \\u5149\\u6655 animation fen\\u00eatre g\\u00e9nie d\\u00e9sint\\u00e9gration poussi\\u00e8re \\u00e9clats flammes origami ressort\";{nl}"
+    f"            }} else if (entry.value >= kAnimScreenValueBase && entry.value < kAnimScreenValueBase + kAnimScreenMax) {{{nl}"
+    f"                const int ai = entry.value - kAnimScreenValueBase;{nl}"
+    f"                EnsureAnimScreens();{nl}"
+    f"                text += L\" refresh rate fps hz screen monitor \\u5237\\u65b0\\u7387 \\u5e27\\u7387 \\u5c4f\\u5e55 fr\\u00e9quence \\u00e9cran \";{nl}"
+    f"                if (ai >= 0 && ai < g_animScreenCount) {{{nl}"
+    f"                    text += AnimScreens().en[ai]; text += L\" \"; text += AnimScreens().zh[ai]; text += L\" \"; text += AnimScreens().fr[ai];{nl}"
+    f"                }}{nl}"
     f"            }} else if (entry.value == 201) {{{nl}"
     f"                text += L\" audio interface LEWITT CONNECT 6 volume output speakers headphones \\u58f0\\u5361 \\u97f3\\u7bb1 \\u8033\\u673a carte son enceintes casque\";{nl}"
     f"            }} else {{{nl}"
@@ -2356,6 +2450,18 @@ new_place_dock = (
     f"                                          middle + button / 2}}}});{nl}"
     f"                break;{nl}"
     f"            }}{nl}"
+    f"            if (entry.value >= kAnimScreenValueBase && entry.value < kAnimScreenValueBase + kAnimScreenMax) {{{nl}"
+    f"                const int ai = entry.value - kAnimScreenValueBase;{nl}"
+    f"                const float button = std::round(30 * s);{nl}"
+    f"                const float middle = (rect.top + rect.bottom) / 2;{nl}"
+    f"                const float right = rect.right - std::round(2 * s);{nl}"
+    f"                const float buttonWidth = std::round(164 * s);{nl}"
+    f"                m_pageButtons.push_back({{kPageAnimScreenFpsBase + ai,{nl}"
+    f"                                         {{right - buttonWidth,{nl}"
+    f"                                          middle - button / 2, right,{nl}"
+    f"                                          middle + button / 2}}}});{nl}"
+    f"                break;{nl}"
+    f"            }}{nl}"
     f"            if (entry.value == 201) {{{nl}"
     f"                const float button = std::round(30 * s);{nl}"
     f"                const float middle = (rect.top + rect.bottom) / 2;{nl}"
@@ -2419,7 +2525,7 @@ new_hit_dock = (
     f"                        break;{nl}"
     f"                    }}{nl}"
     f"                    for (const auto& [id, rect] : m_pageButtons) {{{nl}"
-    f"                        if ((id == kPageWindhawk || id == kPageAudioOutputCycle || id == kPageAnimOpenCycle || id == kPageAnimMinCycle || id == kPageAnimCloseCycle) && PointInRect(list, rect)) {{{nl}"
+    f"                        if ((id == kPageWindhawk || id == kPageAudioOutputCycle || id == kPageAnimOpenCycle || id == kPageAnimMinCycle || id == kPageAnimCloseCycle || (id >= kPageAnimScreenFpsBase && id < kPageAnimScreenFpsBase + kAnimScreenMax)) && PointInRect(list, rect)) {{{nl}"
     f"                            return {{Part::PageButton, id}};{nl}"
     f"                        }}{nl}"
     f"                    }}{nl}"
@@ -2539,24 +2645,31 @@ new_draw_dock = (
     f"                    right = std::min(right, rect.left);{nl}"
     f"                }}{nl}"
     f"            }}{nl}"
-    f"            label(row, (WCHAR)((entry.value == 201) ? 0xE7F5 : ((entry.value >= 202 && entry.value <= 204) ? 0xE945 : 0xE777)), right, Fg(0.95f));{nl}"
+    f"            label(row, (WCHAR)((entry.value >= kAnimScreenValueBase && entry.value < kAnimScreenValueBase + kAnimScreenMax) ? 0xE7F4 : (entry.value == 201) ? 0xE7F5 : ((entry.value >= 202 && entry.value <= 204) ? 0xE945 : 0xE777)), right, Fg(0.95f));{nl}"
     f"            for (const auto& [id, rect] : m_pageButtons) {{{nl}"
     f"                if (rect.top < row.top || rect.bottom > row.bottom) continue;{nl}"
     f"                const float radius = (rect.bottom - rect.top) / 2;{nl}"
     f"                const float lit = Hover(rect, m_hover.part == Part::PageButton && m_hover.index == id);{nl}"
     f"                brush->SetColor(Fg(0.08f + 0.06f * lit));{nl}"
     f"                GlassFill(target, {{rect, radius, radius}}, brush);{nl}"
-    f"                PCWSTR name = (id == kPageAudioOutputCycle){nl}"
-    f"                                  ? AudioOutputLabel(std::clamp(WhShim_GetSettingInt(L\"audio.hwOutputTarget\", 0), 0, 3)){nl}"
-    f"                              : (id == kPageAnimOpenCycle){nl}"
-    f"                                  ? AnimOpenLabel(std::clamp(WhShim_GetSettingInt(L\"anim.openStyle\", 1), 0, 6)){nl}"
-    f"                              : (id == kPageAnimMinCycle){nl}"
-    f"                                  ? AnimMinLabel(std::clamp(WhShim_GetSettingInt(L\"anim.minStyle\", 3), 0, 5)){nl}"
-    f"                              : (id == kPageAnimCloseCycle){nl}"
-    f"                                  ? AnimCloseLabel(std::clamp(WhShim_GetSettingInt(L\"anim.closeStyle\", 1), 0, 7)){nl}"
-    f"                                  : StandaloneDockText(L\"Restore defaults\",{nl}"
-    f"                                                       L\"\\u6062\\u590d\\u9ed8\\u8ba4\\u8bbe\\u7f6e\",{nl}"
-    f"                                                       L\"R\\u00e9initialiser\");{nl}"
+    f"                std::wstring screenFpsLabel;{nl}"
+    f"                PCWSTR name = nullptr;{nl}"
+    f"                if (id >= kPageAnimScreenFpsBase && id < kPageAnimScreenFpsBase + kAnimScreenMax) {{{nl}"
+    f"                    screenFpsLabel = AnimScreenFpsLabel(id - kPageAnimScreenFpsBase);{nl}"
+    f"                    name = screenFpsLabel.c_str();{nl}"
+    f"                }} else {{{nl}"
+    f"                    name = (id == kPageAudioOutputCycle){nl}"
+    f"                               ? AudioOutputLabel(std::clamp(WhShim_GetSettingInt(L\"audio.hwOutputTarget\", 0), 0, 3)){nl}"
+    f"                           : (id == kPageAnimOpenCycle){nl}"
+    f"                               ? AnimOpenLabel(std::clamp(WhShim_GetSettingInt(L\"anim.openStyle\", 1), 0, 6)){nl}"
+    f"                           : (id == kPageAnimMinCycle){nl}"
+    f"                               ? AnimMinLabel(std::clamp(WhShim_GetSettingInt(L\"anim.minStyle\", 3), 0, 5)){nl}"
+    f"                           : (id == kPageAnimCloseCycle){nl}"
+    f"                               ? AnimCloseLabel(std::clamp(WhShim_GetSettingInt(L\"anim.closeStyle\", 1), 0, 7)){nl}"
+    f"                               : StandaloneDockText(L\"Restore defaults\",{nl}"
+    f"                                                    L\"\\u6062\\u590d\\u9ed8\\u8ba4\\u8bbe\\u7f6e\",{nl}"
+    f"                                                    L\"R\\u00e9initialiser\");{nl}"
+    f"                }}{nl}"
     f"                brush->SetColor(Fg(0.95f));{nl}"
     f"                target->DrawText(name, (UINT32)wcslen(name), m_linkFormat.get(), rect, brush);{nl}"
     f"            }}{nl}"
@@ -2692,6 +2805,9 @@ new_click_windhawk = (
     f"                WhShim_SetSettingInt(L\"anim.closeStyle\", (cur + 1) % 8);{nl}"
     f"                WhShim_NotifyDockSettingsChanged();{nl}"
     f"                StartIslandAnimation();{nl}"
+    f"            }} else if (hit.index >= kPageAnimScreenFpsBase && hit.index < kPageAnimScreenFpsBase + kAnimScreenMax) {{{nl}"
+    f"                CycleAnimScreenFps(hit.index - kPageAnimScreenFpsBase);{nl}"
+    f"                StartIslandAnimation();{nl}"
     f"            }} else if (hit.index == kPageCopyLogs) {{"
 )
 text = replace_exact(text, old_click_windhawk, new_click_windhawk, "Dock_ClickActions")
@@ -2763,6 +2879,103 @@ _dock_helpers = r'''    static inline int g_dockScreenCount = -1;
     static inline int DockSliderCount() {
         EnsureDockSliders();
         return kDockSliderCount + g_dockScreenCount;
+    }
+    static inline int g_animScreenCount = -1;
+    struct AnimScreenStore {
+        WCHAR keys[kAnimScreenMax][64]{};
+        int nativeHz[kAnimScreenMax]{};
+        WCHAR en[kAnimScreenMax][128]{};
+        WCHAR zh[kAnimScreenMax][128]{};
+        WCHAR fr[kAnimScreenMax][128]{};
+        WCHAR descEn[kAnimScreenMax][256]{};
+        WCHAR descZh[kAnimScreenMax][256]{};
+        WCHAR descFr[kAnimScreenMax][256]{};
+    };
+    static inline AnimScreenStore& AnimScreens() {
+        static AnimScreenStore store{};
+        return store;
+    }
+    struct AnimScreenMon { int num; int w; int h; int hz; std::wstring id; };
+    static inline void EnsureAnimScreens() {
+        if (g_animScreenCount >= 0) return;
+        g_animScreenCount = 0;
+        std::vector<AnimScreenMon> mons;
+        EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR mon, HDC, LPRECT, LPARAM lp) -> BOOL {
+            auto* list = reinterpret_cast<std::vector<AnimScreenMon>*>(lp);
+            MONITORINFOEXW mi{};
+            mi.cbSize = sizeof(mi);
+            if (!GetMonitorInfoW(mon, &mi)) return TRUE;
+            std::wstring dev = mi.szDevice;
+            size_t slash = dev.find_last_of(L"\\/");
+            std::wstring id = slash == std::wstring::npos ? dev : dev.substr(slash + 1);
+            int num = (int)list->size() + 1;
+            if (id.size() > 7 && id.compare(0, 7, L"DISPLAY") == 0) {
+                int parsed = 0;
+                for (const WCHAR* p = id.c_str() + 7; *p >= L'0' && *p <= L'9'; p++) {
+                    parsed = parsed * 10 + (*p - L'0');
+                }
+                if (parsed > 0) num = parsed;
+            }
+            int hz = 60;
+            DEVMODEW dm{};
+            dm.dmSize = sizeof(dm);
+            if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) &&
+                dm.dmDisplayFrequency >= 15 && dm.dmDisplayFrequency <= 480) {
+                hz = (int)dm.dmDisplayFrequency;
+            }
+            list->push_back({num, (int)(mi.rcMonitor.right - mi.rcMonitor.left),
+                             (int)(mi.rcMonitor.bottom - mi.rcMonitor.top), hz, id});
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&mons));
+        std::sort(mons.begin(), mons.end(), [](const AnimScreenMon& a, const AnimScreenMon& b) {
+            return a.num < b.num;
+        });
+        AnimScreenStore& store = AnimScreens();
+        const int count = std::min<int>((int)mons.size(), kAnimScreenMax);
+        for (int i = 0; i < count; i++) {
+            const auto& m = mons[i];
+            wsprintfW(store.keys[i], L"anim.frameRateHz.%s", m.id.c_str());
+            store.nativeHz[i] = m.hz;
+            wsprintfW(store.en[i], L"Screen %d refresh rate (%dx%d \u00B7 %dHz)", m.num, m.w, m.h, m.hz);
+            wsprintfW(store.zh[i], L"\u5c4f\u5e55 %d \u52a8\u753b\u5237\u65b0\u7387 (%dx%d \u00B7 %dHz)", m.num, m.w, m.h, m.hz);
+            wsprintfW(store.fr[i], L"Fr\u00e9quence \u00e9cran %d (%dx%d \u00B7 %dHz)", m.num, m.w, m.h, m.hz);
+            wsprintfW(store.descEn[i], L"Click to cycle Island, Dock, Window Animations & Volume OSD refresh rate on screen %d: Default, Screen (%dHz), 144, 120, 90, 60 or 30 FPS.", m.num, m.hz);
+            wsprintfW(store.descZh[i], L"\u70b9\u51fb\u5207\u6362\u5c4f\u5e55 %d \u4e0a\u7684\u52a8\u753b\u5237\u65b0\u7387\uff08\u7075\u52a8\u5c9b / Dock / \u7a97\u53e3\u52a8\u753b / \u97f3\u91cf\u5f39\u7a97\uff09\uff1a\u8ddf\u968f\u9ed8\u8ba4 / \u5c4f\u5e55 (%dHz) / 144 / 120 / 90 / 60 / 30 FPS\u3002", m.num, m.hz);
+            wsprintfW(store.descFr[i], L"Cliquez pour choisir la fr\u00e9quence des animations sur l'\u00e9cran %d (Island, Dock, Fen\u00eatres & Volume) : D\u00e9faut, \u00c9cran (%dHz), 144, 120, 90, 60 ou 30 FPS.", m.num, m.hz);
+        }
+        g_animScreenCount = count;
+    }
+    static inline std::wstring AnimScreenFpsLabel(int idx) {
+        EnsureAnimScreens();
+        if (idx < 0 || idx >= g_animScreenCount) return L"Default";
+        AnimScreenStore& store = AnimScreens();
+        const int val = WhShim_GetSettingInt(store.keys[idx], -1);
+        if (val == 0) {
+            WCHAR buf[64]{};
+            wsprintfW(buf, L"%s (%dHz)", StandaloneDockText(L"Screen", L"\u5c4f\u5e55", L"\u00c9cran"), store.nativeHz[idx]);
+            return buf;
+        }
+        if (val >= 15 && val <= 480) {
+            return std::to_wstring(val) + L" FPS";
+        }
+        return StandaloneDockText(L"Default", L"\u8ddf\u968f\u9ed8\u8ba4", L"D\u00e9faut");
+    }
+    static inline void CycleAnimScreenFps(int idx) {
+        EnsureAnimScreens();
+        if (idx < 0 || idx >= g_animScreenCount) return;
+        static constexpr int kCycle[] = {-1, 0, 144, 120, 90, 60, 30};
+        AnimScreenStore& store = AnimScreens();
+        const int cur = WhShim_GetSettingInt(store.keys[idx], -1);
+        int pos = 0;
+        for (int i = 0; i < (int)std::size(kCycle); i++) {
+            if (kCycle[i] == cur) {
+                pos = i;
+                break;
+            }
+        }
+        const int nextVal = kCycle[(pos + 1) % (int)std::size(kCycle)];
+        WhShim_SetSettingInt(store.keys[idx], nextVal);
+        WhShim_NotifyDockSettingsChanged();
     }
 '''
 text = replace_exact(
@@ -2843,6 +3056,7 @@ text = replace_exact(
     "                {(SettingKind)spec.kind, spec.value, spec.section});" + nl +
     "        }",
     "        EnsureDockSliders();" + nl +
+    "        EnsureAnimScreens();" + nl +
     "        for (const auto& spec : kSpecs) {" + nl +
     "            if ((SettingKind)spec.kind == SettingKind::Dock &&" + nl +
     "                spec.value == 200) {" + nl +
@@ -2858,6 +3072,14 @@ text = replace_exact(
     "            }" + nl +
     "            m_settings.push_back(" + nl +
     "                {(SettingKind)spec.kind, spec.value, spec.section});" + nl +
+    "            if ((SettingKind)spec.kind == SettingKind::Choice &&" + nl +
+    "                spec.value == kChoiceFrameRate) {" + nl +
+    "                for (int ai = 0; ai < g_animScreenCount; ai++) {" + nl +
+    "                    m_settings.push_back({SettingKind::Dock," + nl +
+    "                                          kAnimScreenValueBase + ai," + nl +
+    "                                          kSectionAnimations});" + nl +
+    "                }" + nl +
+    "            }" + nl +
     "        }",
     "Dock_InsertScreenSpecs"
 )
@@ -3530,6 +3752,177 @@ int StandaloneIslandGetTrayIconCount() {{
 }}
 """
 
+# Unified animation refresh rate choices (Screen / 144 / 120 / 90 / 60 / 30 FPS)
+text = replace_exact(
+    text,
+    "constexpr int kFrameRates[] = {0, 90, 60, 30};",
+    "constexpr int kFrameRates[] = {0, 144, 120, 90, 60, 30};" + nl +
+    "inline int FrameRateIndexFromHz(int hz) {" + nl +
+    "    if (hz == 0) return 0;" + nl +
+    "    if (hz == 144) return 1;" + nl +
+    "    if (hz == 120) return 2;" + nl +
+    "    if (hz == 90) return 3;" + nl +
+    "    if (hz == 30) return 5;" + nl +
+    "    return 4; // default 60 FPS" + nl +
+    "}",
+    "FrameRate_Array"
+)
+text = replace_exact(
+    text,
+    "return 1 + choice.on + choice.level * 2 + choice.rate * 8 +" + nl +
+    "           choice.speed * 32;",
+    "return 1 + choice.on + choice.level * 2 + std::clamp(choice.rate, 0, 3) * 8 +" + nl +
+    "           choice.speed * 32;",
+    "FrameRate_EncodeSafe"
+)
+text = replace_exact(
+    text,
+    "    choice.rate = std::clamp(choice.rate, 0, 3);",
+    "    choice.rate = std::clamp(choice.rate, 0, (int)std::size(kFrameRates) - 1);",
+    "FrameRate_ApplyClamp"
+)
+text = replace_exact(
+    text,
+    "    ApplyAnimationChoice(DecodeAnimations(island));",
+    "    AnimationChoice decoded = DecodeAnimations(island);" + nl +
+    "    decoded.rate = FrameRateIndexFromHz(WhShim_GetSettingInt(L\"anim.frameRateHz\", 60));" + nl +
+    "    ApplyAnimationChoice(decoded);",
+    "FrameRate_LoadFromShim"
+)
+text = replace_exact(
+    text,
+    "    if (keep) {" + nl +
+    "        StoreProfileInt(L\"animationsIsland\"," + nl +
+    "                        EncodeAnimations(g_animationChoice));" + nl +
+    "    }",
+    "    if (keep) {" + nl +
+    "        StoreProfileInt(L\"animationsIsland\"," + nl +
+    "                        EncodeAnimations(g_animationChoice));" + nl +
+    "        WhShim_SetSettingInt(L\"anim.frameRateHz\", kFrameRates[g_animationChoice.rate]);" + nl +
+    "        WhShim_NotifyDockSettingsChanged();" + nl +
+    "    }",
+    "FrameRate_SaveAndNotify"
+)
+text = replace_exact(
+    text,
+    "        case kChoiceFrameRate:" + nl +
+    "        case kChoiceDateOrder:",
+    "        case kChoiceFrameRate:" + nl +
+    "            return (int)std::size(kFrameRates);" + nl +
+    "        case kChoiceDateOrder:",
+    "FrameRate_ChoiceCount"
+)
+text = replace_exact(
+    text,
+    "        {SettingKind::Choice, kChoiceFrameRate," + nl +
+    "         L\"Smoothness of the animations, matching the screen or a fixed rate\"," + nl +
+    "         L\"Fluidez das animações, igual à tela ou em uma taxa fixa\"},",
+    "        {SettingKind::Choice, kChoiceFrameRate," + nl +
+    "         L\"Default refresh rate for all animations (Island, Dock, Window Animations & Volume OSD); can be overridden per screen below\"," + nl +
+    "         L\"Taxa de atualização padrão de todas as animações (Ilha, Dock, Janelas e Volume); pode ser ajustada por tela abaixo\"},",
+    "FrameRate_Description"
+)
+
+# Per-monitor Island frame pacing
+text = replace_exact(
+    text,
+    "    bool Animating() const { return m_animating; }",
+    "    bool Animating() const { return m_animating; }" + nl +
+    "    double EffectiveFrameRate() const {" + nl +
+    "        return WhShim_GetMonitorEffectiveHz(CurrentMonitor());" + nl +
+    "    }" + nl +
+    "    bool IsFrameDue(double now, double effectiveHz) const {" + nl +
+    "        if (m_freshStart) return true;" + nl +
+    "        const double minInterval = 1.0 / std::max(15.0, effectiveHz);" + nl +
+    "        const double tol = std::min(0.0015, minInterval * 0.25);" + nl +
+    "        return (now - m_lastFrame) >= (minInterval - tol);" + nl +
+    "    }",
+    "Island_PerMonitorFpsMethods"
+)
+text = replace_exact(
+    text,
+    "    const int limit = g_frameRateLimit.load(std::memory_order_relaxed);" + nl +
+    "    const double longest =" + nl +
+    "        m_freshStart ? 0.008 : std::max(0.025, limit ? 1.5 / limit : 0.0);",
+    "    const double effHz = EffectiveFrameRate();" + nl +
+    "    const double longest =" + nl +
+    "        m_freshStart ? 0.008 : std::max(0.025, 1.5 / std::max(15.0, effHz));",
+    "Island_AnimationFrame_PerMonitor"
+)
+text = replace_exact(
+    text,
+    "void RunIslandFrames();",
+    "double RunIslandFrames();",
+    "RunIslandFrames_Decl_PerMonitor"
+)
+text = replace_exact(
+    text,
+    "void RunIslandFrames() {" + nl +
+    "    for (Island* island : std::vector<Island*>(g_islands)) {" + nl +
+    "        if (island->Animating()) {" + nl +
+    "            IslandScope scope(island);" + nl +
+    "            island->AnimationFrame();" + nl +
+    "        }" + nl +
+    "    }" + nl +
+    "}",
+    "double RunIslandFrames() {" + nl +
+    "    const double now = NowSeconds();" + nl +
+    "    double maxHz = 0.0;" + nl +
+    "    for (Island* island : std::vector<Island*>(g_islands)) {" + nl +
+    "        if (!island->Animating()) {" + nl +
+    "            continue;" + nl +
+    "        }" + nl +
+    "        const double effHz = island->EffectiveFrameRate();" + nl +
+    "        if (effHz > maxHz) {" + nl +
+    "            maxHz = effHz;" + nl +
+    "        }" + nl +
+    "        if (!island->IsFrameDue(now, effHz)) {" + nl +
+    "            continue;" + nl +
+    "        }" + nl +
+    "        IslandScope scope(island);" + nl +
+    "        island->AnimationFrame();" + nl +
+    "    }" + nl +
+    "    return maxHz;" + nl +
+    "}",
+    "RunIslandFrames_PerMonitor"
+)
+text = replace_exact(
+    text,
+    "                    RunIslandFrames();" + nl +
+    "                    WaitForAnimationFrame(frames);",
+    "                    const double activeHz = RunIslandFrames();" + nl +
+    "                    WaitForAnimationFrame(frames, activeHz);",
+    "IslandThreadProc_PerMonitorWait"
+)
+text = replace_exact(
+    text,
+    "        ClipSlideStep(hWnd, nullptr);" + nl +
+    "        if (t >= 1) {" + nl +
+    "            break;" + nl +
+    "        }" + nl +
+    "        WaitForAnimationFrame(frames);",
+    "        ClipSlideStep(hWnd, nullptr);" + nl +
+    "        if (t >= 1) {" + nl +
+    "            break;" + nl +
+    "        }" + nl +
+    "        WaitForAnimationFrame(frames, WhShim_GetMonitorEffectiveHz(MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST)));",
+    "SlideTaskbar_PerMonitorWait"
+)
+text = replace_exact(
+    text,
+    "            if (t >= 1) {" + nl +
+    "                break;" + nl +
+    "            }" + nl +
+    "            WaitForAnimationFrame(timer);",
+    "            if (t >= 1) {" + nl +
+    "                break;" + nl +
+    "            }" + nl +
+    "            WaitForAnimationFrame(timer, WhShim_GetMonitorEffectiveHz(MonitorFromRect(&change->monitor, MONITOR_DEFAULTTONEAREST)));",
+    "WallpaperTransition_PerMonitorWait"
+)
+
+idx = text.find(marker)
+assert idx != -1, "Could not find Windhawk tool-mod launcher block"
 text = text[:idx] + standalone_tail
 
 with open(DST, "w", encoding="utf-8") as f:
