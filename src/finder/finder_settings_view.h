@@ -87,7 +87,7 @@ private:
     D2D1_RECT_F m_viewSegRects[3]{};
 
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2d;
-    ID2D1RenderTarget* m_lastRt = nullptr;
+    uint64_t m_lastRtGen = 0;
     Microsoft::WRL::ComPtr<IDWriteFactory> m_dw;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_fontPageTitle;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_fontCardTitle;

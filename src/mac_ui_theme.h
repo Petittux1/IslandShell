@@ -9,6 +9,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -159,21 +160,12 @@ class MacGlassSurface {
 public:
     ~MacGlassSurface() { Release(); }
 
+    uint64_t RenderTargetGen() const { return m_rtGen; }
+
     void Release() {
         m_rt.Reset();
-        if (m_dc) {
-            if (m_oldBmp) SelectObject(m_dc, m_oldBmp);
-            DeleteDC(m_dc);
-            m_dc = nullptr;
-        }
-        if (m_bmp) {
-            DeleteObject(m_bmp);
-            m_bmp = nullptr;
-        }
-        m_oldBmp = nullptr;
-        m_bits = nullptr;
-        m_w = 0;
-        m_h = 0;
+        m_rtGen = 0;
+        ReleaseBitmapOnly();
     }
 
     ID2D1DCRenderTarget* Begin(ID2D1Factory* factory, int pxW, int pxH, float dpiScale) {
@@ -181,6 +173,7 @@ public:
         RECT bindRc{0, 0, pxW, pxH};
         if (FAILED(m_rt->BindDC(m_dc, &bindRc))) {
             m_rt.Reset();
+            m_rtGen = 0;
             return nullptr;
         }
         m_rt->BeginDraw();
@@ -197,6 +190,7 @@ public:
         RECT bindRc{0, 0, pxW, pxH};
         if (FAILED(m_rt->BindDC(m_dc, &bindRc))) {
             m_rt.Reset();
+            m_rtGen = 0;
             return nullptr;
         }
         m_rt->BeginDraw();
@@ -206,8 +200,9 @@ public:
     bool EndOnly() {
         if (!m_rt) return false;
         HRESULT hr = m_rt->EndDraw();
-        if (hr == D2DERR_RECREATE_TARGET) {
+        if (FAILED(hr)) {
             m_rt.Reset();
+            m_rtGen = 0;
             return false;
         }
         return true;
@@ -216,8 +211,9 @@ public:
     bool EndAndBlit(HDC dstDc) {
         if (!m_rt || !m_dc || !dstDc) return false;
         HRESULT hr = m_rt->EndDraw();
-        if (hr == D2DERR_RECREATE_TARGET) {
+        if (FAILED(hr)) {
             m_rt.Reset();
+            m_rtGen = 0;
             return false;
         }
         BitBlt(dstDc, 0, 0, m_w, m_h, m_dc, 0, 0, SRCCOPY);
@@ -225,10 +221,26 @@ public:
     }
 
 private:
+    void ReleaseBitmapOnly() {
+        if (m_dc) {
+            if (m_oldBmp) SelectObject(m_dc, m_oldBmp);
+            DeleteDC(m_dc);
+            m_dc = nullptr;
+        }
+        if (m_bmp) {
+            DeleteObject(m_bmp);
+            m_bmp = nullptr;
+        }
+        m_oldBmp = nullptr;
+        m_bits = nullptr;
+        m_w = 0;
+        m_h = 0;
+    }
+
     bool EnsureSurface(ID2D1Factory* factory, int pxW, int pxH, float dpiScale) {
         if (!factory || pxW <= 0 || pxH <= 0) return false;
         if (pxW != m_w || pxH != m_h || !m_dc || !m_bmp || !m_bits) {
-            Release();
+            ReleaseBitmapOnly();
             HDC screen = GetDC(nullptr);
             m_dc = CreateCompatibleDC(screen);
             ReleaseDC(nullptr, screen);
@@ -244,7 +256,7 @@ private:
             void* bits = nullptr;
             m_bmp = CreateDIBSection(m_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
             if (!m_bmp || !bits) {
-                Release();
+                ReleaseBitmapOnly();
                 return false;
             }
             m_bits = bits;
@@ -259,8 +271,11 @@ private:
                 D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
                 96.0f * dpiScale, 96.0f * dpiScale);
             if (FAILED(factory->CreateDCRenderTarget(&props, &m_rt)) || !m_rt) {
+                m_rtGen = 0;
                 return false;
             }
+            static std::atomic<uint64_t> s_nextRtGen{1};
+            m_rtGen = s_nextRtGen.fetch_add(1, std::memory_order_relaxed);
         } else {
             m_rt->SetDpi(96.0f * dpiScale, 96.0f * dpiScale);
         }
@@ -268,6 +283,7 @@ private:
     }
 
     Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> m_rt;
+    uint64_t m_rtGen = 0;
     HDC m_dc = nullptr;
     HBITMAP m_bmp = nullptr;
     HBITMAP m_oldBmp = nullptr;

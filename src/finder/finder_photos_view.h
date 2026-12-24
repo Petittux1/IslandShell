@@ -92,6 +92,8 @@ private:
         std::vector<uint8_t> bgra;
         int pxW = 0;
         int pxH = 0;
+        int targetEdge = 0;
+        bool atFullRes = false;
     };
 
     struct CachedThumb {
@@ -99,6 +101,8 @@ private:
         Microsoft::WRL::ComPtr<ID2D1Bitmap> bmp;
         int pxW = 0;
         int pxH = 0;
+        int targetEdge = 0;
+        bool atFullRes = false;
         std::list<std::wstring>::iterator lruIt;
     };
 
@@ -153,12 +157,14 @@ private:
 
     std::mutex m_thumbMu;
     std::vector<ThumbResult> m_pendingThumbs;
-    std::unordered_set<std::wstring> m_inFlightThumbs;
+    std::unordered_map<std::wstring, uint64_t> m_inFlightThumbs;
+    std::unordered_map<std::wstring, int> m_failCount;
     std::list<std::wstring> m_lruList;
     std::unordered_map<std::wstring, CachedThumb> m_thumbCache;
+    size_t m_thumbCacheBytes = 0;
 
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2d;
-    ID2D1RenderTarget* m_lastRt = nullptr;
+    uint64_t m_lastRtGen = 0;
     Microsoft::WRL::ComPtr<IDWriteFactory> m_dw;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_fontHdr;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_fontLabel;

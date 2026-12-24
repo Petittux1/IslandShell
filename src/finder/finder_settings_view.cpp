@@ -120,7 +120,7 @@ void FinderSettingsView::EnsureD2D() {
 }
 
 void FinderSettingsView::DiscardD2D() {
-    m_lastRt = nullptr;
+    m_lastRtGen = 0;
     m_spectrumBmp.Reset();
     m_cachedPadLight = -1.0f;
     m_surface.Release();
@@ -270,10 +270,11 @@ void FinderSettingsView::Paint(HDC targetDc) {
     ID2D1DCRenderTarget* rt = m_surface.Begin(m_d2d.Get(), pxW, pxH, m_dpiScale);
     if (!rt) return;
 
-    if (rt != m_lastRt) {
+    const uint64_t rtGen = m_surface.RenderTargetGen();
+    if (rtGen != m_lastRtGen) {
         m_spectrumBmp.Reset();
         m_cachedPadLight = -1.0f;
-        m_lastRt = rt;
+        m_lastRtGen = rtGen;
     }
 
     ComPtr<ID2D1SolidColorBrush> br;

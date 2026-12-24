@@ -22,7 +22,15 @@ constexpr UINT WM_APP_PV_ASPECT = WM_APP + 21;
 constexpr UINT WM_APP_PV_THUMB = WM_APP + 22;
 constexpr UINT_PTR kScrollTimerId = 1;
 constexpr UINT_PTR kScrubHideTimerId = 2;
-constexpr size_t kMaxCachedThumbs = 140;
+constexpr size_t kMaxCachedThumbs = 300;
+constexpr size_t kMaxThumbCacheBytes = 96ULL * 1024 * 1024;
+
+int QuantizeThumbEdge(int rawPx) {
+    if (rawPx <= 256) return 256;
+    if (rawPx <= 384) return 384;
+    if (rawPx <= 512) return 512;
+    return 720;
+}
 
 constexpr float kPadX = 14.0f;
 constexpr float kGap = 6.0f;
@@ -79,9 +87,11 @@ uint32_t ExtractYearMonth(const FILETIME& ft) {
 }
 
 bool DecodeImageThumbWic(IWICImagingFactory* wic, const std::wstring& path,
-                         int targetW, std::vector<uint8_t>& outBgra, int& outW, int& outH) {
+                         int targetW, std::vector<uint8_t>& outBgra, int& outW, int& outH,
+                         bool& outAtFullRes) {
     outBgra.clear();
     outW = outH = 0;
+    outAtFullRes = false;
     if (!wic) return false;
     ComPtr<IWICBitmapDecoder> dec;
     if (FAILED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
@@ -93,7 +103,7 @@ bool DecodeImageThumbWic(IWICImagingFactory* wic, const std::wstring& path,
     UINT w = 0, h = 0;
     if (FAILED(frame->GetSize(&w, &h)) || w == 0 || h == 0) return false;
 
-    int maxEdge = std::clamp(targetW, 180, 420);
+    int maxEdge = std::clamp(targetW, 256, 720);
     UINT tw = w, th = h;
     if (static_cast<int>(w) > maxEdge || static_cast<int>(h) > maxEdge) {
         double scale = static_cast<double>(maxEdge) / static_cast<double>(std::max(w, h));
@@ -109,6 +119,7 @@ bool DecodeImageThumbWic(IWICImagingFactory* wic, const std::wstring& path,
     } else {
         tw = w; th = h;
     }
+    outAtFullRes = (tw == w && th == h);
 
     ComPtr<IWICFormatConverter> conv;
     if (FAILED(wic->CreateFormatConverter(&conv)) || !conv) return false;
@@ -124,14 +135,21 @@ bool DecodeImageThumbWic(IWICImagingFactory* wic, const std::wstring& path,
     return SUCCEEDED(conv->CopyPixels(nullptr, stride, static_cast<UINT>(outBgra.size()), outBgra.data()));
 }
 
-bool DecodeShellThumb(const std::wstring& path, int targetPx, std::vector<uint8_t>& outBgra, int& outW, int& outH) {
+bool DecodeShellThumb(const std::wstring& path, int targetPx, std::vector<uint8_t>& outBgra,
+                      int& outW, int& outH, bool& outAtFullRes) {
     outBgra.clear();
     outW = outH = 0;
+    outAtFullRes = false;
+    targetPx = std::clamp(targetPx, 256, 512);
     ComPtr<IShellItemImageFactory> fac;
     if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&fac))) || !fac) return false;
     HBITMAP hb = nullptr;
     SIZE sz{targetPx, targetPx};
-    if (FAILED(fac->GetImage(sz, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK, &hb)) || !hb) return false;
+    if (FAILED(fac->GetImage(sz, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK, &hb)) || !hb) {
+        if (FAILED(fac->GetImage(sz, SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK, &hb)) || !hb) {
+            return false;
+        }
+    }
 
     BITMAP bm{};
     bool ok = false;
@@ -150,13 +168,9 @@ bool DecodeShellThumb(const std::wstring& path, int targetPx, std::vector<uint8_
         ok = GetDIBits(hdc, hb, 0, static_cast<UINT>(outH), outBgra.data(), &bmi, DIB_RGB_COLORS) > 0;
         ReleaseDC(nullptr, hdc);
         if (ok) {
-            bool anyA = false;
-            for (size_t i = 3; i < outBgra.size(); i += 4) {
-                if (outBgra[i] != 0) { anyA = true; break; }
-            }
-            if (!anyA) {
-                for (size_t i = 3; i < outBgra.size(); i += 4) outBgra[i] = 255;
-            }
+            // Force opaque alpha so shell/video thumbnails never render transparent under PBGRA
+            for (size_t i = 3; i < outBgra.size(); i += 4) outBgra[i] = 255;
+            outAtFullRes = (std::max(outW, outH) < targetPx - 16);
         }
     }
     DeleteObject(hb);
@@ -267,6 +281,7 @@ void PhotosViewControl::SetItems(const std::vector<FinderItem>& allItems,
         std::lock_guard<std::mutex> lock(m_thumbMu);
         m_inFlightThumbs.clear();
         m_pendingThumbs.clear();
+        m_failCount.clear();
     }
 
     for (int idx : visibleIndices) {
@@ -478,25 +493,30 @@ void PhotosViewControl::QueueViewportThumbs(float viewW, float viewH) {
     std::vector<Want> wants;
     const float topBound = m_scrollY - 500.0f;
     const float botBound = m_scrollY + viewH + 800.0f;
-    int colPx = std::max(180, macui::DipToPx((viewW - kPadX * 2.0f) / std::max(2, m_cols), m_dpiScale));
 
+    uint64_t myGen = m_gen.load(std::memory_order_acquire);
     {
         std::lock_guard<std::mutex> lock(m_thumbMu);
         for (const auto& t : m_tiles) {
             if (t.rect.bottom < topBound || t.rect.top > botBound) continue;
-            if (m_thumbCache.find(t.item.fullPath) != m_thumbCache.end()) continue;
+            int rawPx = macui::DipToPx(
+                std::max(t.rect.right - t.rect.left, t.rect.bottom - t.rect.top), m_dpiScale);
+            int wantEdge = QuantizeThumbEdge(rawPx);
+            if (auto cit = m_thumbCache.find(t.item.fullPath); cit != m_thumbCache.end()) {
+                if (cit->second.targetEdge >= wantEdge || cit->second.atFullRes) continue;
+            }
             if (m_inFlightThumbs.find(t.item.fullPath) != m_inFlightThumbs.end()) continue;
-            m_inFlightThumbs.insert(t.item.fullPath);
-            wants.push_back({t.item.fullPath, t.isVideo, colPx});
+            if (auto fit = m_failCount.find(t.item.fullPath); fit != m_failCount.end() && fit->second >= 2) continue;
+            m_inFlightThumbs[t.item.fullPath] = myGen;
+            wants.push_back({t.item.fullPath, t.isVideo, wantEdge});
             if (wants.size() >= 28) break;
         }
     }
     if (wants.empty()) return;
 
-    uint64_t myGen = m_gen.load(std::memory_order_acquire);
     HWND notify = m_hwnd;
     std::thread([this, myGen, notify, wants = std::move(wants)]() {
-        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         ComPtr<IWICImagingFactory> wic;
         CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
         for (const auto& w : wants) {
@@ -504,13 +524,16 @@ void PhotosViewControl::QueueViewportThumbs(float viewW, float viewH) {
             ThumbResult res;
             res.gen = myGen;
             res.path = w.path;
+            res.targetEdge = w.pxW;
             bool ok = false;
+            bool atFullRes = false;
             if (!w.isVideo) {
-                ok = DecodeImageThumbWic(wic.Get(), w.path, w.pxW, res.bgra, res.pxW, res.pxH);
+                ok = DecodeImageThumbWic(wic.Get(), w.path, w.pxW, res.bgra, res.pxW, res.pxH, atFullRes);
             }
             if (!ok) {
-                ok = DecodeShellThumb(w.path, std::min(w.pxW, 384), res.bgra, res.pxW, res.pxH);
+                ok = DecodeShellThumb(w.path, w.pxW, res.bgra, res.pxW, res.pxH, atFullRes);
             }
+            res.atFullRes = atFullRes;
             if (ok && m_gen.load(std::memory_order_acquire) == myGen) {
                 {
                     std::lock_guard<std::mutex> lock(m_thumbMu);
@@ -519,7 +542,12 @@ void PhotosViewControl::QueueViewportThumbs(float viewW, float viewH) {
                 if (IsWindow(notify)) PostMessageW(notify, WM_APP_PV_THUMB, 0, 0);
             } else {
                 std::lock_guard<std::mutex> lock(m_thumbMu);
-                m_inFlightThumbs.erase(w.path);
+                if (auto it = m_inFlightThumbs.find(w.path); it != m_inFlightThumbs.end() && it->second == myGen) {
+                    m_inFlightThumbs.erase(it);
+                }
+                if (m_gen.load(std::memory_order_acquire) == myGen) {
+                    m_failCount[w.path]++;
+                }
             }
         }
         CoUninitialize();
@@ -527,9 +555,15 @@ void PhotosViewControl::QueueViewportThumbs(float viewW, float viewH) {
 }
 
 void PhotosViewControl::EvictLruIfNeeded() {
-    while (m_thumbCache.size() > kMaxCachedThumbs && !m_lruList.empty()) {
+    while ((m_thumbCache.size() > kMaxCachedThumbs ||
+            (m_thumbCacheBytes > kMaxThumbCacheBytes && m_thumbCache.size() > 40)) &&
+           !m_lruList.empty()) {
         const std::wstring& oldest = m_lruList.back();
-        m_thumbCache.erase(oldest);
+        if (auto it = m_thumbCache.find(oldest); it != m_thumbCache.end()) {
+            const size_t bytes = it->second.bgra.size();
+            m_thumbCacheBytes = (m_thumbCacheBytes >= bytes) ? (m_thumbCacheBytes - bytes) : 0;
+            m_thumbCache.erase(it);
+        }
         m_lruList.pop_back();
     }
 }
@@ -546,22 +580,44 @@ void PhotosViewControl::ApplyThumbUpdates() {
     for (auto& res : batch) {
         if (res.gen != curGen || res.bgra.empty() || res.pxW <= 0 || res.pxH <= 0) {
             std::lock_guard<std::mutex> lock(m_thumbMu);
-            m_inFlightThumbs.erase(res.path);
+            if (auto fit = m_inFlightThumbs.find(res.path); fit != m_inFlightThumbs.end() && fit->second == res.gen) {
+                m_inFlightThumbs.erase(fit);
+            }
             continue;
         }
         auto it = m_thumbCache.find(res.path);
         if (it != m_thumbCache.end()) {
-            m_lruList.erase(it->second.lruIt);
+            if (res.targetEdge >= it->second.targetEdge) {
+                const size_t oldBytes = it->second.bgra.size();
+                m_thumbCacheBytes = (m_thumbCacheBytes >= oldBytes) ? (m_thumbCacheBytes - oldBytes) : 0;
+                m_lruList.erase(it->second.lruIt);
+                m_lruList.push_front(res.path);
+                it->second.bgra = std::move(res.bgra);
+                it->second.bmp.Reset();
+                it->second.pxW = res.pxW;
+                it->second.pxH = res.pxH;
+                it->second.targetEdge = res.targetEdge;
+                it->second.atFullRes = res.atFullRes;
+                it->second.lruIt = m_lruList.begin();
+                m_thumbCacheBytes += it->second.bgra.size();
+            }
+        } else {
+            m_lruList.push_front(res.path);
+            CachedThumb ct;
+            ct.bgra = std::move(res.bgra);
+            ct.pxW = res.pxW;
+            ct.pxH = res.pxH;
+            ct.targetEdge = res.targetEdge;
+            ct.atFullRes = res.atFullRes;
+            ct.lruIt = m_lruList.begin();
+            m_thumbCacheBytes += ct.bgra.size();
+            m_thumbCache[res.path] = std::move(ct);
         }
-        m_lruList.push_front(res.path);
-        CachedThumb ct;
-        ct.bgra = std::move(res.bgra);
-        ct.pxW = res.pxW;
-        ct.pxH = res.pxH;
-        ct.lruIt = m_lruList.begin();
-        m_thumbCache[res.path] = std::move(ct);
         std::lock_guard<std::mutex> lock(m_thumbMu);
-        m_inFlightThumbs.erase(res.path);
+        if (auto fit = m_inFlightThumbs.find(res.path); fit != m_inFlightThumbs.end() && fit->second == res.gen) {
+            m_inFlightThumbs.erase(fit);
+        }
+        m_failCount.erase(res.path);
     }
     EvictLruIfNeeded();
     if (m_hwnd && IsWindow(m_hwnd)) {
@@ -591,7 +647,7 @@ void PhotosViewControl::EnsureD2D() {
 }
 
 void PhotosViewControl::DiscardD2D() {
-    m_lastRt = nullptr;
+    m_lastRtGen = 0;
     for (auto& kv : m_thumbCache) {
         kv.second.bmp.Reset();
     }
@@ -624,13 +680,14 @@ void PhotosViewControl::Paint(HDC targetDc) {
     ID2D1DCRenderTarget* rt = m_surface.Begin(m_d2d.Get(), pxW, pxH, m_dpiScale);
     if (!rt) return;
 
-    if (rt != m_lastRt) {
-        // Render target was created or recreated (resize/maximize/DPI change):
+    const uint64_t rtGen = m_surface.RenderTargetGen();
+    if (rtGen != m_lastRtGen) {
+        // Render target was created or recreated (DPI change / device lost):
         // drop stale GPU bitmaps; CPU bgra pixels stay cached for instant re-upload.
         for (auto& kv : m_thumbCache) {
             kv.second.bmp.Reset();
         }
-        m_lastRt = rt;
+        m_lastRtGen = rtGen;
     }
 
     ComPtr<ID2D1SolidColorBrush> br;
@@ -680,15 +737,18 @@ void PhotosViewControl::Paint(HDC targetDc) {
             bool hov = (i == m_hoverTile);
 
             auto cit = m_thumbCache.find(t.item.fullPath);
-            if (cit != m_thumbCache.end() && !cit->second.bmp && !cit->second.bgra.empty()) {
-                D2D1_BITMAP_PROPERTIES bp{};
-                bp.pixelFormat = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
-                bp.dpiX = 96.0f;
-                bp.dpiY = 96.0f;
-                rt->CreateBitmap(
-                    D2D1::SizeU(static_cast<UINT32>(cit->second.pxW), static_cast<UINT32>(cit->second.pxH)),
-                    cit->second.bgra.data(), static_cast<UINT32>(cit->second.pxW * 4), bp, &cit->second.bmp);
-            }
+            auto ensureBmp = [&](CachedThumb& entry) {
+                if (!entry.bmp && !entry.bgra.empty()) {
+                    D2D1_BITMAP_PROPERTIES bp{};
+                    bp.pixelFormat = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+                    bp.dpiX = 96.0f;
+                    bp.dpiY = 96.0f;
+                    rt->CreateBitmap(
+                        D2D1::SizeU(static_cast<UINT32>(entry.pxW), static_cast<UINT32>(entry.pxH)),
+                        entry.bgra.data(), static_cast<UINT32>(entry.pxW * 4), bp, &entry.bmp);
+                }
+            };
+            if (cit != m_thumbCache.end()) ensureBmp(cit->second);
             if (cit != m_thumbCache.end() && cit->second.bmp) {
                 // Touch LRU
                 m_lruList.splice(m_lruList.begin(), m_lruList, cit->second.lruIt);
@@ -703,9 +763,28 @@ void PhotosViewControl::Paint(HDC targetDc) {
                 float ox = dr.left + (tw - bw * scale) * 0.5f;
                 float oy = dr.top + (th - bh * scale) * 0.5f;
                 ComPtr<ID2D1BitmapBrush> bb;
-                if (SUCCEEDED(rt->CreateBitmapBrush(cit->second.bmp.Get(), &bb)) && bb) {
+                HRESULT bhr = rt->CreateBitmapBrush(cit->second.bmp.Get(), &bb);
+                if (FAILED(bhr) || !bb) {
+                    cit->second.bmp.Reset();
+                    ensureBmp(cit->second);
+                    if (cit->second.bmp) {
+                        bb.Reset();
+                        bhr = rt->CreateBitmapBrush(cit->second.bmp.Get(), &bb);
+                    }
+                }
+                if (SUCCEEDED(bhr) && bb) {
                     bb->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) * D2D1::Matrix3x2F::Translation(ox, oy));
                     rt->FillRoundedRectangle(rr, bb.Get());
+                } else if (cit->second.bmp) {
+                    float srcW = std::min(bw, tw / scale);
+                    float srcH = std::min(bh, th / scale);
+                    float sx0 = (bw - srcW) * 0.5f;
+                    float sy0 = (bh - srcH) * 0.5f;
+                    rt->DrawBitmap(cit->second.bmp.Get(), dr, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                                   D2D1::RectF(sx0, sy0, sx0 + srcW, sy0 + srcH));
+                } else {
+                    br->SetColor(macui::D2DColor(0x1F222C, 0.90f));
+                    rt->FillRoundedRectangle(rr, br.Get());
                 }
             } else {
                 br->SetColor(macui::D2DColor(0x1F222C, 0.90f));
