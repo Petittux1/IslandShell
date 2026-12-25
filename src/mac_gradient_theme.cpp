@@ -22,7 +22,7 @@ namespace {
 
 constexpr PCWSTR kThemePickerClass = L"MacIslandDock_ThemePicker";
 constexpr float kPickerW = 340.0f;
-constexpr float kPickerH = 548.0f;
+constexpr float kPickerH = 614.0f;
 constexpr float kPi = 3.14159265358979323846f;
 
 }  // namespace
@@ -187,6 +187,8 @@ GradientTheme ReadThemeFromDisk() {
             else if (k == "grain") t.grain = ParseFloat(v, t.grain, 0.0f, 0.35f);
             else if (k == "autoAccent") t.autoAccent = (v == "1");
             else if (k == "accentRgb") t.accentRgb = ParseHexRgb(v, t.accentRgb);
+            else if (k == "transparencyEnabled") t.transparencyEnabled = (v == "1");
+            else if (k == "transparency") t.transparency = ParseFloat(v, t.transparency, 0.0f, 1.0f);
         }
         pos = (eol < text.size()) ? (eol + 1) : text.size();
     }
@@ -211,7 +213,9 @@ void WriteThemeToDisk(const GradientTheme& t) {
         "intensity=%.4f\n"
         "grain=%.4f\n"
         "autoAccent=%d\n"
-        "accentRgb=%06X\n",
+        "accentRgb=%06X\n"
+        "transparencyEnabled=%d\n"
+        "transparency=%.4f\n",
         t.enabled ? 1 : 0,
         std::clamp(t.colorCount, 1, 3),
         t.colors[0] & 0xFFFFFF, t.colors[1] & 0xFFFFFF, t.colors[2] & 0xFFFFFF,
@@ -220,7 +224,9 @@ void WriteThemeToDisk(const GradientTheme& t) {
         t.dotLightness[0], t.dotLightness[1], t.dotLightness[2],
         t.angleDeg, t.intensity, t.grain,
         t.autoAccent ? 1 : 0,
-        t.accentRgb & 0xFFFFFF);
+        t.accentRgb & 0xFFFFFF,
+        t.transparencyEnabled ? 1 : 0,
+        std::clamp(t.transparency, 0.0f, 1.0f));
     if (len <= 0) return;
 
     HANDLE hFile = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr,
@@ -274,6 +280,7 @@ struct ThemePickerState {
     int selectedDot = 0;
     int dragMode = 0;  // 0=none, 1=padDot, 2=sliderLight, 3=sliderIntensity, 4=sliderAngle
     bool trackingMouse = false;
+    bool lastAcrylicEnabled = true;
     int hoverId = 0;
     std::function<void(const GradientTheme&)> onLiveChange;
 
@@ -290,6 +297,8 @@ struct ThemePickerState {
     D2D1_RECT_F sldAngleRect{};
     D2D1_RECT_F grainPillRect{};
     D2D1_RECT_F swatchRects[9]{};  // 0 = Auto, 1..8 = fixed colors
+    D2D1_RECT_F transpToggleRect{};
+    D2D1_RECT_F sldTranspRect{};
     D2D1_RECT_F btnResetRect{};
     D2D1_RECT_F btnDoneRect{};
 
@@ -331,6 +340,9 @@ struct ThemePickerState {
             float cx = 34.0f + i * 33.5f;
             swatchRects[i] = D2D1::RectF(cx - 12.0f, sy - 12.0f, cx + 12.0f, sy + 12.0f);
         }
+
+        transpToggleRect = D2D1::RectF(kPickerW - 60.0f, 488.0f, kPickerW - 20.0f, 508.0f);
+        sldTranspRect = D2D1::RectF(20.0f, 532.0f, kPickerW - 20.0f, 550.0f);
 
         btnResetRect = D2D1::RectF(20.0f, kPickerH - 46.0f, 128.0f, kPickerH - 16.0f);
         btnDoneRect = D2D1::RectF(kPickerW - 128.0f, kPickerH - 46.0f, kPickerW - 20.0f, kPickerH - 16.0f);
@@ -388,6 +400,11 @@ struct ThemePickerState {
     }
 
     void NotifyLive(bool persist) {
+        const bool wantAcrylic = theme.transparencyEnabled && theme.transparency > 0.005f;
+        if (hwnd && wantAcrylic != lastAcrylicEnabled) {
+            lastAcrylicEnabled = wantAcrylic;
+            ApplyMacLiquidGlassBackdrop(hwnd, MARGINS{-1, -1, -1, -1}, lastAcrylicEnabled);
+        }
         if (onLiveChange) onLiveChange(theme);
         if (persist) SaveAndBroadcastGradientTheme(theme);
         if (hwnd) InvalidateRect(hwnd, nullptr, FALSE);
@@ -628,6 +645,34 @@ struct ThemePickerState {
                 }
             }
 
+            // Transparency / Acrylic section
+            {
+                br->SetColor(D2DColor(0xC5CCD9, 0.92f));
+                PCWSTR trLbl = maci18n::Pick(lang,
+                                             L"Transparency / Acrylic",
+                                             L"Transparence / Acrylique",
+                                             L"\u900f\u660e\u5ea6 / \u4e9a\u514b\u529b");
+                rt->DrawTextW(trLbl, static_cast<UINT32>(wcslen(trLbl)), fmtLabel.Get(),
+                              D2D1::RectF(20.0f, 486.0f, transpToggleRect.left - 8.0f, 510.0f), br.Get());
+
+                D2D1_ROUNDED_RECT trPill = D2D1::RoundedRect(transpToggleRect, 10.0f, 10.0f);
+                br->SetColor(theme.transparencyEnabled ? accent : D2DColor(0xFFFFFF, 0.16f));
+                rt->FillRoundedRectangle(trPill, br.Get());
+                float tkx = theme.transparencyEnabled ? (transpToggleRect.right - 10.0f) : (transpToggleRect.left + 10.0f);
+                float tky = (transpToggleRect.top + transpToggleRect.bottom) * 0.5f;
+                br->SetColor(D2DColor(0xFFFFFF, 0.98f));
+                rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(tkx, tky), 7.5f, 7.5f), br.Get());
+
+                const int trPct = static_cast<int>(std::clamp(theme.transparency, 0.0f, 1.0f) * 100.0f + 0.5f);
+                const std::wstring trVal = theme.transparencyEnabled
+                    ? (std::to_wstring(trPct) + L"%")
+                    : std::wstring(maci18n::Pick(lang, L"Off", L"Off", L"\u5173"));
+                drawSlider(sldTranspRect,
+                           maci18n::Pick(lang, L"Opacity / Blur", L"Transparence", L"\u900f\u660e\u5ea6"),
+                           theme.transparencyEnabled ? theme.transparency : 0.0f,
+                           trVal);
+            }
+
             // Footer buttons
             drawMiniBtn(btnResetRect, maci18n::Pick(lang, L"Reset", L"R\u00e9initialiser", L"\u91cd\u7f6e"), true, 5);
             {
@@ -648,6 +693,7 @@ struct ThemePickerState {
     int HitId(float x, float y) const {
         if (PtIn(closeRect, x, y)) return 99;
         if (PtIn(toggleRect, x, y)) return 98;
+        if (PtIn(transpToggleRect, x, y)) return 97;
         if (PtIn(btnAddRect, x, y)) return 1;
         if (PtIn(btnRemRect, x, y)) return 2;
         if (PtIn(btnRandRect, x, y)) return 3;
@@ -741,6 +787,15 @@ LRESULT CALLBACK ThemePickerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 st->NotifyLive(false);
                 return 0;
             }
+            if (PtIn(st->sldTranspRect, dx, dy)) {
+                st->dragMode = 5;
+                SetCapture(hwnd);
+                float t = std::clamp((dx - st->sldTranspRect.left) / (st->sldTranspRect.right - st->sldTranspRect.left), 0.0f, 1.0f);
+                st->theme.transparencyEnabled = true;
+                st->theme.transparency = t;
+                st->NotifyLive(false);
+                return 0;
+            }
             return 0;
         }
         case WM_MOUSEMOVE: {
@@ -766,6 +821,12 @@ LRESULT CALLBACK ThemePickerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             } else if (st->dragMode == 4) {
                 float t = std::clamp((dx - st->sldAngleRect.left) / (st->sldAngleRect.right - st->sldAngleRect.left), 0.0f, 1.0f);
                 st->theme.angleDeg = t * 360.0f;
+                st->NotifyLive(false);
+                return 0;
+            } else if (st->dragMode == 5) {
+                float t = std::clamp((dx - st->sldTranspRect.left) / (st->sldTranspRect.right - st->sldTranspRect.left), 0.0f, 1.0f);
+                st->theme.transparencyEnabled = true;
+                st->theme.transparency = t;
                 st->NotifyLive(false);
                 return 0;
             }
@@ -800,6 +861,9 @@ LRESULT CALLBACK ThemePickerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 DestroyWindow(hwnd);
             } else if (id == 98) {
                 st->theme.enabled = !st->theme.enabled;
+                st->NotifyLive(true);
+            } else if (id == 97) {
+                st->theme.transparencyEnabled = !st->theme.transparencyEnabled;
                 st->NotifyLive(true);
             } else if (id == 1 && st->theme.colorCount < 3) {
                 int idx = st->theme.colorCount++;
@@ -978,13 +1042,20 @@ void FillThemeGradientBackdrop(ID2D1RenderTarget* rt,
 
     ComPtr<ID2D1SolidColorBrush> base;
     ThemeSurfacePalette pal = GetThemeSurfacePalette(theme);
-    D2D1_COLOR_F baseCol = isGlassRegion
-        ? D2DColor(0x0B0D12, std::clamp(0.72f * surfaceAlphaScale, 0.0f, 1.0f))
-        : D2D1::ColorF(GetRValue(pal.chromeBase) / 255.0f,
-                       GetGValue(pal.chromeBase) / 255.0f,
-                       GetBValue(pal.chromeBase) / 255.0f, 1.0f);
-    if (SUCCEEDED(rt->CreateSolidColorBrush(baseCol, &base)) && base) {
-        rt->FillRectangle(targetRect, base.Get());
+    const bool useGlass = isGlassRegion && theme.transparencyEnabled && theme.transparency > 0.005f;
+    const float tr = std::clamp(theme.transparency, 0.0f, 1.0f);
+    if (useGlass) {
+        const float baseAlpha = std::clamp(0.78f * (1.0f - tr) * surfaceAlphaScale, 0.0f, 1.0f);
+        if (baseAlpha > 0.004f && SUCCEEDED(rt->CreateSolidColorBrush(D2DColor(0x0B0D12, baseAlpha), &base)) && base) {
+            rt->FillRectangle(targetRect, base.Get());
+        }
+    } else {
+        D2D1_COLOR_F baseCol = D2D1::ColorF(GetRValue(pal.chromeBase) / 255.0f,
+                                            GetGValue(pal.chromeBase) / 255.0f,
+                                            GetBValue(pal.chromeBase) / 255.0f, 1.0f);
+        if (SUCCEEDED(rt->CreateSolidColorBrush(baseCol, &base)) && base) {
+            rt->FillRectangle(targetRect, base.Get());
+        }
     }
 
     if (theme.enabled) {
@@ -995,7 +1066,9 @@ void FillThemeGradientBackdrop(ID2D1RenderTarget* rt,
         float rad = theme.angleDeg * (kPi / 180.0f);
         float dx = std::cos(rad) * winW * 0.62f;
         float dy = std::sin(rad) * winH * 0.62f;
-        float alpha = std::clamp(theme.intensity * 0.56f * surfaceAlphaScale, 0.06f, 0.60f);
+        float alpha = useGlass
+            ? std::clamp(theme.intensity * (0.56f - tr * 0.28f) * surfaceAlphaScale, 0.08f, 0.56f)
+            : std::clamp(theme.intensity * 0.56f * surfaceAlphaScale, 0.06f, 0.60f);
 
         int count = std::clamp(theme.colorCount, 1, 3);
         D2D1_GRADIENT_STOP stops[3]{};
@@ -1031,7 +1104,7 @@ void FillThemeGradientBackdrop(ID2D1RenderTarget* rt,
             float gx = windowRect.left + theme.dotX[i] * winW;
             float gy = windowRect.top + theme.dotY[i] * winH;
             D2D1_GRADIENT_STOP gs[2] = {
-                {0.0f, D2DColor(theme.colors[i], alpha * 0.42f)},
+                {0.0f, D2DColor(theme.colors[i], alpha * (useGlass ? 0.36f : 0.42f))},
                 {1.0f, D2DColor(theme.colors[i], 0.0f)},
             };
             ComPtr<ID2D1GradientStopCollection> gsc;
@@ -1116,7 +1189,8 @@ void ShowGradientThemePicker(HWND owner,
         return;
     }
 
-    ApplyMacLiquidGlassBackdrop(hwnd, MARGINS{-1, -1, -1, -1});
+    st->lastAcrylicEnabled = st->theme.transparencyEnabled && st->theme.transparency > 0.005f;
+    ApplyMacLiquidGlassBackdrop(hwnd, MARGINS{-1, -1, -1, -1}, st->lastAcrylicEnabled);
     COLORREF rim = RGB(84, 92, 110);
     DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(34), &rim, sizeof(rim));
     SetWindowPos(hwnd, HWND_TOP, x, y, pxW, pxH, SWP_FRAMECHANGED | SWP_SHOWWINDOW);

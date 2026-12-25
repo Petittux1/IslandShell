@@ -215,8 +215,14 @@ void FinderSettingsView::ComputeLayout(float viewW) {
         m_swatchRects[i] = D2D1::RectF(cx - 13.0f, swY - 13.0f, cx + 13.0f, swY + 13.0f);
     }
 
-    // Card 3: General
+    // Card 2.5: Transparency & Acrylic
     y = m_cardAccentRect.bottom + 12.0f;
+    m_cardTranspRect = D2D1::RectF(left, y, right, y + 104.0f);
+    m_transpToggleRect = D2D1::RectF(right - 66.0f, y + 14.0f, right - 18.0f, y + 36.0f);
+    m_sldTranspRect = D2D1::RectF(left + 18.0f, y + 74.0f, right - 18.0f, y + 90.0f);
+
+    // Card 3: General
+    y = m_cardTranspRect.bottom + 12.0f;
     m_cardGenRect = D2D1::RectF(left, y, right, y + 150.0f);
     m_defaultFmToggleRect = D2D1::RectF(right - 66.0f, y + 48.0f, right - 18.0f, y + 70.0f);
     m_hiddenToggleRect = D2D1::RectF(right - 66.0f, y + 84.0f, right - 18.0f, y + 106.0f);
@@ -494,6 +500,35 @@ void FinderSettingsView::Paint(HDC targetDc) {
             }
         }
 
+        // Card 2.5: Transparency & Acrylic
+        drawCard(m_cardTranspRect);
+        br->SetColor(macui::kTextPrimaryD2D());
+        PCWSTR trTitle = maci18n::Pick(
+            lang,
+            L"Transparency & Acrylic",
+            L"Transparence et effet acrylique",
+            L"\u900f\u660e\u5ea6\u4e0e\u4e9a\u514b\u529b\u6548\u679c");
+        rt->DrawTextW(trTitle, static_cast<UINT32>(wcslen(trTitle)), m_fontCardTitle.Get(),
+                      D2D1::RectF(m_cardTranspRect.left + 18.0f, m_cardTranspRect.top + 10.0f, m_transpToggleRect.left - 12.0f, m_cardTranspRect.top + 34.0f), br.Get());
+        br->SetColor(macui::kTextSecondaryD2D());
+        PCWSTR trSub = maci18n::Pick(
+            lang,
+            L"Applies to Finder & Activity Monitor",
+            L"S'applique au Finder et au Moniteur d'activit\u00e9",
+            L"\u5e94\u7528\u4e8e\u8bbf\u8fbe\u548c\u6d3b\u52a8\u76d1\u89c6\u5668");
+        rt->DrawTextW(trSub, static_cast<UINT32>(wcslen(trSub)), m_fontSmall.Get(),
+                      D2D1::RectF(m_cardTranspRect.left + 18.0f, m_cardTranspRect.top + 30.0f, m_transpToggleRect.left - 12.0f, m_cardTranspRect.top + 48.0f), br.Get());
+        drawToggle(m_transpToggleRect, m_theme.transparencyEnabled);
+
+        const int trPct = static_cast<int>(std::clamp(m_theme.transparency, 0.0f, 1.0f) * 100.0f + 0.5f);
+        const std::wstring trValStr = m_theme.transparencyEnabled
+            ? (std::to_wstring(trPct) + L"%")
+            : std::wstring(maci18n::Pick(lang, L"Off", L"D\u00e9sactiv\u00e9", L"\u5173\u95ed"));
+        drawSlider(m_sldTranspRect,
+                   maci18n::Pick(lang, L"Glass Transparency", L"Transparence du verre", L"\u73bb\u7483\u900f\u660e\u5ea6"),
+                   m_theme.transparencyEnabled ? m_theme.transparency : 0.0f,
+                   trValStr);
+
         // Card 3: General
         drawCard(m_cardGenRect);
         br->SetColor(macui::kTextPrimaryD2D());
@@ -568,6 +603,7 @@ void FinderSettingsView::Paint(HDC targetDc) {
 int FinderSettingsView::HitId(float x, float y) const {
     if (PtIn(m_backBtnRect, x, y)) return 100;
     if (PtIn(m_gradToggleRect, x, y)) return 98;
+    if (PtIn(m_transpToggleRect, x, y)) return 96;
     if (PtIn(m_btnAddRect, x, y)) return 1;
     if (PtIn(m_btnRemRect, x, y)) return 2;
     if (PtIn(m_btnRandRect, x, y)) return 3;
@@ -651,12 +687,16 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                     m_theme.intensity = 0.15f + t * (0.90f - 0.15f);
                 } else if (mode == 4) {
                     m_theme.angleDeg = t * 360.0f;
+                } else if (mode == 5) {
+                    m_theme.transparencyEnabled = true;
+                    m_theme.transparency = t;
                 }
                 NotifyTheme(false);
             };
             if (PtIn(m_sldLightRect, dx, dy)) { applySlider(2, m_sldLightRect); return 0; }
             if (PtIn(m_sldIntRect, dx, dy)) { applySlider(3, m_sldIntRect); return 0; }
             if (PtIn(m_sldAngleRect, dx, dy)) { applySlider(4, m_sldAngleRect); return 0; }
+            if (PtIn(m_sldTranspRect, dx, dy)) { applySlider(5, m_sldTranspRect); return 0; }
             return 0;
         }
         case WM_MOUSEMOVE: {
@@ -682,6 +722,13 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             if (m_dragMode == 4) {
                 float t = std::clamp((dx - m_sldAngleRect.left) / (m_sldAngleRect.right - m_sldAngleRect.left), 0.0f, 1.0f);
                 m_theme.angleDeg = t * 360.0f;
+                NotifyTheme(false);
+                return 0;
+            }
+            if (m_dragMode == 5) {
+                float t = std::clamp((dx - m_sldTranspRect.left) / (m_sldTranspRect.right - m_sldTranspRect.left), 0.0f, 1.0f);
+                m_theme.transparencyEnabled = true;
+                m_theme.transparency = t;
                 NotifyTheme(false);
                 return 0;
             }
@@ -713,6 +760,9 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 if (m_cb.onCloseRequested) m_cb.onCloseRequested();
             } else if (id == 98) {
                 m_theme.enabled = !m_theme.enabled;
+                NotifyTheme(true);
+            } else if (id == 96) {
+                m_theme.transparencyEnabled = !m_theme.transparencyEnabled;
                 NotifyTheme(true);
             } else if (id == 1 && m_theme.colorCount < 3) {
                 int idx = m_theme.colorCount++;

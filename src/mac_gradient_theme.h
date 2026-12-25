@@ -20,6 +20,8 @@ struct GradientTheme {
     float grain = 0.08f;             // 0.0..0.35
     bool autoAccent = false;         // derive vibrant accent from colors[0] when enabled
     uint32_t accentRgb = 0x0A84FF;   // custom accent color (default macOS blue)
+    bool transparencyEnabled = true; // enable Acrylic glass transparency on window chrome
+    float transparency = 0.55f;      // 0.0 (solid) .. 1.0 (maximum glass transparency)
 };
 
 struct GradientPreset {

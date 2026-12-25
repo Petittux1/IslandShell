@@ -8,6 +8,8 @@
 #include <uxtheme.h>
 #include <wrl/client.h>
 
+#include "anim_hook/anim_hook_shared.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -99,7 +101,8 @@ inline void EnableMacDarkModeForApp() {
     }
 }
 
-inline void ApplyMacLiquidGlassBackdrop(HWND hwnd, const MARGINS& glassMargins) {
+inline void ApplyMacLiquidGlassBackdrop(HWND hwnd, const MARGINS& glassMargins,
+                                        bool enableAcrylic = true, bool forceRefresh = false) {
     if (!hwnd) return;
     if (HMODULE ux = GetModuleHandleW(L"uxtheme.dll")) {
         using AllowDarkModeForWindow_t = BOOL(WINAPI*)(HWND, BOOL);
@@ -114,7 +117,11 @@ inline void ApplyMacLiquidGlassBackdrop(HWND hwnd, const MARGINS& glassMargins) 
     DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(33), &corner, sizeof(corner));
     COLORREF border = kBorderColorRef;
     DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(34), &border, sizeof(border));
-    DWORD backdrop = 3;  // DWMSBT_TRANSIENTWINDOW (Win11 Acrylic blur)
+    if (enableAcrylic && forceRefresh) {
+        DWORD none = 1u;  // DWMSBT_NONE — forces DWM to rebuild Acrylic after DWMWA_CLOAK
+        DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38), &none, sizeof(none));
+    }
+    DWORD backdrop = enableAcrylic ? 3u : 1u;  // 3 = DWMSBT_TRANSIENTWINDOW (Win11 Acrylic), 1 = DWMSBT_NONE
     DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38), &backdrop, sizeof(backdrop));
     DwmExtendFrameIntoClientArea(hwnd, &glassMargins);
 }
@@ -122,6 +129,91 @@ inline void ApplyMacLiquidGlassBackdrop(HWND hwnd, const MARGINS& glassMargins) 
 inline void ApplyMacDarkWindowFrame(HWND hwnd) {
     MARGINS m{0, 0, 1, 0};
     ApplyMacLiquidGlassBackdrop(hwnd, m);
+}
+
+inline constexpr UINT_PTR kAnimUncloakFailsafeTimerId = 0x4D41;
+
+inline void RefreshSystemBackdropAfterUncloak(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return;
+    DWORD curBackdrop = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38),
+                                        &curBackdrop, sizeof(curBackdrop))) &&
+        curBackdrop >= 2) {
+        DWORD none = 1u;
+        DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38), &none, sizeof(none));
+        DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38), &curBackdrop, sizeof(curBackdrop));
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+}
+
+inline void UncloakWindowForOpenAnim(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return;
+    KillTimer(hwnd, kAnimUncloakFailsafeTimerId);
+    if (GetPropW(hwnd, L"MacAnim_AlphaCloaked")) {
+        RemovePropW(hwnd, L"MacAnim_AlphaCloaked");
+        SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+        const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if (ex & WS_EX_LAYERED) {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+        }
+    }
+    if (GetPropW(hwnd, L"MacAnim_Cloaked") || GetPropW(hwnd, L"MacAnim_CloakedAt")) {
+        BOOL no = FALSE;
+        DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &no, sizeof(no));
+        RemovePropW(hwnd, L"MacAnim_Cloaked");
+        RemovePropW(hwnd, L"MacAnim_CloakedAt");
+    }
+    RefreshSystemBackdropAfterUncloak(hwnd);
+    InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+inline bool HandleOpenAnimUncloakMessage(HWND hwnd, UINT msg, WPARAM wParam) {
+    static const UINT s_msgUncloak = RegisterWindowMessageW(kAnimHookUncloakMsg);
+    if (msg == s_msgUncloak || (msg == WM_TIMER && wParam == kAnimUncloakFailsafeTimerId)) {
+        UncloakWindowForOpenAnim(hwnd);
+        return true;
+    }
+    return false;
+}
+
+inline void ShowWindowWithOpenAnim(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return;
+    HWND hostHwnd = nullptr;
+    if (HANDLE hMap = OpenFileMappingW(FILE_MAP_READ, FALSE, kAnimHookMapName)) {
+        if (auto* st = static_cast<const AnimHookSharedState*>(
+                MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, sizeof(AnimHookSharedState)))) {
+            if (st->magic == kAnimHookMagic && st->active && st->openEnabled) {
+                hostHwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(st->hostHwnd));
+            }
+            UnmapViewOfFile(st);
+        }
+        CloseHandle(hMap);
+    }
+    if (!hostHwnd || !IsWindow(hostHwnd)) {
+        ShowWindow(hwnd, SW_SHOW);
+        UpdateWindow(hwnd);
+        return;
+    }
+
+    const DWORD stamp = GetTickCount() | 1u;
+    SetPropW(hwnd, L"MacAnim_SeenShown", reinterpret_cast<HANDLE>(static_cast<uintptr_t>(1)));
+    SetPropW(hwnd, L"MacAnim_Cloaked", reinterpret_cast<HANDLE>(static_cast<uintptr_t>(1)));
+    SetPropW(hwnd, L"MacAnim_CloakedAt", reinterpret_cast<HANDLE>(static_cast<uintptr_t>(stamp)));
+
+    // Use pure DWMWA_CLOAK (NEVER toggle WS_EX_LAYERED — that permanently strips Win11 Acrylic!).
+    BOOL yes = TRUE;
+    DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &yes, sizeof(yes));
+    DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &yes, sizeof(yes));
+
+    ShowWindow(hwnd, SW_SHOW);
+    UpdateWindow(hwnd);
+
+    if (!PostMessageW(hostHwnd, WM_MACANIM_HOOK_OPEN, reinterpret_cast<WPARAM>(hwnd), 0)) {
+        UncloakWindowForOpenAnim(hwnd);
+    } else {
+        SetTimer(hwnd, kAnimUncloakFailsafeTimerId, 2000, nullptr);
+    }
 }
 
 inline float GetWindowDpiScale(HWND hwnd) {

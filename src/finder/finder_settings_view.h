@@ -61,7 +61,7 @@ private:
     float m_scrollY = 0.0f;
     float m_contentH = 660.0f;
     int m_selectedDot = 0;
-    int m_dragMode = 0;  // 0=none, 1=padDot, 2=light, 3=intensity, 4=angle
+    int m_dragMode = 0;  // 0=none, 1=padDot, 2=light, 3=intensity, 4=angle, 5=transparency
     int m_hoverId = 0;
     bool m_trackingMouse = false;
 
@@ -81,6 +81,9 @@ private:
     D2D1_RECT_F m_btnResetRect{};
     D2D1_RECT_F m_cardAccentRect{};
     D2D1_RECT_F m_swatchRects[9]{};
+    D2D1_RECT_F m_cardTranspRect{};
+    D2D1_RECT_F m_transpToggleRect{};
+    D2D1_RECT_F m_sldTranspRect{};
     D2D1_RECT_F m_cardGenRect{};
     D2D1_RECT_F m_defaultFmToggleRect{};
     D2D1_RECT_F m_hiddenToggleRect{};

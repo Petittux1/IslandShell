@@ -189,19 +189,19 @@ bool MacMonitorWindow::Create() {
         nullptr, nullptr, hInst, this);
     if (!m_hwnd) return false;
 
+    m_theme = macui::LoadGradientTheme();
+    m_lastAcrylicEnabled = m_theme.transparencyEnabled && m_theme.transparency > 0.005f;
     m_dpiScale = macui::GetWindowDpiScale(m_hwnd);
     UpdateLiquidGlassMargins();
     SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
 
-    m_theme = macui::LoadGradientTheme();
     CreateChildControls();
     ApplyTheme(m_theme);
     RefreshStartupList();
     SwitchTab(MonitorTab::Processes);
 
-    ShowWindow(m_hwnd, SW_SHOW);
-    UpdateWindow(m_hwnd);
+    macui::ShowWindowWithOpenAnim(m_hwnd);
 
     m_sampler.Start(m_hwnd);
     return true;
@@ -336,6 +336,11 @@ LRESULT CALLBACK MacMonitorWindow::SearchEditProc(HWND hwnd, UINT msg, WPARAM wP
 void MacMonitorWindow::ApplyTheme(const macui::GradientTheme& theme) {
     m_theme = theme;
     m_bgCacheValid = false;
+    const bool wantAcrylic = m_theme.transparencyEnabled && m_theme.transparency > 0.005f;
+    if (m_hwnd && wantAcrylic != m_lastAcrylicEnabled) {
+        m_lastAcrylicEnabled = wantAcrylic;
+        UpdateLiquidGlassMargins();
+    }
     const auto pal = macui::GetThemeSurfacePalette(m_theme);
     macui::SetDarkHeaderThemeColors(pal.header, pal.headerHot, pal.headerSep);
     if (m_editBgBrush) DeleteObject(m_editBgBrush);
@@ -435,7 +440,7 @@ void MacMonitorWindow::LayoutChildren() {
     }
 }
 
-void MacMonitorWindow::UpdateLiquidGlassMargins() {
+void MacMonitorWindow::UpdateLiquidGlassMargins(bool forceRefresh) {
     if (!m_hwnd) return;
     MARGINS m{
         macui::DipToPx(((m_tab == MonitorTab::Performance) ? kRailW : kFrameInset) + kCardRadius, m_dpiScale),
@@ -443,7 +448,8 @@ void MacMonitorWindow::UpdateLiquidGlassMargins() {
         macui::DipToPx(kTitlebarH + kCardRadius, m_dpiScale),
         macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale)
     };
-    macui::ApplyMacLiquidGlassBackdrop(m_hwnd, m);
+    m_lastAcrylicEnabled = m_theme.transparencyEnabled && m_theme.transparency > 0.005f;
+    macui::ApplyMacLiquidGlassBackdrop(m_hwnd, m, m_lastAcrylicEnabled, forceRefresh);
 }
 
 void MacMonitorWindow::SwitchTab(MonitorTab tab) {
@@ -1491,6 +1497,13 @@ LRESULT CALLBACK MacMonitorWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, L
 }
 
 LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (macui::HandleOpenAnimUncloakMessage(m_hwnd, msg, wParam)) {
+        UpdateLiquidGlassMargins(true);
+        SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        Render();
+        return 0;
+    }
     if (msg == macui::GetGradientThemeChangedMessage()) {
         ApplyTheme(macui::LoadGradientTheme());
         return 0;
@@ -1568,11 +1581,14 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return HTCLIENT;
         }
-        case WM_NCACTIVATE:
+        case WM_NCACTIVATE: {
             if (IsIconic(m_hwnd)) break;
             m_active = (wParam != FALSE);
+            // Pass lParam = -1 so DWM updates active Acrylic state without painting a classic white NC bar.
+            LRESULT res = DefWindowProcW(m_hwnd, msg, wParam, static_cast<LPARAM>(-1));
             Render();
-            return TRUE;
+            return res;
+        }
         case WM_NCPAINT:
             return 0;
         case WM_ACTIVATE:

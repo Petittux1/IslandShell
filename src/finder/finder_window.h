@@ -414,6 +414,7 @@ private:
     int m_bgCacheH = 0;
     float m_bgCacheDpi = 0.0f;
     bool m_bgCacheValid = false;
+    bool m_lastAcrylicEnabled = true;
     Microsoft::WRL::ComPtr<IDWriteFactory> m_dwFactory;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_fontUi12;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_fontUi12Semi;

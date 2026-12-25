@@ -83,7 +83,7 @@ private:
     void LayoutChildren();
     void EnsureD2D();
     void DiscardD2D();
-    void UpdateLiquidGlassMargins();
+    void UpdateLiquidGlassMargins(bool forceRefresh = false);
     void Render(HDC targetDc = nullptr);
     void ApplyTheme(const macui::GradientTheme& theme);
 
@@ -170,6 +170,7 @@ private:
     float m_bgCacheDpi = 0.0f;
     MonitorTab m_bgCacheTab = MonitorTab::Processes;
     bool m_bgCacheValid = false;
+    bool m_lastAcrylicEnabled = true;
     bool m_inSizeMove = false;
     bool m_pendingSnapRefresh = false;
     ID2D1DCRenderTarget* m_rt = nullptr;  // valid only during Render()

@@ -67,8 +67,15 @@ bool CloakSelf(HWND hwnd, bool allowAlphaBackup = false) {
     DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &yes, sizeof(yes));
     if (SUCCEEDED(DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &yes, sizeof(yes)))) {
         if (allowAlphaBackup) {
+            // Do NOT add WS_EX_LAYERED to windows using Win11 Acrylic/Mica system backdrops —
+            // toggling WS_EX_LAYERED destroys DWMWA_SYSTEMBACKDROP_TYPE composition (turns flat gray).
+            DWORD backdropType = 0;
+            const bool hasSystemBackdrop =
+                SUCCEEDED(DwmGetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38),
+                                                &backdropType, sizeof(backdropType))) &&
+                backdropType >= 2;
             const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            if ((ex & (WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP)) == 0) {
+            if (!hasSystemBackdrop && (ex & (WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP)) == 0) {
                 SetPropW(hwnd, kAlphaCloakedProp, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(1)));
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
                 if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) != 0) {
@@ -83,6 +90,20 @@ bool CloakSelf(HWND hwnd, bool allowAlphaBackup = false) {
     RemovePropW(hwnd, kCloakedProp);
     RemovePropW(hwnd, kCloakedAtProp);
     return false;
+}
+
+void RefreshSystemBackdropAfterUncloak(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return;
+    DWORD curBackdrop = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38),
+                                        &curBackdrop, sizeof(curBackdrop))) &&
+        curBackdrop >= 2) {
+        DWORD none = 1u;
+        DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38), &none, sizeof(none));
+        DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38), &curBackdrop, sizeof(curBackdrop));
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
 }
 
 void UncloakSelf(HWND hwnd) {
@@ -100,6 +121,7 @@ void UncloakSelf(HWND hwnd) {
         DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &no, sizeof(no));
         RemovePropW(hwnd, kCloakedProp);
         RemovePropW(hwnd, kCloakedAtProp);
+        RefreshSystemBackdropAfterUncloak(hwnd);
     }
 }
 
@@ -235,6 +257,7 @@ LRESULT CALLBACK MacAnimCallWndProc(int nCode, WPARAM wParam, LPARAM lParam) {
         DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &no, sizeof(no));
         RemovePropW(hwnd, kCloakedProp);
         RemovePropW(hwnd, kCloakedAtProp);
+        RefreshSystemBackdropAfterUncloak(hwnd);
         return CallNextHookEx(nullptr, nCode, wParam, lParam);
     }
 
@@ -284,7 +307,7 @@ LRESULT CALLBACK MacAnimCallWndProc(int nCode, WPARAM wParam, LPARAM lParam) {
             RemovePropW(hwnd, kClosingProp);
             RECT rc{};
             const bool needOpen = (!IsWindowVisible(hwnd) || !GetPropW(hwnd, kSeenShownProp));
-            if (needOpen && !GetPropW(hwnd, kCloakedProp) && GetWindowRect(hwnd, &rc) &&
+            if ((!GetPropW(hwnd, kCloakedProp) || !GetPropW(hwnd, kSeenShownProp)) && GetWindowRect(hwnd, &rc) &&
                 IsEligibleHookWindow(hwnd, rc.right - rc.left, rc.bottom - rc.top)) {
                 SetPropW(hwnd, kSeenShownProp, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(1)));
                 if (CloakSelf(hwnd, true)) {
@@ -321,7 +344,7 @@ LRESULT CALLBACK MacAnimCallWndProc(int nCode, WPARAM wParam, LPARAM lParam) {
                     candH = rc.bottom - rc.top;
                 }
             }
-            if (!GetPropW(hwnd, kCloakedProp) && IsEligibleHookWindow(hwnd, candW, candH)) {
+            if ((!GetPropW(hwnd, kCloakedProp) || !GetPropW(hwnd, kSeenShownProp)) && IsEligibleHookWindow(hwnd, candW, candH)) {
                 SetPropW(hwnd, kSeenShownProp, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(1)));
                 if (CloakSelf(hwnd, true)) {
                     if (!PostMessageW(hostHwnd, WM_MACANIM_HOOK_OPEN,

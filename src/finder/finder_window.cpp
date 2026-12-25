@@ -348,6 +348,9 @@ bool MacFinderWindow::Create(const std::wstring& initialPath, const std::wstring
     if (!m_hwnd) return false;
     DragAcceptFiles(m_hwnd, TRUE);
 
+    m_theme = macui::LoadGradientTheme();
+    macui::SetGlassMenuAccentColor(macui::GetEffectiveAccentRgb(m_theme));
+    m_lastAcrylicEnabled = m_theme.transparencyEnabled && m_theme.transparency > 0.005f;
     m_dpiScale = macui::GetWindowDpiScale(m_hwnd);
     MARGINS glassMargins{
         macui::DipToPx(kSidebarW + kCardRadius, m_dpiScale),
@@ -355,7 +358,7 @@ bool MacFinderWindow::Create(const std::wstring& initialPath, const std::wstring
         macui::DipToPx(kTitlebarH + kCardRadius, m_dpiScale),
         macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale)
     };
-    macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins);
+    macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, m_lastAcrylicEnabled);
     SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
 
@@ -368,9 +371,6 @@ bool MacFinderWindow::Create(const std::wstring& initialPath, const std::wstring
         std::vector<FinderItem> unused;
         EnumerateThisPc(unused, m_drives);
     }
-
-    m_theme = macui::LoadGradientTheme();
-    macui::SetGlassMenuAccentColor(macui::GetEffectiveAccentRgb(m_theme));
 
     CreateChildControls();
     ApplyTheme(m_theme);
@@ -388,8 +388,7 @@ bool MacFinderWindow::Create(const std::wstring& initialPath, const std::wstring
 
     LayoutChildren();
     InvalidateRect(m_hwnd, nullptr, FALSE);
-    ShowWindow(m_hwnd, SW_SHOW);
-    UpdateWindow(m_hwnd);
+    macui::ShowWindowWithOpenAnim(m_hwnd);
     if (m_panes[0].list) SetFocus(m_panes[0].list);
     return true;
 }
@@ -576,6 +575,17 @@ void MacFinderWindow::EnsureGridImageList() {
 void MacFinderWindow::ApplyTheme(const macui::GradientTheme& theme) {
     m_theme = theme;
     m_bgCacheValid = false;
+    const bool wantAcrylic = m_theme.transparencyEnabled && m_theme.transparency > 0.005f;
+    if (m_hwnd && wantAcrylic != m_lastAcrylicEnabled) {
+        m_lastAcrylicEnabled = wantAcrylic;
+        MARGINS glassMargins{
+            macui::DipToPx(kSidebarW + kCardRadius, m_dpiScale),
+            macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale),
+            macui::DipToPx(kTitlebarH + kCardRadius, m_dpiScale),
+            macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale)
+        };
+        macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, m_lastAcrylicEnabled);
+    }
     macui::SetGlassMenuAccentColor(macui::GetEffectiveAccentRgb(m_theme));
     const auto pal = macui::GetThemeSurfacePalette(m_theme);
     macui::SetDarkHeaderThemeColors(pal.header, pal.headerHot, pal.headerSep);
@@ -4372,6 +4382,20 @@ LRESULT CALLBACK MacFinderWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LP
 }
 
 LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (macui::HandleOpenAnimUncloakMessage(m_hwnd, msg, wParam)) {
+        MARGINS glassMargins{
+            macui::DipToPx(kSidebarW + kCardRadius, m_dpiScale),
+            macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale),
+            macui::DipToPx(kTitlebarH + kCardRadius, m_dpiScale),
+            macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale)
+        };
+        m_lastAcrylicEnabled = m_theme.transparencyEnabled && m_theme.transparency > 0.005f;
+        macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, m_lastAcrylicEnabled, true);
+        SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        RenderChrome();
+        return 0;
+    }
     if (msg == macui::GetGradientThemeChangedMessage()) {
         ApplyTheme(macui::LoadGradientTheme());
         return 0;
@@ -4436,11 +4460,14 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 HitTestChrome(dipX, dipY).kind == ChromeHitKind::None) return HTCAPTION;
             return HTCLIENT;
         }
-        case WM_NCACTIVATE:
+        case WM_NCACTIVATE: {
             if (IsIconic(m_hwnd)) break;
             m_active = (wParam != FALSE);
+            // Pass lParam = -1 so DWM updates active Acrylic state without painting a classic white NC bar.
+            LRESULT res = DefWindowProcW(m_hwnd, msg, wParam, static_cast<LPARAM>(-1));
             RenderChrome();
-            return TRUE;
+            return res;
+        }
         case WM_NCPAINT:
             return 0;
         case WM_ACTIVATE:
@@ -4458,7 +4485,8 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 macui::DipToPx(kTitlebarH + kCardRadius, m_dpiScale),
                 macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale)
             };
-            macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins);
+            m_lastAcrylicEnabled = m_theme.transparencyEnabled && m_theme.transparency > 0.005f;
+            macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, m_lastAcrylicEnabled);
             for (auto& p : m_panes) {
                 p.overlaySb.SetDpiScale(m_dpiScale);
                 if (p.photosView) p.photosView->SetDpiScale(m_dpiScale);
