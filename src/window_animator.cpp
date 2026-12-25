@@ -831,7 +831,13 @@ void SetWindowTransitionsDisabled(HWND hWnd, BOOL disabled) {
 bool GetLiveVisualRect(HWND hWnd, RECT* outRc) {
     if (!hWnd || !outRc || !IsWindow(hWnd) || IsIconic(hWnd)) return false;
     RECT rc{};
-    if (FAILED(DwmGetWindowAttribute(hWnd, DWMWA_EXTENDED_FRAME_BOUNDS, &rc, sizeof(rc)))) {
+    const bool gotExt = SUCCEEDED(DwmGetWindowAttribute(hWnd, DWMWA_EXTENDED_FRAME_BOUNDS, &rc, sizeof(rc)));
+    const bool validExt = gotExt &&
+                          (rc.right - rc.left) >= 64 &&
+                          (rc.bottom - rc.top) >= 64 &&
+                          rc.left >= -20000 &&
+                          rc.top >= -20000;
+    if (!validExt) {
         if (!GetWindowRect(hWnd, &rc)) return false;
     }
     const int w = rc.right - rc.left;
@@ -842,6 +848,7 @@ bool GetLiveVisualRect(HWND hWnd, RECT* outRc) {
 }
 
 bool IsFullscreenWindow(HWND hWnd, const RECT& rc) {
+    if (IsZoomed(hWnd) || (GetWindowLongPtrW(hWnd, GWL_STYLE) & WS_MAXIMIZE) != 0) return false;
     HMONITOR mon = MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST);
     if (!mon) return false;
     MONITORINFO mi{sizeof(mi)};
@@ -1332,9 +1339,31 @@ bool WindowAnimator::HideWindowForAnim(HWND hWnd) {
     }
 
     if (!st.wasLayered) {
+        DWORD backdropType = 0;
+        const bool hasSystemBackdrop =
+            SUCCEEDED(DwmGetWindowAttribute(hWnd, static_cast<DWMWINDOWATTRIBUTE>(38),
+                                            &backdropType, sizeof(backdropType))) &&
+            backdropType >= 2;
+        if (hasSystemBackdrop) {
+            std::lock_guard<std::mutex> lock(m_hiddenMutex);
+            m_hiddenWindows.erase(hWnd);
+            return false;
+        }
         SetWindowLongPtrW(hWnd, GWL_EXSTYLE, st.origEx | WS_EX_LAYERED);
+        if ((GetWindowLongPtrW(hWnd, GWL_EXSTYLE) & WS_EX_LAYERED) == 0) {
+            std::lock_guard<std::mutex> lock(m_hiddenMutex);
+            m_hiddenWindows.erase(hWnd);
+            return false;
+        }
     }
-    SetLayeredWindowAttributes(hWnd, 0, 0, LWA_ALPHA);
+    if (!SetLayeredWindowAttributes(hWnd, 0, 0, LWA_ALPHA)) {
+        if (!st.wasLayered) {
+            SetWindowLongPtrW(hWnd, GWL_EXSTYLE, st.origEx);
+        }
+        std::lock_guard<std::mutex> lock(m_hiddenMutex);
+        m_hiddenWindows.erase(hWnd);
+        return false;
+    }
     return true;
 }
 
@@ -2376,7 +2405,6 @@ void WindowAnimator::SpawnGpuRectAnim(HWND hWnd, int kind, const RECT& targetRec
     const bool isMinimize =
         (kind == kAnimKindMinZoom || kind == kAnimKindMinScale || kind == kAnimKindMinGlide3D);
     if (!TryBeginAnim(hWnd)) {
-        RestoreWindowAfterAnim(hWnd);
         if (minimizeAfterBegin) ShowWindowAsync(hWnd, SW_MINIMIZE);
         return;
     }
@@ -2455,7 +2483,7 @@ void WindowAnimator::SpawnGpuRectAnim(HWND hWnd, int kind, const RECT& targetRec
             bool captured = false;
             if (isOpen || isRestore) {
                 const double capStart = QpcSeconds();
-                const double capDeadline = capStart + 0.22;
+                const double capDeadline = capStart + 0.45;
                 int reCloaked = 0;
                 while (!captured && IsWindow(hWnd)) {
                     if (EnsureStillCloaked(hWnd)) reCloaked++;
@@ -2776,7 +2804,6 @@ void WindowAnimator::SpawnGpuRectAnim(HWND hWnd, int kind, const RECT& targetRec
 void WindowAnimator::SpawnGenieAnim(HWND hWnd, bool minimize, const RECT& iconRect, int durationMs,
                                     Snapshot* preCaptured, bool isOpenLaunch, bool minimizeAfterBegin) {
     if (!TryBeginAnim(hWnd)) {
-        RestoreWindowAfterAnim(hWnd);
         if (minimizeAfterBegin) ShowWindowAsync(hWnd, SW_MINIMIZE);
         return;
     }
@@ -2846,7 +2873,7 @@ void WindowAnimator::SpawnGenieAnim(HWND hWnd, bool minimize, const RECT& iconRe
         } else {
             bool captured = false;
             const double capStart = QpcSeconds();
-            const double capDeadline = capStart + 0.22;
+            const double capDeadline = capStart + 0.45;
             int reCloaked = 0;
             while (!captured && IsWindow(hWnd)) {
                 if (EnsureStillCloaked(hWnd)) reCloaked++;
@@ -3072,7 +3099,6 @@ void WindowAnimator::SpawnGenieAnim(HWND hWnd, bool minimize, const RECT& iconRe
 void WindowAnimator::SpawnFoldAnim(HWND hWnd, bool minimize, const RECT& iconRect, int durationMs,
                                    Snapshot* preCaptured, bool minimizeAfterBegin) {
     if (!TryBeginAnim(hWnd)) {
-        RestoreWindowAfterAnim(hWnd);
         if (minimizeAfterBegin) ShowWindowAsync(hWnd, SW_MINIMIZE);
         return;
     }
@@ -3607,6 +3633,11 @@ void CALLBACK WindowAnimator::WinEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd
         }
         if (GetPropW(hwnd, L"MacAnim_Cloaked") != nullptr ||
             GetPropW(hwnd, L"MacAnim_SeenShown") != nullptr) {
+            return;
+        }
+        if (!wasPreHidden && self->m_cwpHook.load(std::memory_order_acquire) != nullptr) {
+            std::lock_guard<std::mutex> lock(self->m_seenMutex);
+            self->m_seenOpenHwnds.insert(hwnd);
             return;
         }
         if (!self->IsEligibleWindow(hwnd, false)) {

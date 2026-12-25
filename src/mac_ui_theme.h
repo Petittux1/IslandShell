@@ -196,7 +196,8 @@ inline void ShowWindowWithOpenAnim(HWND hwnd) {
         return;
     }
 
-    const DWORD stamp = GetTickCount() | 1u;
+    DWORD stamp = GetTickCount();
+    if (stamp == 0) stamp = 1u;
     SetPropW(hwnd, L"MacAnim_SeenShown", reinterpret_cast<HANDLE>(static_cast<uintptr_t>(1)));
     SetPropW(hwnd, L"MacAnim_Cloaked", reinterpret_cast<HANDLE>(static_cast<uintptr_t>(1)));
     SetPropW(hwnd, L"MacAnim_CloakedAt", reinterpret_cast<HANDLE>(static_cast<uintptr_t>(stamp)));

@@ -60,7 +60,8 @@ const AnimHookSharedState* GetSharedState() {
 
 bool CloakSelf(HWND hwnd, bool allowAlphaBackup = false) {
     if (!hwnd) return false;
-    const DWORD stamp = GetTickCount() | 1u;
+    DWORD stamp = GetTickCount();
+    if (stamp == 0) stamp = 1u;
     SetPropW(hwnd, kCloakedProp, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(1)));
     SetPropW(hwnd, kCloakedAtProp, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(stamp)));
     BOOL yes = TRUE;
@@ -131,7 +132,8 @@ bool IsCloakStale(HWND hwnd) {
     // Orphaned/legacy cloak from an older session without timestamp: always heal immediately.
     if (raw == 0) return true;
     const DWORD stamped = static_cast<DWORD>(raw);
-    return (GetTickCount() - stamped) > kMaxCloakMs;
+    const int32_t elapsed = static_cast<int32_t>(GetTickCount() - stamped);
+    return elapsed > static_cast<int32_t>(kMaxCloakMs);
 }
 
 bool IsExcludedClass(HWND hwnd) {
@@ -168,6 +170,7 @@ bool IsExcludedClass(HWND hwnd) {
 }
 
 bool IsFullscreenBounds(HWND hwnd, int w, int h) {
+    if (IsZoomed(hwnd) || (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_MAXIMIZE) != 0) return false;
     HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
     if (!mon) return false;
     MONITORINFO mi{sizeof(mi)};
@@ -307,7 +310,7 @@ LRESULT CALLBACK MacAnimCallWndProc(int nCode, WPARAM wParam, LPARAM lParam) {
             RemovePropW(hwnd, kClosingProp);
             RECT rc{};
             const bool needOpen = (!IsWindowVisible(hwnd) || !GetPropW(hwnd, kSeenShownProp));
-            if ((!GetPropW(hwnd, kCloakedProp) || !GetPropW(hwnd, kSeenShownProp)) && GetWindowRect(hwnd, &rc) &&
+            if (needOpen && !GetPropW(hwnd, kCloakedProp) && GetWindowRect(hwnd, &rc) &&
                 IsEligibleHookWindow(hwnd, rc.right - rc.left, rc.bottom - rc.top)) {
                 SetPropW(hwnd, kSeenShownProp, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(1)));
                 if (CloakSelf(hwnd, true)) {
@@ -344,7 +347,7 @@ LRESULT CALLBACK MacAnimCallWndProc(int nCode, WPARAM wParam, LPARAM lParam) {
                     candH = rc.bottom - rc.top;
                 }
             }
-            if ((!GetPropW(hwnd, kCloakedProp) || !GetPropW(hwnd, kSeenShownProp)) && IsEligibleHookWindow(hwnd, candW, candH)) {
+            if (!GetPropW(hwnd, kCloakedProp) && IsEligibleHookWindow(hwnd, candW, candH)) {
                 SetPropW(hwnd, kSeenShownProp, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(1)));
                 if (CloakSelf(hwnd, true)) {
                     if (!PostMessageW(hostHwnd, WM_MACANIM_HOOK_OPEN,
