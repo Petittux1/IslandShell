@@ -852,8 +852,22 @@ int FetchExactSystemIconIndex(const std::wstring& fullPath, bool isDir) {
     return -1;
 }
 
+bool IsFileCurrentlyBeingWritten(const std::wstring& fullPath) {
+    if (fullPath.empty()) return false;
+    // Omit FILE_SHARE_WRITE so Windows reports ERROR_SHARING_VIOLATION if another
+    // process still holds a write handle (e.g. a recorder finalizing a video).
+    HANDLE h = CreateFileW(fullPath.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return GetLastError() == ERROR_SHARING_VIOLATION;
+    }
+    CloseHandle(h);
+    return false;
+}
+
 HBITMAP LoadShellThumbnailHBitmap(const std::wstring& fullPath, int targetPx) {
     if (fullPath.empty() || targetPx <= 0) return nullptr;
+    if (IsFileCurrentlyBeingWritten(fullPath)) return nullptr;
 
     ComPtr<IShellItem> shellItem;
     if (SUCCEEDED(SHCreateItemFromParsingName(fullPath.c_str(), nullptr, IID_PPV_ARGS(&shellItem))) &&
@@ -1588,6 +1602,14 @@ void ShowInStockExplorerSelect(const std::wstring& fullPath) {
     }).detach();
 }
 
+bool OpenClipboardWithRetry(HWND owner) {
+    for (int i = 0; i < 8; i++) {
+        if (OpenClipboard(owner)) return true;
+        Sleep(8);
+    }
+    return false;
+}
+
 bool CopyPathsAsTextToClipboard(HWND owner, const std::vector<std::wstring>& paths) {
     std::wstring text;
     for (const auto& p : paths) {
@@ -1603,7 +1625,7 @@ bool CopyPathsAsTextToClipboard(HWND owner, const std::vector<std::wstring>& pat
         memcpy(ptr, text.c_str(), sz);
         GlobalUnlock(hMem);
     }
-    if (!OpenClipboard(owner)) {
+    if (!OpenClipboardWithRetry(owner)) {
         GlobalFree(hMem);
         return false;
     }
@@ -1654,7 +1676,7 @@ bool SetClipboardFiles(HWND owner, const std::vector<std::wstring>& paths, bool 
     *eff = isCut ? DROPEFFECT_MOVE : DROPEFFECT_COPY;
     GlobalUnlock(hEffect);
 
-    if (!OpenClipboard(owner)) {
+    if (!OpenClipboardWithRetry(owner)) {
         GlobalFree(hDrop);
         GlobalFree(hEffect);
         return false;
@@ -1720,7 +1742,7 @@ bool PasteClipboardAsFile(HWND owner, const std::wstring& destDir, std::wstring&
     outCreatedPath.clear();
     if (!IsRealDirectoryPath(destDir)) return false;
     const std::wstring dir = NormalizeDirectoryPath(destDir);
-    if (!OpenClipboard(owner)) return false;
+    if (!OpenClipboardWithRetry(owner)) return false;
 
     const maci18n::UiLang lang = maci18n::GetUiLang();
 
@@ -1785,7 +1807,7 @@ bool PasteClipboardAsFile(HWND owner, const std::wstring& destDir, std::wstring&
 
 bool PasteClipboardFiles(HWND owner, const std::wstring& destDir) {
     if (!IsRealDirectoryPath(destDir)) return false;
-    if (!OpenClipboard(owner)) return false;
+    if (!OpenClipboardWithRetry(owner)) return false;
 
     std::vector<std::wstring> paths;
     bool isCut = false;
@@ -1963,7 +1985,7 @@ public:
     }
     IFACEMETHODIMP QueryContinueDrag(BOOL escapePressed, DWORD keyState) override {
         if (escapePressed) return DRAGDROP_S_CANCEL;
-        if ((keyState & MK_LBUTTON) == 0) return DRAGDROP_S_DROP;
+        if ((keyState & (MK_LBUTTON | MK_RBUTTON)) == 0) return DRAGDROP_S_DROP;
         return S_OK;
     }
     IFACEMETHODIMP GiveFeedback(DWORD) override { return DRAGDROP_S_USEDEFAULTCURSORS; }
@@ -1972,139 +1994,239 @@ private:
     LONG m_ref = 1;
 };
 
+class FinderFileEnumFormatEtc final : public IEnumFORMATETC {
+public:
+    explicit FinderFileEnumFormatEtc(std::vector<FORMATETC> fmts, ULONG idx = 0)
+        : m_fmts(std::move(fmts)), m_idx(idx) {}
+    IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IEnumFORMATETC) {
+            *ppv = static_cast<IEnumFORMATETC*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    IFACEMETHODIMP_(ULONG) AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&m_ref)); }
+    IFACEMETHODIMP_(ULONG) Release() override {
+        ULONG r = static_cast<ULONG>(InterlockedDecrement(&m_ref));
+        if (r == 0) delete this;
+        return r;
+    }
+    IFACEMETHODIMP Next(ULONG celt, FORMATETC* rgelt, ULONG* fetched) override {
+        if (!rgelt) return E_POINTER;
+        ULONG got = 0;
+        while (got < celt && m_idx < m_fmts.size()) {
+            rgelt[got++] = m_fmts[m_idx++];
+        }
+        if (fetched) *fetched = got;
+        return (got == celt) ? S_OK : S_FALSE;
+    }
+    IFACEMETHODIMP Skip(ULONG celt) override {
+        m_idx = std::min<ULONG>(static_cast<ULONG>(m_fmts.size()), m_idx + celt);
+        return (m_idx < m_fmts.size()) ? S_OK : S_FALSE;
+    }
+    IFACEMETHODIMP Reset() override { m_idx = 0; return S_OK; }
+    IFACEMETHODIMP Clone(IEnumFORMATETC** ppenum) override {
+        if (!ppenum) return E_POINTER;
+        *ppenum = new FinderFileEnumFormatEtc(m_fmts, m_idx);
+        return S_OK;
+    }
+private:
+    LONG m_ref = 1;
+    std::vector<FORMATETC> m_fmts;
+    ULONG m_idx = 0;
+};
+
+class FinderFileDataObject final : public IDataObject {
+public:
+    explicit FinderFileDataObject(std::vector<std::wstring> paths)
+        : m_paths(std::move(paths)),
+          m_cfFileNameW(static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_FILENAMEW))),
+          m_cfPreferredEffect(static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT))) {}
+
+    IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IDataObject) {
+            *ppv = static_cast<IDataObject*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    IFACEMETHODIMP_(ULONG) AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&m_ref)); }
+    IFACEMETHODIMP_(ULONG) Release() override {
+        ULONG r = static_cast<ULONG>(InterlockedDecrement(&m_ref));
+        if (r == 0) delete this;
+        return r;
+    }
+    IFACEMETHODIMP GetData(FORMATETC* pfe, STGMEDIUM* pmed) override {
+        if (!pfe || !pmed) return E_POINTER;
+        ZeroMemory(pmed, sizeof(*pmed));
+        if ((pfe->tymed & TYMED_HGLOBAL) == 0) return DV_E_FORMATETC;
+        if (pfe->cfFormat == CF_HDROP) {
+            std::wstring list = BuildDoubleNullList(m_paths);
+            SIZE_T bytes = sizeof(DROPFILES) + list.size() * sizeof(WCHAR);
+            HGLOBAL hg = GlobalAlloc(GHND | GMEM_SHARE, bytes);
+            if (!hg) return E_OUTOFMEMORY;
+            auto* df = static_cast<DROPFILES*>(GlobalLock(hg));
+            df->pFiles = sizeof(DROPFILES);
+            df->fWide = TRUE;
+            memcpy(reinterpret_cast<BYTE*>(df) + sizeof(DROPFILES), list.data(), list.size() * sizeof(WCHAR));
+            GlobalUnlock(hg);
+            pmed->tymed = TYMED_HGLOBAL;
+            pmed->hGlobal = hg;
+            return S_OK;
+        }
+        if (m_cfFileNameW && pfe->cfFormat == m_cfFileNameW && !m_paths.empty()) {
+            const std::wstring& first = m_paths[0];
+            SIZE_T bytes = (first.size() + 1) * sizeof(WCHAR);
+            HGLOBAL hg = GlobalAlloc(GHND | GMEM_SHARE, bytes);
+            if (!hg) return E_OUTOFMEMORY;
+            void* dst = GlobalLock(hg);
+            memcpy(dst, first.c_str(), bytes);
+            GlobalUnlock(hg);
+            pmed->tymed = TYMED_HGLOBAL;
+            pmed->hGlobal = hg;
+            return S_OK;
+        }
+        if (m_cfPreferredEffect && pfe->cfFormat == m_cfPreferredEffect) {
+            HGLOBAL hg = GlobalAlloc(GHND | GMEM_SHARE, sizeof(DWORD));
+            if (!hg) return E_OUTOFMEMORY;
+            auto* eff = static_cast<DWORD*>(GlobalLock(hg));
+            *eff = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+            GlobalUnlock(hg);
+            pmed->tymed = TYMED_HGLOBAL;
+            pmed->hGlobal = hg;
+            return S_OK;
+        }
+        return DV_E_FORMATETC;
+    }
+    IFACEMETHODIMP GetDataHere(FORMATETC*, STGMEDIUM*) override { return E_NOTIMPL; }
+    IFACEMETHODIMP QueryGetData(FORMATETC* pfe) override {
+        if (!pfe || (pfe->tymed & TYMED_HGLOBAL) == 0) return DV_E_FORMATETC;
+        if (pfe->cfFormat == CF_HDROP) return S_OK;
+        if (m_cfFileNameW && pfe->cfFormat == m_cfFileNameW && !m_paths.empty()) return S_OK;
+        if (m_cfPreferredEffect && pfe->cfFormat == m_cfPreferredEffect) return S_OK;
+        return DV_E_FORMATETC;
+    }
+    IFACEMETHODIMP GetCanonicalFormatEtc(FORMATETC*, FORMATETC* pfeOut) override {
+        if (pfeOut) ZeroMemory(pfeOut, sizeof(*pfeOut));
+        return DATA_S_SAMEFORMATETC;
+    }
+    IFACEMETHODIMP SetData(FORMATETC*, STGMEDIUM*, BOOL) override { return E_NOTIMPL; }
+    IFACEMETHODIMP EnumFormatEtc(DWORD dir, IEnumFORMATETC** ppenum) override {
+        if (!ppenum) return E_POINTER;
+        *ppenum = nullptr;
+        if (dir != DATADIR_GET) return E_NOTIMPL;
+        std::vector<FORMATETC> fmts;
+        fmts.push_back({CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL});
+        if (m_cfFileNameW && !m_paths.empty()) {
+            fmts.push_back({m_cfFileNameW, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL});
+        }
+        if (m_cfPreferredEffect) {
+            fmts.push_back({m_cfPreferredEffect, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL});
+        }
+        *ppenum = new FinderFileEnumFormatEtc(std::move(fmts));
+        return S_OK;
+    }
+    IFACEMETHODIMP DAdvise(FORMATETC*, DWORD, IAdviseSink*, DWORD*) override { return OLE_E_ADVISENOTSUPPORTED; }
+    IFACEMETHODIMP DUnadvise(DWORD) override { return OLE_E_ADVISENOTSUPPORTED; }
+    IFACEMETHODIMP EnumDAdvise(IEnumSTATDATA**) override { return OLE_E_ADVISENOTSUPPORTED; }
+
+private:
+    LONG m_ref = 1;
+    std::vector<std::wstring> m_paths;
+    CLIPFORMAT m_cfFileNameW = 0;
+    CLIPFORMAT m_cfPreferredEffect = 0;
+};
+
 }  // namespace
 
 bool CompressToZip(HWND owner, const std::vector<std::wstring>& paths, const std::wstring& destDir) {
-    std::wstring dir = IsRealDirectoryPath(destDir) ? NormalizeDirectoryPath(destDir) : std::wstring();
-    if (paths.empty() || dir.empty()) return false;
-
-    std::wstring baseName;
-    if (paths.size() == 1) {
-        size_t sep = paths[0].find_last_of(L"\\/");
-        baseName = (sep == std::wstring::npos) ? paths[0] : paths[0].substr(sep + 1);
-    }
-    if (baseName.empty()) {
-        std::wstring trimmed = dir;
-        while (trimmed.size() > 3 && (trimmed.back() == L'\\' || trimmed.back() == L'/')) {
-            trimmed.pop_back();
-        }
-        size_t sep = trimmed.find_last_of(L"\\/");
-        if (sep != std::wstring::npos && sep + 1 < trimmed.size()) {
-            baseName = trimmed.substr(sep + 1);
-        }
-    }
-    if (baseName.empty()) baseName = L"Archive";
-
-    std::wstring zipPath;
-    if (!GetUniquePathInDir(dir, baseName, L".zip", zipPath)) {
-        if (owner) MessageBoxW(owner, maci18n::T(
-            L"Could not create ZIP file.",
-            L"Impossible de cr\u00e9er le fichier ZIP.",
-            L"\u65e0\u6cd5\u521b\u5efa ZIP \u6587\u4ef6\u3002"), L"ZIP", MB_ICONERROR);
-        return false;
-    }
-
-    std::wstring args = L"-a -cf " + QuoteArgument(zipPath);
-    size_t entryCount = 0;
-    for (const auto& path : paths) {
-        if (path.empty() || GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
-        std::wstring parent = ParentDirOfPath(path);
-        if (parent.empty()) continue;
-        size_t sep = path.find_last_of(L"\\/");
-        std::wstring name = path.substr(sep + 1);
-        if (name.empty()) continue;
-        if (name[0] == L'-') name = L"./" + name;
-        args += L" -C " + QuoteArgument(parent) + L" " + QuoteArgument(name);
-        entryCount++;
-    }
-    if (entryCount == 0) return false;
-
-    DWORD exitCode = 1;
-    bool started = RunHiddenProcess(FindTarExe(), args, exitCode);
-    if (!started || exitCode != 0) {
-        DeleteFileW(zipPath.c_str());
-        if (owner) {
-            MessageBoxW(owner, maci18n::T(
-                L"Could not compress selected items.",
-                L"Impossible de compresser les \u00e9l\u00e9ments s\u00e9lectionn\u00e9s.",
-                L"\u65e0\u6cd5\u538b\u7f29\u9009\u4e2d\u9879\u3002"), L"ZIP", MB_ICONERROR);
-        }
-        return false;
-    }
-    return true;
+    return CompressToArchive(owner, paths, destDir, ArchiveFormat::Zip, nullptr, nullptr, nullptr);
 }
 
 bool ExtractArchiveHere(HWND owner, const std::wstring& archivePath, const std::wstring& destDir) {
-    std::wstring dir = IsRealDirectoryPath(destDir) ? NormalizeDirectoryPath(destDir) : std::wstring();
-    if (archivePath.empty() || dir.empty() ||
-        GetFileAttributesW(archivePath.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        return false;
-    }
-
-    size_t sep = archivePath.find_last_of(L"\\/");
-    std::wstring fname = (sep == std::wstring::npos) ? archivePath : archivePath.substr(sep + 1);
-    size_t dot = fname.find_last_of(L'.');
-    std::wstring stem = (dot != std::wstring::npos && dot > 0) ? fname.substr(0, dot) : (fname + L"_extracted");
-
-    std::wstring outDir;
-    if (!GetUniquePathInDir(dir, stem, L"", outDir) || !CreateDirectoryW(outDir.c_str(), nullptr)) {
-        return false;
-    }
-
-    std::wstring args = L"-xf " + QuoteArgument(archivePath) + L" -C " + QuoteArgument(outDir);
-    DWORD exitCode = 1;
-    bool started = RunHiddenProcess(FindTarExe(), args, exitCode);
-    if (!started || exitCode != 0) {
-        RemoveDirectoryW(outDir.c_str());
-        if (owner) {
-            MessageBoxW(owner, maci18n::T(
-                L"Could not extract archive.",
-                L"Impossible d'extraire l'archive.",
-                L"\u65e0\u6cd5\u89e3\u538b\u8be5\u538b\u7f29\u5305\u3002"), L"Archive", MB_ICONERROR);
-        }
-        return false;
-    }
-    return true;
+    return ExtractArchiveToFolder(owner, archivePath, destDir, true, nullptr, nullptr);
 }
 
 bool StartFileDragAndDrop(HWND owner, const std::vector<std::wstring>& paths) {
     if (paths.empty()) return false;
-    const std::wstring parentDir = ParentDirOfPath(paths[0]);
-    if (parentDir.empty()) return false;
 
-    std::vector<std::wstring> sameParent;
-    for (const auto& p : paths) {
-        if (_wcsicmp(ParentDirOfPath(p).c_str(), parentDir.c_str()) == 0) {
-            sameParent.push_back(p);
-        }
-    }
-    if (sameParent.empty()) return false;
-
-    UniquePidl parentPidl;
-    if (FAILED(SHParseDisplayName(parentDir.c_str(), nullptr, parentPidl.OutParam(), 0, nullptr)) ||
-        !parentPidl.Valid()) {
-        return false;
-    }
-
+    std::vector<std::wstring> existing;
     std::vector<UniquePidl> ownedAbs;
-    std::vector<PCUITEMID_CHILD> childPidls;
-    for (const auto& p : sameParent) {
+    std::vector<PCIDLIST_ABSOLUTE> absList;
+    std::wstring commonParent;
+    bool sameParent = true;
+
+    for (const auto& p : paths) {
+        if (p.empty() || GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+        existing.push_back(p);
+        std::wstring par = ParentDirOfPath(p);
+        if (commonParent.empty()) commonParent = par;
+        else if (_wcsicmp(commonParent.c_str(), par.c_str()) != 0) sameParent = false;
+
         UniquePidl abs;
-        if (FAILED(SHParseDisplayName(p.c_str(), nullptr, abs.OutParam(), 0, nullptr)) || !abs.Valid()) {
-            continue;
+        if (SUCCEEDED(SHParseDisplayName(p.c_str(), nullptr, abs.OutParam(), 0, nullptr)) && abs.Valid()) {
+            absList.push_back(abs.Get());
+            ownedAbs.push_back(std::move(abs));
         }
-        PCUITEMID_CHILD child = ILFindLastID(abs.Get());
-        if (!child) continue;
-        childPidls.push_back(child);
-        ownedAbs.push_back(std::move(abs));
     }
-    if (childPidls.empty()) return false;
+    if (existing.empty()) return false;
 
     ComPtr<IDataObject> dataObject;
-    if (FAILED(SHCreateDataObject(parentPidl.Get(), static_cast<UINT>(childPidls.size()),
-                                  childPidls.data(), nullptr, IID_PPV_ARGS(&dataObject))) ||
-        !dataObject) {
-        return false;
+
+    // 1) Explorer-grade IDataObject from IShellItemArray (supports multi-folder search results!)
+    if (!absList.empty()) {
+        ComPtr<IShellItemArray> sia;
+        if (SUCCEEDED(SHCreateShellItemArrayFromIDLists(static_cast<UINT>(absList.size()),
+                                                        absList.data(), &sia)) && sia) {
+            sia->BindToHandler(nullptr, BHID_DataObject, IID_PPV_ARGS(&dataObject));
+        }
+    }
+
+    // 2) Fallback: classic SHCreateDataObject when all items share one parent folder.
+    if (!dataObject && sameParent && !commonParent.empty()) {
+        UniquePidl parentPidl;
+        if (SUCCEEDED(SHParseDisplayName(commonParent.c_str(), nullptr, parentPidl.OutParam(), 0, nullptr)) &&
+            parentPidl.Valid()) {
+            std::vector<PCUITEMID_CHILD> childPidls;
+            for (const auto& abs : ownedAbs) {
+                if (PCUITEMID_CHILD child = ILFindLastID(abs.Get())) {
+                    childPidls.push_back(child);
+                }
+            }
+            if (!childPidls.empty()) {
+                SHCreateDataObject(parentPidl.Get(), static_cast<UINT>(childPidls.size()),
+                                   childPidls.data(), nullptr, IID_PPV_ARGS(&dataObject));
+            }
+        }
+    }
+
+    // 3) Final fallback: direct CF_HDROP + FileNameW + Preferred DropEffect data object.
+    if (!dataObject) {
+        dataObject.Attach(new FinderFileDataObject(existing));
+    }
+
+    // Attach native Shell drag ghost + drop description badges when available.
+    ComPtr<IDragSourceHelper> dragHelper;
+    if (SUCCEEDED(CoCreateInstance(CLSID_DragDropHelper, nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_PPV_ARGS(&dragHelper))) && dragHelper) {
+        ComPtr<IDragSourceHelper2> dragHelper2;
+        if (SUCCEEDED(dragHelper.As(&dragHelper2)) && dragHelper2) {
+            dragHelper2->SetFlags(DSH_ALLOWDROPDESCRIPTIONTEXT);
+        }
+        HWND origin = GetFocus();
+        if (!origin || (owner && origin != owner && !IsChild(owner, origin))) origin = owner;
+        if (origin) {
+            POINT pt{};
+            GetCursorPos(&pt);
+            ScreenToClient(origin, &pt);
+            dragHelper->InitializeFromWindow(origin, &pt, dataObject.Get());
+        }
     }
 
     ComPtr<FinderDropSource> dropSource(new FinderDropSource());

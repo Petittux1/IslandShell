@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include <commctrl.h>
+#include <commoncontrols.h>
 #include <d2d1.h>
 #include <dwrite.h>
 #include <dwmapi.h>
@@ -18,8 +19,14 @@
 #include <cstring>
 #include <cwchar>
 #include <functional>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
+
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
 
 namespace macui {
 
@@ -223,6 +230,200 @@ inline float GetWindowDpiScale(HWND hwnd) {
     return static_cast<float>(dpi) / 96.0f;
 }
 
+inline UINT GetMonitorRefreshHz(HWND hwnd) {
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (mon && GetMonitorInfoW(mon, &mi)) {
+        DEVMODEW dm{};
+        dm.dmSize = sizeof(dm);
+        if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) {
+            if (dm.dmDisplayFrequency >= 50 && dm.dmDisplayFrequency <= 360) {
+                return std::clamp<UINT>(dm.dmDisplayFrequency, 60u, 240u);
+            }
+        }
+    }
+    return 60u;
+}
+
+// High-resolution waitable-timer frame pacer (60-240 Hz).
+// Uses zero CPU when idle (blocks on event, no active timer, no global timeBeginPeriod).
+class HighResFramePacer {
+public:
+    ~HighResFramePacer() { Shutdown(); }
+
+    void Start(HWND hwnd, UINT msg) {
+        if (!hwnd) return;
+        const UINT hz = GetMonitorRefreshHz(hwnd);
+        HANDLE stateEv = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(m_mtx);
+            if (!m_stateEvent) {
+                m_stateEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            }
+            if (!m_timer) {
+                m_timer = CreateWaitableTimerExW(
+                    nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+                if (!m_timer) {
+                    m_timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+                }
+            }
+            if (!m_stateEvent || !m_timer) return;
+            m_hwnd = hwnd;
+            m_msg = msg;
+            m_hz = hz;
+            m_running = true;
+            m_quit = false;
+            stateEv = m_stateEvent;
+            if (!m_thread.joinable()) {
+                m_thread = std::thread([this]() { WorkerLoop(); });
+            }
+        }
+        SetEvent(stateEv);
+    }
+
+    void Stop() {
+        HANDLE stateEv = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(m_mtx);
+            if (!m_running) return;
+            m_running = false;
+            stateEv = m_stateEvent;
+        }
+        if (stateEv) SetEvent(stateEv);
+    }
+
+    void AckTick() {
+        m_tickPending.store(false, std::memory_order_release);
+    }
+
+    void Shutdown() {
+        HANDLE stateEv = nullptr;
+        std::thread th;
+        {
+            std::lock_guard<std::mutex> lock(m_mtx);
+            m_running = false;
+            m_quit = true;
+            stateEv = m_stateEvent;
+            th = std::move(m_thread);
+        }
+        if (stateEv) SetEvent(stateEv);
+        if (th.joinable()) th.join();
+        std::lock_guard<std::mutex> lock(m_mtx);
+        if (m_timer) {
+            CloseHandle(m_timer);
+            m_timer = nullptr;
+        }
+        if (m_stateEvent) {
+            CloseHandle(m_stateEvent);
+            m_stateEvent = nullptr;
+        }
+        m_hwnd = nullptr;
+        m_tickPending.store(false, std::memory_order_release);
+    }
+
+private:
+    void WorkerLoop() {
+        LARGE_INTEGER freq{};
+        QueryPerformanceFrequency(&freq);
+        if (freq.QuadPart <= 0) freq.QuadPart = 10000000LL;
+
+        for (;;) {
+            HWND hwnd = nullptr;
+            UINT msg = 0;
+            UINT hz = 60;
+            HANDLE stateEv = nullptr;
+            HANDLE timer = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(m_mtx);
+                if (m_quit) return;
+                if (!m_running || !m_hwnd) {
+                    stateEv = m_stateEvent;
+                } else {
+                    hwnd = m_hwnd;
+                    msg = m_msg;
+                    hz = std::clamp<UINT>(m_hz, 60u, 240u);
+                    stateEv = m_stateEvent;
+                    timer = m_timer;
+                }
+            }
+            if (!hwnd) {
+                if (stateEv) WaitForSingleObject(stateEv, INFINITE);
+                continue;
+            }
+
+            const LONGLONG periodQpc = std::max<LONGLONG>(1, freq.QuadPart / static_cast<LONGLONG>(hz));
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            LONGLONG nextQpc = now.QuadPart + periodQpc;
+            HANDLE waits[2]{stateEv, timer};
+
+            for (;;) {
+                QueryPerformanceCounter(&now);
+                LONGLONG remQpc = nextQpc - now.QuadPart;
+                LONGLONG rem100ns = (remQpc > 0) ? (remQpc * 10000000LL / freq.QuadPart) : 0LL;
+                if (rem100ns < 2000LL) rem100ns = 2000LL;  // >= 0.2ms relative due time
+                LARGE_INTEGER due{};
+                due.QuadPart = -rem100ns;
+                SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE);
+
+                DWORD wr = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+                if (wr == WAIT_OBJECT_0) {
+                    std::lock_guard<std::mutex> lock(m_mtx);
+                    if (m_quit) {
+                        CancelWaitableTimer(timer);
+                        return;
+                    }
+                    if (!m_running || m_hz != hz || m_hwnd != hwnd || m_msg != msg) {
+                        CancelWaitableTimer(timer);
+                        break;
+                    }
+                    continue;
+                }
+                if (wr == WAIT_OBJECT_0 + 1) {
+                    bool stillRunning = false;
+                    {
+                        std::lock_guard<std::mutex> lock(m_mtx);
+                        if (m_quit) {
+                            CancelWaitableTimer(timer);
+                            return;
+                        }
+                        stillRunning = m_running && m_hwnd == hwnd && m_msg == msg && m_hz == hz;
+                    }
+                    if (!stillRunning) {
+                        CancelWaitableTimer(timer);
+                        break;
+                    }
+                    if (!m_tickPending.exchange(true, std::memory_order_acq_rel)) {
+                        if (!PostMessageW(hwnd, msg, 0, 0)) {
+                            m_tickPending.store(false, std::memory_order_release);
+                        }
+                    }
+                    QueryPerformanceCounter(&now);
+                    nextQpc += periodQpc;
+                    if (nextQpc <= now.QuadPart) {
+                        nextQpc = now.QuadPart + periodQpc;
+                    }
+                } else {
+                    CancelWaitableTimer(timer);
+                    break;
+                }
+            }
+        }
+    }
+
+    std::mutex m_mtx;
+    std::thread m_thread;
+    HANDLE m_stateEvent = nullptr;
+    HANDLE m_timer = nullptr;
+    HWND m_hwnd = nullptr;
+    UINT m_msg = 0;
+    UINT m_hz = 60;
+    bool m_running = false;
+    bool m_quit = false;
+    std::atomic<bool> m_tickPending{false};
+};
+
 inline int DipToPx(float dip, float scale) {
     return static_cast<int>(dip * scale + 0.5f);
 }
@@ -261,7 +462,7 @@ public:
         ReleaseBitmapOnly();
     }
 
-    ID2D1DCRenderTarget* Begin(ID2D1Factory* factory, int pxW, int pxH, float dpiScale) {
+    ID2D1DCRenderTarget* Begin(ID2D1Factory* factory, int pxW, int pxH, float dpiScale, bool clear = true) {
         if (!EnsureSurface(factory, pxW, pxH, dpiScale)) return nullptr;
         RECT bindRc{0, 0, pxW, pxH};
         if (FAILED(m_rt->BindDC(m_dc, &bindRc))) {
@@ -270,7 +471,7 @@ public:
             return nullptr;
         }
         m_rt->BeginDraw();
-        m_rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+        if (clear) m_rt->Clear(D2D1::ColorF(0, 0, 0, 0));
         return m_rt.Get();
     }
 
@@ -625,29 +826,7 @@ inline bool HandleDarkHeaderCustomDraw(HWND listView, NMHDR* nmh, LRESULT* out) 
 }
 
 struct ListPaintCache {
-    HDC memDc = nullptr;
-    HBITMAP bmp = nullptr;
-    HGDIOBJ oldBmp = nullptr;
-    int w = 0;
-    int h = 0;
     ULONGLONG lastWheelTick = 0;
-
-    void Release() {
-        if (memDc) {
-            if (oldBmp) SelectObject(memDc, oldBmp);
-            DeleteDC(memDc);
-            memDc = nullptr;
-        }
-        if (bmp) {
-            DeleteObject(bmp);
-            bmp = nullptr;
-        }
-        oldBmp = nullptr;
-        w = 0;
-        h = 0;
-    }
-
-    ~ListPaintCache() { Release(); }
 };
 
 inline ULONGLONG GetListViewLastWheelTick(HWND lv) {
@@ -660,9 +839,13 @@ inline ULONGLONG GetListViewLastWheelTick(HWND lv) {
 
 inline void SyncAttachedOverlayScrollBar(HWND lv);
 
+inline bool IsListViewDetailsMode(HWND lv) {
+    return lv && (ListView_GetView(lv) == LV_VIEW_DETAILS);
+}
+
 inline void EraseListViewColumnLinesInDc(HWND lv, HDC memDc, int clipTop, int clipBottom) {
     if (!lv || !memDc) return;
-    if ((GetWindowLongW(lv, GWL_STYLE) & LVS_TYPEMASK) != LVS_REPORT) return;
+    if (!IsListViewDetailsMode(lv)) return;
     HWND hdr = ListView_GetHeader(lv);
     if (!hdr) return;
 
@@ -685,26 +868,35 @@ inline void EraseListViewColumnLinesInDc(HWND lv, HDC memDc, int clipTop, int cl
 
         int srcX = (c + 1 < colCount && x + 2 < lrc.right)
             ? (x + 2)
-            : std::max<int>(lrc.left, x - 3);
+            : std::max<int>(lrc.left, x - 4);
         srcX = std::clamp<int>(srcX, lrc.left, lrc.right - 1);
 
-        if (x - 1 >= lrc.left && x - 1 < lrc.right) {
-            BitBlt(memDc, x - 1, topY, 1, h, memDc, srcX, topY, SRCCOPY);
-        }
-        if (x >= lrc.left && x < lrc.right) {
-            BitBlt(memDc, x, topY, 1, h, memDc, srcX, topY, SRCCOPY);
-        }
-        if (x + 1 >= lrc.left && x + 1 < lrc.right) {
-            BitBlt(memDc, x + 1, topY, 1, h, memDc, srcX, topY, SRCCOPY);
+        for (int dx = -2; dx <= 1; dx++) {
+            const int px = x + dx;
+            if (px >= lrc.left && px < lrc.right) {
+                BitBlt(memDc, px, topY, 1, h, memDc, srcX, topY, SRCCOPY);
+            }
         }
     }
 
-    // Erase any trailing 1 px right-edge border line
-    if (lrc.right >= 4) {
-        const int edgeSrc = lrc.right - 3;
+    // Erase any trailing 2 px right-edge border line
+    if (lrc.right >= 5) {
+        const int edgeSrc = lrc.right - 4;
         BitBlt(memDc, lrc.right - 2, topY, 1, h, memDc, edgeSrc, topY, SRCCOPY);
         BitBlt(memDc, lrc.right - 1, topY, 1, h, memDc, edgeSrc, topY, SRCCOPY);
     }
+}
+
+inline void EraseListViewColumnLinesOnPostPaint(HWND lv, const NMCUSTOMDRAW& nmcd) {
+    if (!lv || !nmcd.hdc) return;
+    RECT clip{};
+    int clipType = GetClipBox(nmcd.hdc, &clip);
+    if (clipType == NULLREGION) return;
+    RECT crc{};
+    GetClientRect(lv, &crc);
+    const int top = (clipType == ERROR) ? 0 : std::max<int>(0, clip.top);
+    const int bot = (clipType == ERROR) ? crc.bottom : std::min<int>(crc.bottom, clip.bottom);
+    EraseListViewColumnLinesInDc(lv, nmcd.hdc, top, bot);
 }
 
 inline LRESULT CALLBACK DarkListViewHeaderSubclassProc(
@@ -718,89 +910,28 @@ inline LRESULT CALLBACK DarkListViewHeaderSubclassProc(
             return res;
         }
     } else if (uMsg == WM_ERASEBKGND) {
-        if ((GetWindowLongW(hWnd, GWL_STYLE) & LVS_TYPEMASK) == LVS_REPORT) {
+        // Suppress live window-DC background erasure (triggered by ScrollWindowEx SW_ERASE)
+        // which wipes visible pixels before LVS_EX_DOUBLEBUFFER blits -> eliminates flashes.
+        // Offscreen double-buffer memory DCs have WindowFromDC(hdc) == nullptr and still fill normally.
+        HDC hdc = reinterpret_cast<HDC>(wParam);
+        if (hdc && WindowFromDC(hdc) == hWnd) {
             return 1;
-        }
-    } else if (uMsg == WM_PAINT) {
-        if ((GetWindowLongW(hWnd, GWL_STYLE) & LVS_TYPEMASK) == LVS_REPORT) {
-            PAINTSTRUCT ps{};
-            HDC paintDc = BeginPaint(hWnd, &ps);
-            RECT crc{};
-            GetClientRect(hWnd, &crc);
-            const int w = crc.right - crc.left;
-            const int h = crc.bottom - crc.top;
-            if (w > 0 && h > 0 && paintDc && cache) {
-                if (w != cache->w || h != cache->h || !cache->memDc || !cache->bmp) {
-                    cache->Release();
-                    cache->memDc = CreateCompatibleDC(paintDc);
-                    cache->bmp = cache->memDc ? CreateCompatibleBitmap(paintDc, w, h) : nullptr;
-                    if (cache->memDc && cache->bmp) {
-                        cache->oldBmp = SelectObject(cache->memDc, cache->bmp);
-                        cache->w = w;
-                        cache->h = h;
-                    } else {
-                        cache->Release();
-                    }
-                }
-
-                if (cache->memDc && cache->bmp) {
-                    int blitTop = ps.rcPaint.top;
-                    if (HWND hdr = ListView_GetHeader(hWnd); hdr && IsWindowVisible(hdr)) {
-                        RECT hrc{};
-                        if (GetClientRect(hdr, &hrc)) {
-                            MapWindowPoints(hdr, hWnd, reinterpret_cast<POINT*>(&hrc), 2);
-                            blitTop = std::max<int>(blitTop, hrc.bottom);
-                        }
-                    }
-                    const int dirtyTop = std::max<int>(ps.rcPaint.top, blitTop);
-                    const int dirtyBot = std::min<int>(ps.rcPaint.bottom, crc.bottom);
-                    const int dirtyLeft = std::max<int>(ps.rcPaint.left, crc.left);
-                    const int dirtyRight = std::min<int>(ps.rcPaint.right, crc.right);
-
-                    if (dirtyTop < dirtyBot && dirtyLeft < dirtyRight) {
-                        HRGN clipRgn = CreateRectRgn(dirtyLeft, dirtyTop, dirtyRight, dirtyBot);
-                        if (clipRgn) {
-                            SelectClipRgn(cache->memDc, clipRgn);
-                            DeleteObject(clipRgn);
-                        }
-                        RECT dirtyRc{dirtyLeft, dirtyTop, dirtyRight, dirtyBot};
-                        HBRUSH bgBr = CreateSolidBrush(ListView_GetBkColor(hWnd));
-                        if (bgBr) {
-                            FillRect(cache->memDc, &dirtyRc, bgBr);
-                            DeleteObject(bgBr);
-                        }
-                        DefSubclassProc(hWnd, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(cache->memDc),
-                                        PRF_CLIENT | PRF_ERASEBKGND);
-                        EraseListViewColumnLinesInDc(hWnd, cache->memDc, dirtyTop, dirtyBot);
-                        SelectClipRgn(cache->memDc, nullptr);
-
-                        if (HWND edit = ListView_GetEditControl(hWnd); edit && IsWindowVisible(edit)) {
-                            RECT erc{};
-                            if (GetClientRect(edit, &erc)) {
-                                MapWindowPoints(edit, hWnd, reinterpret_cast<POINT*>(&erc), 2);
-                                ExcludeClipRect(paintDc, erc.left, erc.top, erc.right, erc.bottom);
-                            }
-                        }
-                        BitBlt(paintDc, dirtyLeft, dirtyTop,
-                               dirtyRight - dirtyLeft,
-                               dirtyBot - dirtyTop,
-                               cache->memDc, dirtyLeft, dirtyTop, SRCCOPY);
-                    }
-                }
-            }
-            EndPaint(hWnd, &ps);
-            SyncAttachedOverlayScrollBar(hWnd);
-            return 0;
         }
     } else if (uMsg == WM_MOUSEWHEEL) {
         if (cache) cache->lastWheelTick = GetTickCount64();
         LRESULT res = DefSubclassProc(hWnd, uMsg, wParam, lParam);
         SyncAttachedOverlayScrollBar(hWnd);
         return res;
-    } else if (uMsg == WM_VSCROLL || uMsg == WM_KEYDOWN ||
-               uMsg == LVM_SETITEMCOUNT || uMsg == LVM_ENSUREVISIBLE ||
-               uMsg == LVM_SCROLL || uMsg == WM_SIZE) {
+    } else if (uMsg == WM_PAINT || uMsg == WM_VSCROLL || uMsg == WM_HSCROLL ||
+               uMsg == WM_KEYDOWN || uMsg == LVM_SETITEMCOUNT ||
+               uMsg == LVM_ENSUREVISIBLE || uMsg == LVM_SCROLL ||
+               uMsg == LVM_SETCOLUMNW || uMsg == LVM_DELETECOLUMN ||
+               uMsg == LVM_INSERTCOLUMNW || uMsg == WM_SIZE) {
         LRESULT res = DefSubclassProc(hWnd, uMsg, wParam, lParam);
+        if (uMsg == LVM_SETCOLUMNW || uMsg == LVM_DELETECOLUMN || uMsg == LVM_INSERTCOLUMNW) {
+            InvalidateRect(hWnd, nullptr, FALSE);
+            if (HWND hdr = ListView_GetHeader(hWnd)) InvalidateRect(hdr, nullptr, FALSE);
+        }
         SyncAttachedOverlayScrollBar(hWnd);
         return res;
     } else if (uMsg == WM_NCDESTROY) {
@@ -900,6 +1031,7 @@ public:
             }
         }
         if (m_hwnd && IsWindow(m_hwnd)) {
+            KillTimer(m_hwnd, kDragFlushTimerId);
             DestroyWindow(m_hwnd);
         }
         m_hwnd = nullptr;
@@ -908,6 +1040,11 @@ public:
         m_surface.Release();
         m_d2d.Reset();
         m_visible = false;
+        m_lastRgnW = -1;
+        m_lastRgnH = -1;
+        m_dragTimerArmed = false;
+        m_hasPendingDrag = false;
+        m_useVisualDragPos = false;
     }
 
     void SetDpiScale(float dpi) {
@@ -977,6 +1114,8 @@ public:
     }
 
 private:
+    static constexpr UINT_PTR kDragFlushTimerId = 0x5342;
+
     struct ThumbMetrics {
         bool valid = false;
         float thumbY = 0.0f;
@@ -998,9 +1137,14 @@ private:
         const int sbW = hasVScroll ? GetSystemMetrics(SM_CXVSCROLL) : 0;
         SetWindowPos(m_targetLv, nullptr, m_areaX, m_areaY, visW + sbW, m_areaH,
                      SWP_NOZORDER | SWP_NOACTIVATE);
-        HRGN rgn = CreateRectRgn(0, 0, visW, m_areaH);
-        if (rgn && !SetWindowRgn(m_targetLv, rgn, TRUE)) {
-            DeleteObject(rgn);
+        if (visW != m_lastRgnW || m_areaH != m_lastRgnH) {
+            HRGN rgn = CreateRectRgn(0, 0, visW, m_areaH);
+            if (rgn && SetWindowRgn(m_targetLv, rgn, FALSE)) {
+                m_lastRgnW = visW;
+                m_lastRgnH = m_areaH;
+            } else if (rgn) {
+                DeleteObject(rgn);
+            }
         }
         if (m_hwnd && IsWindow(m_hwnd)) {
             SetWindowPos(m_hwnd, nullptr, m_areaX + visW, m_areaY, barW, m_areaH,
@@ -1022,7 +1166,7 @@ private:
         if (si.nPage == 0 || si.nMax < static_cast<int>(si.nPage)) return tm;
 
         float topPad = 4.0f;
-        if ((GetWindowLongW(m_targetLv, GWL_STYLE) & LVS_TYPEMASK) == LVS_REPORT) {
+        if (IsListViewDetailsMode(m_targetLv)) {
             if (HWND hdr = ListView_GetHeader(m_targetLv); hdr && IsWindowVisible(hdr)) {
                 RECT hdrRc{};
                 if (GetClientRect(hdr, &hdrRc) && hdrRc.bottom > 0) {
@@ -1034,7 +1178,10 @@ private:
         const float totalRange = static_cast<float>(si.nMax - si.nMin + 1);
         const float thumbH = std::clamp((static_cast<float>(si.nPage) / totalRange) * trackH, 28.0f, trackH);
         const int maxPos = std::max(1, si.nMax - static_cast<int>(si.nPage) + 1 - si.nMin);
-        const float ratio = std::clamp(static_cast<float>(si.nPos - si.nMin) / static_cast<float>(maxPos), 0.0f, 1.0f);
+        const int effPos = (m_dragging && m_useVisualDragPos)
+            ? std::clamp(m_visualDragPos, si.nMin, si.nMin + maxPos)
+            : si.nPos;
+        const float ratio = std::clamp(static_cast<float>(effPos - si.nMin) / static_cast<float>(maxPos), 0.0f, 1.0f);
 
         tm.valid = true;
         tm.topPad = topPad;
@@ -1049,7 +1196,30 @@ private:
         return tm;
     }
 
-    void ScrollTargetToPos(int targetPos) {
+    int ComputeTargetPosFromLiveCursor() const {
+        if (!m_hwnd || !IsWindow(m_hwnd)) return -1;
+        RECT rc{};
+        GetClientRect(m_hwnd, &rc);
+        const float hDip = PxToDip(rc.bottom - rc.top, m_dpiScale);
+        POINT livePt{};
+        GetCursorPos(&livePt);
+        ScreenToClient(m_hwnd, &livePt);
+        const float yDip = PxToDip(livePt.y, m_dpiScale);
+        ThumbMetrics tm = ComputeMetrics(hDip);
+        if (!tm.valid) return -1;
+        const float travel = std::max(1.0f, tm.trackH - tm.thumbH);
+        const float desiredTop = std::clamp(yDip - m_dragGrabOffsetDip - tm.topPad, 0.0f, travel);
+        return tm.nMin + static_cast<int>(std::lround((desiredTop / travel) * tm.maxPos));
+    }
+
+    void FlushPendingDragScroll(bool syncToVsync) {
+        if (!m_hasPendingDrag) return;
+        m_hasPendingDrag = false;
+        m_lastDragFlushTick = GetTickCount64();
+        ScrollTargetToPos(m_pendingDragPos, syncToVsync);
+    }
+
+    void ScrollTargetToPos(int targetPos, bool syncToVsync = false) {
         if (!m_targetLv || !IsWindow(m_targetLv)) return;
         SCROLLINFO si{};
         si.cbSize = sizeof(si);
@@ -1060,17 +1230,35 @@ private:
         const int delta = targetPos - si.nPos;
         if (delta == 0) return;
 
-        if ((GetWindowLongW(m_targetLv, GWL_STYLE) & LVS_TYPEMASK) == LVS_REPORT) {
+        if (syncToVsync) {
+            BOOL dwmOn = FALSE;
+            if (SUCCEEDED(DwmIsCompositionEnabled(&dwmOn)) && dwmOn) {
+                DwmFlush();
+            }
+        }
+
+        const bool isDetails = IsListViewDetailsMode(m_targetLv);
+        int dy = delta;
+        if (isDetails) {
             int rowH = DipToPx(24.0f, m_dpiScale);
             RECT ir{};
             if (ListView_GetItemRect(m_targetLv, 0, &ir, LVIR_BOUNDS) && (ir.bottom - ir.top) > 4) {
                 rowH = ir.bottom - ir.top;
             }
-            ListView_Scroll(m_targetLv, 0, delta * rowH);
-        } else {
-            ListView_Scroll(m_targetLv, 0, delta);
+            dy = delta * rowH;
         }
+        ListView_Scroll(m_targetLv, 0, dy);
+        RECT crc{};
+        GetClientRect(m_targetLv, &crc);
+        const int viewH = std::max<int>(1, crc.bottom - crc.top);
+        // Full double-buffered repaint in Details mode eliminates bottom partial-row tearing.
+        if (isDetails || std::abs(dy) >= viewH / 2) {
+            InvalidateRect(m_targetLv, nullptr, FALSE);
+        }
+        // Flush ComCtl32's native double-buffered paint atomically inside this DWM frame.
+        UpdateWindow(m_targetLv);
         Sync();
+        if (m_hwnd && IsWindow(m_hwnd)) UpdateWindow(m_hwnd);
     }
 
     void Paint(HDC targetDc) {
@@ -1145,16 +1333,19 @@ private:
                     m_tracking = true;
                 }
                 if (m_dragging) {
-                    RECT rc{};
-                    GetClientRect(m_hwnd, &rc);
-                    const float hDip = PxToDip(rc.bottom - rc.top, m_dpiScale);
-                    const float yDip = PxToDip(static_cast<int>(static_cast<short>(HIWORD(lParam))), m_dpiScale);
-                    ThumbMetrics tm = ComputeMetrics(hDip);
-                    if (tm.valid) {
-                        const float travel = std::max(1.0f, tm.trackH - tm.thumbH);
-                        const float desiredTop = std::clamp(yDip - m_dragGrabOffsetDip - tm.topPad, 0.0f, travel);
-                        const int targetPos = tm.nMin + static_cast<int>(std::lround((desiredTop / travel) * tm.maxPos));
-                        ScrollTargetToPos(targetPos);
+                    const int targetPos = ComputeTargetPosFromLiveCursor();
+                    if (targetPos >= 0) {
+                        // Move the visual thumb immediately; WM_PAINT outranks WM_TIMER for 0ms lag.
+                        m_visualDragPos = targetPos;
+                        m_useVisualDragPos = true;
+                        InvalidateRect(m_hwnd, nullptr, FALSE);
+
+                        m_pendingDragPos = targetPos;
+                        m_hasPendingDrag = true;
+                        if (!m_dragTimerArmed) {
+                            SetTimer(m_hwnd, kDragFlushTimerId, 10, nullptr);
+                            m_dragTimerArmed = true;
+                        }
                     }
                     return 0;
                 }
@@ -1186,24 +1377,49 @@ private:
                     const float travel = std::max(1.0f, tm.trackH - tm.thumbH);
                     const float desiredTop = std::clamp(yDip - m_dragGrabOffsetDip - tm.topPad, 0.0f, travel);
                     const int targetPos = tm.nMin + static_cast<int>(std::lround((desiredTop / travel) * tm.maxPos));
-                    ScrollTargetToPos(targetPos);
+                    ScrollTargetToPos(targetPos, false);
                 }
                 m_dragging = true;
                 SetCapture(m_hwnd);
                 InvalidateRect(m_hwnd, nullptr, FALSE);
                 return 0;
             }
+            case WM_TIMER:
+                if (wParam == kDragFlushTimerId) {
+                    KillTimer(m_hwnd, kDragFlushTimerId);
+                    m_dragTimerArmed = false;
+                    if (m_dragging) {
+                        const int livePos = ComputeTargetPosFromLiveCursor();
+                        if (livePos >= 0) {
+                            m_visualDragPos = livePos;
+                            m_pendingDragPos = livePos;
+                            m_hasPendingDrag = true;
+                        }
+                    }
+                    FlushPendingDragScroll(true);
+                }
+                return 0;
             case WM_LBUTTONUP:
                 if (m_dragging) {
+                    KillTimer(m_hwnd, kDragFlushTimerId);
+                    m_dragTimerArmed = false;
+                    FlushPendingDragScroll(false);
                     m_dragging = false;
+                    m_useVisualDragPos = false;
                     ReleaseCapture();
+                    Sync();
                     InvalidateRect(m_hwnd, nullptr, FALSE);
                     if (m_onDragEnd) m_onDragEnd();
                 }
                 return 0;
             case WM_CAPTURECHANGED:
                 if (m_dragging) {
+                    KillTimer(m_hwnd, kDragFlushTimerId);
+                    m_dragTimerArmed = false;
+                    FlushPendingDragScroll(false);
                     m_dragging = false;
+                    m_useVisualDragPos = false;
+                    Sync();
                     InvalidateRect(m_hwnd, nullptr, FALSE);
                     if (m_onDragEnd) m_onDragEnd();
                 }
@@ -1227,6 +1443,8 @@ private:
     int m_areaY = 0;
     int m_areaW = 0;
     int m_areaH = 0;
+    int m_lastRgnW = -1;
+    int m_lastRgnH = -1;
     bool m_visible = false;
     bool m_lastHasVScroll = false;
     bool m_inSync = false;
@@ -1238,6 +1456,12 @@ private:
     bool m_hovered = false;
     bool m_tracking = false;
     bool m_dragging = false;
+    bool m_dragTimerArmed = false;
+    bool m_hasPendingDrag = false;
+    int m_pendingDragPos = 0;
+    int m_visualDragPos = 0;
+    bool m_useVisualDragPos = false;
+    ULONGLONG m_lastDragFlushTick = 0;
     float m_dragGrabOffsetDip = 0.0f;
     std::function<void()> m_onDragEnd;
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2d;
@@ -1314,6 +1538,83 @@ inline std::wstring FormatFileTimeZh(const FILETIME& ft) {
     swprintf_s(buf, L"%04u/%02u/%02u %02u:%02u",
                st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
     return buf;
+}
+
+inline bool ExtractImageListIconBgra(IImageList* il, int iconIdx, int pxSize,
+                                     std::vector<uint8_t>& outBgra) {
+    outBgra.clear();
+    if (!il || iconIdx < 0 || pxSize <= 0) return false;
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = pxSize;
+    bmi.bmiHeader.biHeight = -pxSize;  // top-down
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    HBITMAP hBmp = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!hBmp || !bits) {
+        if (hBmp) DeleteObject(hBmp);
+        return false;
+    }
+
+    const size_t totalBytes = static_cast<size_t>(pxSize) * static_cast<size_t>(pxSize) * 4u;
+    std::memset(bits, 0, totalBytes);
+
+    HDC memDc = CreateCompatibleDC(nullptr);
+    if (!memDc) {
+        DeleteObject(hBmp);
+        return false;
+    }
+    HGDIOBJ oldBmp = SelectObject(memDc, hBmp);
+
+    IMAGELISTDRAWPARAMS dp{};
+    dp.cbSize = sizeof(dp);
+    dp.himl = reinterpret_cast<HIMAGELIST>(il);
+    dp.i = iconIdx;
+    dp.hdcDst = memDc;
+    dp.x = 0;
+    dp.y = 0;
+    dp.cx = pxSize;
+    dp.cy = pxSize;
+    dp.xBitmap = 0;
+    dp.yBitmap = 0;
+    dp.rgbBk = CLR_NONE;
+    dp.rgbFg = CLR_NONE;
+    dp.fStyle = ILD_TRANSPARENT | ILD_SCALE;
+    dp.dwRop = SRCCOPY;
+    const HRESULT hr = il->Draw(&dp);
+
+    SelectObject(memDc, oldBmp);
+    DeleteDC(memDc);
+
+    if (FAILED(hr)) {
+        DeleteObject(hBmp);
+        return false;
+    }
+
+    outBgra.resize(totalBytes);
+    std::memcpy(outBgra.data(), bits, totalBytes);
+    DeleteObject(hBmp);
+
+    // Fix legacy 24-bit icons that leave alpha = 0 across all pixels.
+    bool anyAlpha = false;
+    for (size_t i = 3; i < totalBytes; i += 4) {
+        if (outBgra[i] != 0) {
+            anyAlpha = true;
+            break;
+        }
+    }
+    if (!anyAlpha) {
+        for (size_t i = 0; i + 3 < totalBytes; i += 4) {
+            if (outBgra[i] != 0 || outBgra[i + 1] != 0 || outBgra[i + 2] != 0) {
+                outBgra[i + 3] = 255;
+            }
+        }
+    }
+    return true;
 }
 
 }  // namespace macui

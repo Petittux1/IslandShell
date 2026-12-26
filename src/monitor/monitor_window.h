@@ -1,6 +1,7 @@
 #pragma once
 
 #include "perf_sampler.h"
+#include "../mac_d2d_table.h"
 #include "../mac_gradient_theme.h"
 #include "../mac_ui_theme.h"
 #include "../run_dialog.h"
@@ -111,10 +112,8 @@ private:
                        const D2D1_COLOR_F& secondaryColor = {});
 
     HWND m_hwnd = nullptr;
-    HWND m_procList = nullptr;
-    HWND m_startupList = nullptr;
-    macui::OverlayScrollBar m_procSb;
-    macui::OverlayScrollBar m_startupSb;
+    std::unique_ptr<macui::D2DTableView> m_procTable;
+    std::unique_ptr<macui::D2DTableView> m_startupTable;
     HWND m_searchEdit = nullptr;
     HFONT m_editFont = nullptr;
     HBRUSH m_editBgBrush = nullptr;

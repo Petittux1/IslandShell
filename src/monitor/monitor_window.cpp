@@ -37,28 +37,6 @@ enum {
     kCmdProperties,
 };
 
-void AutoFitMonitorColumns(HWND lv, int flexCol, int colCount, float minDip, float dpiScale) {
-    static thread_local bool s_inAutoFit = false;
-    if (s_inAutoFit) return;
-    if (!lv || !IsWindow(lv)) return;
-    HWND hdr = ListView_GetHeader(lv);
-    if (!hdr || Header_GetItemCount(hdr) < colCount) return;
-    RECT lrc{};
-    GetClientRect(lv, &lrc);
-    int innerW = lrc.right - lrc.left;
-    if (innerW < 200) return;
-    s_inAutoFit = true;
-    int fixedOther = 0;
-    for (int c = 0; c < colCount; c++) {
-        if (c != flexCol) fixedOther += ListView_GetColumnWidth(lv, c);
-    }
-    int want = std::max<int>(macui::DipToPx(minDip, dpiScale), innerW - fixedOther);
-    if (std::abs(ListView_GetColumnWidth(lv, flexCol) - want) > 0) {
-        ListView_SetColumnWidth(lv, flexCol, want);
-    }
-    s_inAutoFit = false;
-}
-
 bool PointInRect(const D2D1_RECT_F& r, float x, float y) {
     return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
 }
@@ -212,86 +190,159 @@ void MacMonitorWindow::CreateChildControls() {
     IImageList* smallList = nullptr;
     SHGetImageList(SHIL_SMALL, IID_PPV_ARGS(&smallList));
 
-    // Process virtual ListView
-    m_procList = CreateWindowExW(
-        0, WC_LISTVIEWW, L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPCHILDREN | LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
-        0, 0, 100, 100,
-        m_hwnd, reinterpret_cast<HMENU>(2001), hInst, nullptr);
-    ListView_SetExtendedListViewStyle(m_procList, LVS_EX_DOUBLEBUFFER | LVS_EX_FULLROWSELECT | LVS_EX_INFOTIP);
-    if (smallList) {
-        ListView_SetImageList(m_procList, reinterpret_cast<HIMAGELIST>(smallList), LVSIL_SMALL);
-    }
-    macui::StyleDarkListView(m_procList);
-
+    // Process Direct2D virtualized table
     const maci18n::UiLang lang = maci18n::GetUiLang();
-    struct ColSpec { PCWSTR text; int widthDip; int fmt; };
-    const ColSpec procCols[] = {
-        {maci18n::Pick(lang, L"Process Name", L"Nom du processus", L"\u8fdb\u7a0b\u540d\u79f0"), 260, LVCFMT_LEFT},
-        {L"PID", 76, LVCFMT_RIGHT},
-        {L"CPU", 82, LVCFMT_RIGHT},
-        {maci18n::Pick(lang, L"Memory (Private)", L"M\u00e9moire (priv\u00e9e)", L"\u5185\u5b58 (\u4e13\u7528)"), 110, LVCFMT_RIGHT},
-        {L"GPU", 80, LVCFMT_RIGHT},
-        {maci18n::Pick(lang, L"Disk", L"Disque", L"\u78c1\u76d8"), 96, LVCFMT_RIGHT},
-        {maci18n::Pick(lang, L"Threads", L"Threads", L"\u7ebf\u7a0b"), 70, LVCFMT_RIGHT},
-    };
-    HWND procHdr = ListView_GetHeader(m_procList);
-    for (int i = 0; i < 7; i++) {
-        LVCOLUMNW lvc{};
-        lvc.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT | LVCF_SUBITEM;
-        lvc.fmt = procCols[i].fmt;
-        lvc.cx = macui::DipToPx(static_cast<float>(procCols[i].widthDip), m_dpiScale);
-        lvc.pszText = const_cast<LPWSTR>(procCols[i].text);
-        lvc.iSubItem = i;
-        ListView_InsertColumn(m_procList, i, &lvc);
-        if (procHdr && i == m_sortCol) {
-            HDITEMW hdi{};
-            hdi.mask = HDI_FORMAT;
-            if (Header_GetItem(procHdr, i, &hdi)) {
-                hdi.fmt |= m_sortAsc ? HDF_SORTUP : HDF_SORTDOWN;
-                Header_SetItem(procHdr, i, &hdi);
+    {
+        macui::D2DTableCallbacks cb;
+        cb.getRowCount = [this]() -> int {
+            return m_snap ? static_cast<int>(m_procIndices.size()) : 0;
+        };
+        cb.getRowIconIndex = [this](int row) -> int {
+            if (!m_snap || row < 0 || row >= static_cast<int>(m_procIndices.size())) return -1;
+            return m_snap->processes[m_procIndices[row]].iconIndex;
+        };
+        cb.getCell = [this](int row, int col, macui::D2DTableCell& out) {
+            if (!m_snap || row < 0 || row >= static_cast<int>(m_procIndices.size())) return;
+            const auto& pr = m_snap->processes[m_procIndices[row]];
+            WCHAR buf[64]{};
+            switch (col) {
+                case 0:
+                    out.text = pr.name;
+                    out.color = RGB(240, 243, 250);
+                    out.useCustomColor = true;
+                    break;
+                case 1:
+                    swprintf_s(buf, L"%u", pr.pid);
+                    out.text = buf;
+                    out.color = RGB(205, 212, 224);
+                    out.useCustomColor = true;
+                    break;
+                case 2:
+                    swprintf_s(buf, L"%.1f%%", pr.cpuPercent);
+                    out.text = buf;
+                    out.useCustomColor = true;
+                    if (pr.cpuPercent >= 50.0) out.color = RGB(255, 92, 82);
+                    else if (pr.cpuPercent >= 15.0) out.color = RGB(255, 184, 64);
+                    else if (pr.cpuPercent < 0.05) out.color = RGB(192, 198, 212);
+                    else out.color = RGB(240, 243, 250);
+                    break;
+                case 3:
+                    swprintf_s(buf, L"%.1f MB", static_cast<double>(pr.workingSetPrivateBytes) / (1024.0 * 1024.0));
+                    out.text = buf;
+                    out.color = RGB(240, 243, 250);
+                    out.useCustomColor = true;
+                    break;
+                case 4:
+                    if (pr.gpuPercent > 0.05) {
+                        swprintf_s(buf, L"%.1f%%", pr.gpuPercent);
+                        out.text = buf;
+                    } else {
+                        out.text = L"0%";
+                    }
+                    out.useCustomColor = true;
+                    if (pr.gpuPercent >= 30.0) out.color = RGB(198, 124, 252);
+                    else if (pr.gpuPercent < 0.05) out.color = RGB(192, 198, 212);
+                    else out.color = RGB(240, 243, 250);
+                    break;
+                case 5:
+                    if (pr.diskBytesPerSec > 100.0) {
+                        out.text = macui::FormatRateZh(pr.diskBytesPerSec);
+                        out.color = RGB(240, 243, 250);
+                    } else {
+                        out.text = L"0 MB/s";
+                        out.color = RGB(192, 198, 212);
+                    }
+                    out.useCustomColor = true;
+                    break;
+                case 6:
+                    swprintf_s(buf, L"%u", pr.threadCount);
+                    out.text = buf;
+                    out.color = RGB(240, 243, 250);
+                    out.useCustomColor = true;
+                    break;
             }
-        }
+        };
+        cb.onColumnClick = [this](int col) {
+            if (m_sortCol == col) m_sortAsc = !m_sortAsc;
+            else { m_sortCol = col; m_sortAsc = (m_sortCol == 0 || m_sortCol == 1); }
+            if (m_procTable) m_procTable->SetSortIndicator(m_sortCol, m_sortAsc);
+            RebuildFilteredProcesses();
+        };
+        cb.onSelectionChanged = [this](int) { Render(); };
+        cb.onContextMenu = [this](int, POINT pt) { ShowProcessContextMenu(pt); };
+        cb.onKeyDown = [this](WPARAM vk) {
+            if (vk == VK_DELETE && m_tab == MonitorTab::Processes) EndSelectedProcess(false);
+        };
+        m_procTable = std::make_unique<macui::D2DTableView>();
+        m_procTable->Create(m_hwnd, cb);
+        m_procTable->SetDpiScale(m_dpiScale);
+        m_procTable->SetTheme(m_theme);
+        m_procTable->SetSystemIcons(smallList);
+        m_procTable->SetColumns({
+            {maci18n::Pick(lang, L"Process Name", L"Nom du processus", L"\u8fdb\u7a0b\u540d\u79f0"), 260, 140, false, true},
+            {L"PID", 76, 48, true, false},
+            {L"CPU", 82, 52, true, false},
+            {maci18n::Pick(lang, L"Memory (Private)", L"M\u00e9moire (priv\u00e9e)", L"\u5185\u5b58 (\u4e13\u7528)"), 122, 68, true, false},
+            {L"GPU", 80, 52, true, false},
+            {maci18n::Pick(lang, L"Disk", L"Disque", L"\u78c1\u76d8"), 96, 58, true, false},
+            {maci18n::Pick(lang, L"Threads", L"Threads", L"\u7ebf\u7a0b"), 74, 52, true, false},
+        });
+        m_procTable->SetSortIndicator(m_sortCol, m_sortAsc);
+        m_procTable->SetOnDragEnd([this]() {
+            if (m_pendingSnapRefresh && !m_inSizeMove) {
+                m_pendingSnapRefresh = false;
+                if (m_tab == MonitorTab::Processes) RebuildFilteredProcesses();
+                Render();
+            }
+        });
     }
-    macui::InstallResizeBorderPassThrough(m_procList, m_hwnd);
-    m_procSb.Create(m_hwnd, m_procList);
-    m_procSb.SetDpiScale(m_dpiScale);
-    m_procSb.SetCanvasColor(macui::GetThemeCanvasColorRef(m_theme));
-    m_procSb.SetOnDragEnd([this]() {
-        if (m_pendingSnapRefresh && !m_inSizeMove) {
-            m_pendingSnapRefresh = false;
-            if (m_tab == MonitorTab::Processes) RebuildFilteredProcesses();
-            Render();
-        }
-    });
 
-    // Startup apps ListView
-    m_startupList = CreateWindowExW(
-        0, WC_LISTVIEWW, L"",
-        WS_CHILD | WS_TABSTOP | WS_CLIPCHILDREN | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
-        0, 0, 100, 100,
-        m_hwnd, reinterpret_cast<HMENU>(2002), hInst, nullptr);
-    ListView_SetExtendedListViewStyle(m_startupList, LVS_EX_DOUBLEBUFFER | LVS_EX_FULLROWSELECT);
-    macui::StyleDarkListView(m_startupList);
-    const ColSpec startCols[] = {
-        {maci18n::Pick(lang, L"Name", L"Nom", L"\u540d\u79f0"), 210, LVCFMT_LEFT},
-        {maci18n::Pick(lang, L"Status", L"\u00c9tat", L"\u72b6\u6001"), 96, LVCFMT_LEFT},
-        {maci18n::Pick(lang, L"Scope", L"Port\u00e9e", L"\u8303\u56f4"), 168, LVCFMT_LEFT},
-        {maci18n::Pick(lang, L"Command Line", L"Ligne de commande", L"\u547d\u4ee4\u884c"), 420, LVCFMT_LEFT},
-    };
-    for (int i = 0; i < 4; i++) {
-        LVCOLUMNW lvc{};
-        lvc.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT | LVCF_SUBITEM;
-        lvc.fmt = startCols[i].fmt;
-        lvc.cx = macui::DipToPx(static_cast<float>(startCols[i].widthDip), m_dpiScale);
-        lvc.pszText = const_cast<LPWSTR>(startCols[i].text);
-        lvc.iSubItem = i;
-        ListView_InsertColumn(m_startupList, i, &lvc);
+    // Startup apps Direct2D virtualized table
+    {
+        macui::D2DTableCallbacks cb;
+        cb.getRowCount = [this]() -> int { return static_cast<int>(m_startupItems.size()); };
+        cb.getCell = [this](int row, int col, macui::D2DTableCell& out) {
+            if (row < 0 || row >= static_cast<int>(m_startupItems.size())) return;
+            const auto& it = m_startupItems[row];
+            const maci18n::UiLang curLang = maci18n::GetUiLang();
+            out.useCustomColor = true;
+            switch (col) {
+                case 0:
+                    out.text = it.name;
+                    out.color = RGB(240, 243, 250);
+                    break;
+                case 1:
+                    out.text = it.enabled
+                        ? maci18n::Pick(curLang, L"Enabled", L"Activ\u00e9", L"\u5df2\u542f\u7528")
+                        : maci18n::Pick(curLang, L"Disabled", L"D\u00e9sactiv\u00e9", L"\u5df2\u7981\u7528");
+                    out.color = it.enabled ? RGB(48, 209, 88) : RGB(125, 130, 145);
+                    break;
+                case 2:
+                    out.text = it.scopeLabel;
+                    out.color = RGB(205, 212, 224);
+                    break;
+                case 3:
+                    out.text = it.command;
+                    out.color = RGB(205, 212, 224);
+                    break;
+            }
+        };
+        cb.onSelectionChanged = [this](int) { Render(); };
+        cb.onDoubleClick = [this](int) { ToggleSelectedStartup(); };
+        cb.onKeyDown = [this](WPARAM vk) {
+            if (vk == VK_F5 && m_tab == MonitorTab::Startup) RefreshStartupList();
+        };
+        m_startupTable = std::make_unique<macui::D2DTableView>();
+        m_startupTable->Create(m_hwnd, cb);
+        m_startupTable->SetDpiScale(m_dpiScale);
+        m_startupTable->SetTheme(m_theme);
+        m_startupTable->SetColumns({
+            {maci18n::Pick(lang, L"Name", L"Nom", L"\u540d\u79f0"), 210, 110, false, false},
+            {maci18n::Pick(lang, L"Status", L"\u00c9tat", L"\u72b6\u6001"), 96, 64, false, false},
+            {maci18n::Pick(lang, L"Scope", L"Port\u00e9e", L"\u8303\u56f4"), 168, 90, false, false},
+            {maci18n::Pick(lang, L"Command Line", L"Ligne de commande", L"\u547d\u4ee4\u884c"), 420, 180, false, true},
+        });
     }
-    macui::InstallResizeBorderPassThrough(m_startupList, m_hwnd);
-    m_startupSb.Create(m_hwnd, m_startupList);
-    m_startupSb.SetDpiScale(m_dpiScale);
-    m_startupSb.SetCanvasColor(macui::GetThemeCanvasColorRef(m_theme));
 
     int fontPx = -macui::DipToPx(13.0f, m_dpiScale);
     m_editFont = CreateFontW(fontPx, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
@@ -322,11 +373,11 @@ LRESULT CALLBACK MacMonitorWindow::SearchEditProc(HWND hwnd, UINT msg, WPARAM wP
             SetWindowTextW(hwnd, L"");
             self->m_searchQuery.clear();
             self->RebuildFilteredProcesses();
-            SetFocus(self->m_procList);
+            if (self->m_procTable && self->m_procTable->Hwnd()) SetFocus(self->m_procTable->Hwnd());
             return 0;
         }
         if (wParam == VK_RETURN) {
-            SetFocus(self->m_procList);
+            if (self->m_procTable && self->m_procTable->Hwnd()) SetFocus(self->m_procTable->Hwnd());
             return 0;
         }
     }
@@ -346,20 +397,8 @@ void MacMonitorWindow::ApplyTheme(const macui::GradientTheme& theme) {
     if (m_editBgBrush) DeleteObject(m_editBgBrush);
     m_editBgBrush = CreateSolidBrush(pal.surface);
     if (m_searchEdit) InvalidateRect(m_searchEdit, nullptr, TRUE);
-    if (m_procList) {
-        ListView_SetBkColor(m_procList, pal.canvas);
-        ListView_SetTextBkColor(m_procList, pal.canvas);
-        InvalidateRect(m_procList, nullptr, TRUE);
-        if (HWND hdr = ListView_GetHeader(m_procList)) InvalidateRect(hdr, nullptr, TRUE);
-    }
-    m_procSb.SetCanvasColor(pal.canvas);
-    if (m_startupList) {
-        ListView_SetBkColor(m_startupList, pal.canvas);
-        ListView_SetTextBkColor(m_startupList, pal.canvas);
-        InvalidateRect(m_startupList, nullptr, TRUE);
-        if (HWND hdr = ListView_GetHeader(m_startupList)) InvalidateRect(hdr, nullptr, TRUE);
-    }
-    m_startupSb.SetCanvasColor(pal.canvas);
+    if (m_procTable) m_procTable->SetTheme(m_theme);
+    if (m_startupTable) m_startupTable->SetTheme(m_theme);
     Render();
 }
 
@@ -421,15 +460,15 @@ void MacMonitorWindow::LayoutChildren() {
     int listW = std::max<int>(100, (rc.right - rc.left) - listX * 2);
     int listH = std::max<int>(40, static_cast<int>(rc.bottom - rc.top) - listY - macui::DipToPx(kFrameInset + kFooterH + 1.0f, m_dpiScale));
 
-    if (m_procList) {
+    if (m_procTable) {
         bool showProc = (m_tab == MonitorTab::Processes);
-        m_procSb.LayoutForArea(listX, listY, listW, listH, showProc);
-        if (showProc) AutoFitMonitorColumns(m_procList, 0, 7, 240.0f, m_dpiScale);
+        m_procTable->SetBounds(listX, listY, listW, listH);
+        m_procTable->SetVisible(showProc);
     }
-    if (m_startupList) {
+    if (m_startupTable) {
         bool showStart = (m_tab == MonitorTab::Startup);
-        m_startupSb.LayoutForArea(listX, listY, listW, listH, showStart);
-        if (showStart) AutoFitMonitorColumns(m_startupList, 3, 4, 280.0f, m_dpiScale);
+        m_startupTable->SetBounds(listX, listY, listW, listH);
+        m_startupTable->SetVisible(showStart);
     }
     if (m_searchEdit) {
         int sx = macui::DipToPx(m_searchRect.left + 26.0f, m_dpiScale);
@@ -455,8 +494,8 @@ void MacMonitorWindow::UpdateLiquidGlassMargins(bool forceRefresh) {
 void MacMonitorWindow::SwitchTab(MonitorTab tab) {
     m_tab = tab;
     UpdateLiquidGlassMargins();
-    if (m_procList) ShowWindow(m_procList, tab == MonitorTab::Processes ? SW_SHOW : SW_HIDE);
-    if (m_startupList) ShowWindow(m_startupList, tab == MonitorTab::Startup ? SW_SHOW : SW_HIDE);
+    if (m_procTable) m_procTable->SetVisible(tab == MonitorTab::Processes);
+    if (m_startupTable) m_startupTable->SetVisible(tab == MonitorTab::Startup);
     if (m_searchEdit) ShowWindow(m_searchEdit, tab == MonitorTab::Processes ? SW_SHOW : SW_HIDE);
     m_statusBanner.clear();
     LayoutChildren();
@@ -710,7 +749,7 @@ void MacMonitorWindow::Render(HDC targetDc) {
             m_rt->DrawTextW(msg.c_str(), static_cast<UINT32>(msg.size()), m_fontUi12.Get(),
                             D2D1::RectF(cardL + 14.0f, cardB - kFooterH, m_startRefreshRect.left - 12.0f, cardB), brush.Get());
 
-            int selRow = ListView_GetNextItem(m_startupList, -1, LVNI_SELECTED);
+            int selRow = m_startupTable ? m_startupTable->SelectedRow() : -1;
             bool hasSel = (selRow >= 0 && selRow < static_cast<int>(m_startupItems.size()));
             PCWSTR toggleLbl = (hasSel && m_startupItems[selRow].enabled)
                 ? maci18n::Pick(lang, L"Disable", L"D\u00e9sactiver", L"\u7981\u7528\u542f\u52a8\u9879")
@@ -1181,7 +1220,7 @@ void MacMonitorWindow::RebuildFilteredProcesses() {
     if (!m_snap) return;
 
     // Remember previously focused PID before updating index vector
-    int selRow = ListView_GetNextItem(m_procList, -1, LVNI_SELECTED);
+    int selRow = m_procTable ? m_procTable->SelectedRow() : -1;
     if (selRow >= 0 && selRow < static_cast<int>(m_procIndices.size())) {
         m_selectedPid = m_snap->processes[m_procIndices[selRow]].pid;
     }
@@ -1218,61 +1257,30 @@ void MacMonitorWindow::RebuildFilteredProcesses() {
         return asc ? (cmp < 0) : (cmp > 0);
     });
 
-    const size_t prevCount = m_procIndices.size();
     m_procIndices = std::move(filtered);
-    if (m_procIndices.size() != prevCount) {
-        ListView_SetItemCountEx(m_procList, static_cast<int>(m_procIndices.size()), LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
-    }
-    if (m_procSb.Sync()) {
-        AutoFitMonitorColumns(m_procList, 0, 7, 240.0f, m_dpiScale);
-    }
-
-    if (m_selectedPid != 0) {
-        int newRow = -1;
-        for (int r = 0; r < static_cast<int>(m_procIndices.size()); r++) {
-            if (m_snap->processes[m_procIndices[r]].pid == m_selectedPid) {
-                newRow = r;
-                break;
+    if (m_procTable) {
+        if (m_selectedPid != 0) {
+            int newRow = -1;
+            for (int r = 0; r < static_cast<int>(m_procIndices.size()); r++) {
+                if (m_snap->processes[m_procIndices[r]].pid == m_selectedPid) {
+                    newRow = r;
+                    break;
+                }
             }
+            m_procTable->SetSelectedRow(newRow, false);
         }
-        if (newRow >= 0 && newRow != selRow) {
-            if (selRow >= 0) ListView_SetItemState(m_procList, selRow, 0, LVIS_SELECTED | LVIS_FOCUSED);
-            ListView_SetItemState(m_procList, newRow, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-        }
+        m_procTable->RefreshData(false);
     }
-    InvalidateRect(m_procList, nullptr, FALSE);
 }
 
 void MacMonitorWindow::RefreshStartupList() {
     m_startupItems = EnumerateStartupItems();
-    if (!m_startupList) return;
-
-    SendMessageW(m_startupList, WM_SETREDRAW, FALSE, 0);
-    ListView_DeleteAllItems(m_startupList);
-    for (int i = 0; i < static_cast<int>(m_startupItems.size()); i++) {
-        const auto& it = m_startupItems[i];
-        LVITEMW lvi{};
-        lvi.mask = LVIF_TEXT;
-        lvi.iItem = i;
-        lvi.pszText = const_cast<LPWSTR>(it.name.c_str());
-        int row = ListView_InsertItem(m_startupList, &lvi);
-        if (row < 0) continue;
-        PCWSTR st = it.enabled
-            ? maci18n::T(L"Enabled", L"Activ\u00e9", L"\u5df2\u542f\u7528")
-            : maci18n::T(L"Disabled", L"D\u00e9sactiv\u00e9", L"\u5df2\u7981\u7528");
-        ListView_SetItemText(m_startupList, row, 1, const_cast<LPWSTR>(st));
-        ListView_SetItemText(m_startupList, row, 2, const_cast<LPWSTR>(it.scopeLabel.c_str()));
-        ListView_SetItemText(m_startupList, row, 3, const_cast<LPWSTR>(it.command.c_str()));
-    }
-    SendMessageW(m_startupList, WM_SETREDRAW, TRUE, 0);
-    m_startupSb.Sync();
-    AutoFitMonitorColumns(m_startupList, 3, 4, 280.0f, m_dpiScale);
-    InvalidateRect(m_startupList, nullptr, TRUE);
+    if (m_startupTable) m_startupTable->RefreshData(false);
     Render();
 }
 
 void MacMonitorWindow::ToggleSelectedStartup() {
-    int row = ListView_GetNextItem(m_startupList, -1, LVNI_SELECTED);
+    int row = m_startupTable ? m_startupTable->SelectedRow() : -1;
     if (row < 0 || row >= static_cast<int>(m_startupItems.size())) return;
     DWORD err = ERROR_SUCCESS;
     bool nextState = !m_startupItems[row].enabled;
@@ -1282,7 +1290,7 @@ void MacMonitorWindow::ToggleSelectedStartup() {
             lang, L"Updated startup item: ", L"D\u00e9marrage mis \u00e0 jour : ", L"\u5df2\u66f4\u65b0\u542f\u52a8\u9879\u72b6\u6001: ")) +
             m_startupItems[row].name;
         RefreshStartupList();
-        ListView_SetItemState(m_startupList, row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        if (m_startupTable) m_startupTable->SetSelectedRow(row, true);
     } else if (err == ERROR_ACCESS_DENIED) {
         m_statusBanner = maci18n::Pick(
             lang,
@@ -1294,14 +1302,14 @@ void MacMonitorWindow::ToggleSelectedStartup() {
 }
 
 void MacMonitorWindow::OpenSelectedStartupLocation() {
-    int row = ListView_GetNextItem(m_startupList, -1, LVNI_SELECTED);
+    int row = m_startupTable ? m_startupTable->SelectedRow() : -1;
     if (row < 0 || row >= static_cast<int>(m_startupItems.size())) return;
     OpenProcessFileLocation(m_startupItems[row].exePath);
 }
 
 const ProcessRow* MacMonitorWindow::SelectedProcess() const {
-    if (!m_snap || !m_procList) return nullptr;
-    int row = ListView_GetNextItem(m_procList, -1, LVNI_SELECTED);
+    if (!m_snap || !m_procTable) return nullptr;
+    int row = m_procTable->SelectedRow();
     if (row < 0 || row >= static_cast<int>(m_procIndices.size())) return nullptr;
     int idx = m_procIndices[row];
     if (idx < 0 || idx >= static_cast<int>(m_snap->processes.size())) return nullptr;
@@ -1472,7 +1480,7 @@ bool MacMonitorWindow::HandleAccelerator(const MSG& msg) {
     if (ctrl && vk == '1') { SwitchTab(MonitorTab::Processes); return true; }
     if (ctrl && vk == '2') { SwitchTab(MonitorTab::Performance); return true; }
     if (ctrl && vk == '3') { SwitchTab(MonitorTab::Startup); return true; }
-    if (vk == VK_DELETE && m_tab == MonitorTab::Processes && GetFocus() == m_procList) {
+    if (vk == VK_DELETE && m_tab == MonitorTab::Processes && m_procTable && GetFocus() == m_procTable->Hwnd()) {
         EndSelectedProcess(false);
         return true;
     }
@@ -1520,21 +1528,25 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                              L"Rechercher un processus ou PID\u2026",
                              L"\u641c\u7d22\u8fdb\u7a0b\u6216 PID\u2026")));
         }
-        auto setColText = [](HWND lv, int colIdx, PCWSTR txt) {
-            if (!lv) return;
-            LVCOLUMNW lvc{};
-            lvc.mask = LVCF_TEXT;
-            lvc.pszText = const_cast<LPWSTR>(txt);
-            ListView_SetColumn(lv, colIdx, &lvc);
-        };
-        setColText(m_procList, 0, maci18n::Pick(lang, L"Process Name", L"Nom du processus", L"\u8fdb\u7a0b\u540d\u79f0"));
-        setColText(m_procList, 3, maci18n::Pick(lang, L"Memory (Private)", L"M\u00e9moire (priv\u00e9e)", L"\u5185\u5b58 (\u4e13\u7528)"));
-        setColText(m_procList, 5, maci18n::Pick(lang, L"Disk", L"Disque", L"\u78c1\u76d8"));
-        setColText(m_procList, 6, maci18n::Pick(lang, L"Threads", L"Threads", L"\u7ebf\u7a0b"));
-        setColText(m_startupList, 0, maci18n::Pick(lang, L"Name", L"Nom", L"\u540d\u79f0"));
-        setColText(m_startupList, 1, maci18n::Pick(lang, L"Status", L"\u00c9tat", L"\u72b6\u6001"));
-        setColText(m_startupList, 2, maci18n::Pick(lang, L"Scope", L"Port\u00e9e", L"\u8303\u56f4"));
-        setColText(m_startupList, 3, maci18n::Pick(lang, L"Command Line", L"Ligne de commande", L"\u547d\u4ee4\u884c"));
+        if (m_procTable) {
+            m_procTable->UpdateColumnTitles({
+                maci18n::Pick(lang, L"Process Name", L"Nom du processus", L"\u8fdb\u7a0b\u540d\u79f0"),
+                L"PID",
+                L"CPU",
+                maci18n::Pick(lang, L"Memory (Private)", L"M\u00e9moire (priv\u00e9e)", L"\u5185\u5b58 (\u4e13\u7528)"),
+                L"GPU",
+                maci18n::Pick(lang, L"Disk", L"Disque", L"\u78c1\u76d8"),
+                maci18n::Pick(lang, L"Threads", L"Threads", L"\u7ebf\u7a0b"),
+            });
+        }
+        if (m_startupTable) {
+            m_startupTable->UpdateColumnTitles({
+                maci18n::Pick(lang, L"Name", L"Nom", L"\u540d\u79f0"),
+                maci18n::Pick(lang, L"Status", L"\u00c9tat", L"\u72b6\u6001"),
+                maci18n::Pick(lang, L"Scope", L"Port\u00e9e", L"\u8303\u56f4"),
+                maci18n::Pick(lang, L"Command Line", L"Ligne de commande", L"\u547d\u4ee4\u884c"),
+            });
+        }
         RefreshStartupList();
         Render();
         return 0;
@@ -1598,8 +1610,8 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_DPICHANGED: {
             m_dpiScale = static_cast<float>(HIWORD(wParam)) / 96.0f;
             DiscardD2D();
-            m_procSb.SetDpiScale(m_dpiScale);
-            m_startupSb.SetDpiScale(m_dpiScale);
+            if (m_procTable) m_procTable->SetDpiScale(m_dpiScale);
+            if (m_startupTable) m_startupTable->SetDpiScale(m_dpiScale);
             UpdateLiquidGlassMargins();
             const auto* prc = reinterpret_cast<const RECT*>(lParam);
             SetWindowPos(m_hwnd, nullptr, prc->left, prc->top,
@@ -1643,11 +1655,11 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_APP_SNAPSHOT_READY: {
             m_snap = m_sampler.Latest();
             if (IsIconic(m_hwnd)) return 0;
-            const bool scrolling = (m_tab == MonitorTab::Processes) &&
-                (m_procSb.IsDragging() || (GetTickCount64() - macui::GetListViewLastWheelTick(m_procList) < 250));
+            const bool scrolling = (m_tab == MonitorTab::Processes) && m_procTable &&
+                (m_procTable->IsDraggingScrollbar() || (GetTickCount64() - m_procTable->LastWheelTick() < 250));
             if (m_inSizeMove || scrolling) {
                 m_pendingSnapRefresh = true;
-                if (!m_inSizeMove && !m_procSb.IsDragging()) {
+                if (!m_inSizeMove && (!m_procTable || !m_procTable->IsDraggingScrollbar())) {
                     SetTimer(m_hwnd, kScrollFlushTimerId, 280, nullptr);
                 }
                 return 0;
@@ -1702,8 +1714,8 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 Render();
             } else if (wParam == kScrollFlushTimerId) {
                 KillTimer(m_hwnd, kScrollFlushTimerId);
-                if (m_pendingSnapRefresh && !m_inSizeMove && !m_procSb.IsDragging()) {
-                    if (GetTickCount64() - macui::GetListViewLastWheelTick(m_procList) < 220) {
+                if (m_pendingSnapRefresh && !m_inSizeMove && (!m_procTable || !m_procTable->IsDraggingScrollbar())) {
+                    if (m_procTable && GetTickCount64() - m_procTable->LastWheelTick() < 220) {
                         SetTimer(m_hwnd, kScrollFlushTimerId, 240, nullptr);
                     } else {
                         m_pendingSnapRefresh = false;
@@ -1761,146 +1773,9 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 Render();
             }
             return 0;
-        case WM_NOTIFY: {
-            auto* nmh = reinterpret_cast<NMHDR*>(lParam);
-            if (!nmh) break;
-            LRESULT hdrRes = 0;
-            if (macui::HandleDarkHeaderCustomDraw(m_procList, nmh, &hdrRes) ||
-                macui::HandleDarkHeaderCustomDraw(m_startupList, nmh, &hdrRes)) {
-                return hdrRes;
-            }
-            if (nmh->hwndFrom == m_procList) {
-                if (nmh->code == LVN_GETDISPINFOW) {
-                    auto* disp = reinterpret_cast<NMLVDISPINFOW*>(lParam);
-                    int r = disp->item.iItem;
-                    if (!m_snap || r < 0 || r >= static_cast<int>(m_procIndices.size())) return 0;
-                    const auto& p = m_snap->processes[m_procIndices[r]];
-                    if (disp->item.mask & LVIF_IMAGE) {
-                        disp->item.iImage = p.iconIndex;
-                    }
-                    if (disp->item.mask & LVIF_TEXT) {
-                        switch (disp->item.iSubItem) {
-                            case 0:
-                                wcsncpy_s(disp->item.pszText, disp->item.cchTextMax, p.name.c_str(), _TRUNCATE);
-                                break;
-                            case 1:
-                                swprintf_s(disp->item.pszText, disp->item.cchTextMax, L"%u", p.pid);
-                                break;
-                            case 2:
-                                swprintf_s(disp->item.pszText, disp->item.cchTextMax, L"%.1f%%", p.cpuPercent);
-                                break;
-                            case 3:
-                                swprintf_s(disp->item.pszText, disp->item.cchTextMax, L"%.1f MB",
-                                           static_cast<double>(p.workingSetPrivateBytes) / (1024.0 * 1024.0));
-                                break;
-                            case 4:
-                                if (p.gpuPercent > 0.05) {
-                                    swprintf_s(disp->item.pszText, disp->item.cchTextMax, L"%.1f%%", p.gpuPercent);
-                                } else {
-                                    wcsncpy_s(disp->item.pszText, disp->item.cchTextMax, L"0%", _TRUNCATE);
-                                }
-                                break;
-                            case 5:
-                                if (p.diskBytesPerSec > 100.0) {
-                                    std::wstring rate = macui::FormatRateZh(p.diskBytesPerSec);
-                                    wcsncpy_s(disp->item.pszText, disp->item.cchTextMax, rate.c_str(), _TRUNCATE);
-                                } else {
-                                    wcsncpy_s(disp->item.pszText, disp->item.cchTextMax, L"0 MB/s", _TRUNCATE);
-                                }
-                                break;
-                            case 6:
-                                swprintf_s(disp->item.pszText, disp->item.cchTextMax, L"%u", p.threadCount);
-                                break;
-                        }
-                    }
-                    return 0;
-                }
-                if (nmh->code == LVN_COLUMNCLICK) {
-                    auto* nmlv = reinterpret_cast<NMLISTVIEW*>(lParam);
-                    if (m_sortCol == nmlv->iSubItem) {
-                        m_sortAsc = !m_sortAsc;
-                    } else {
-                        m_sortCol = nmlv->iSubItem;
-                        m_sortAsc = (m_sortCol == 0 || m_sortCol == 1);
-                    }
-                    if (HWND hdr = ListView_GetHeader(m_procList)) {
-                        for (int i = 0; i < 7; i++) {
-                            HDITEMW hdi{};
-                            hdi.mask = HDI_FORMAT;
-                            if (Header_GetItem(hdr, i, &hdi)) {
-                                hdi.fmt &= ~(HDF_SORTUP | HDF_SORTDOWN);
-                                if (i == m_sortCol) hdi.fmt |= m_sortAsc ? HDF_SORTUP : HDF_SORTDOWN;
-                                Header_SetItem(hdr, i, &hdi);
-                            }
-                        }
-                    }
-                    RebuildFilteredProcesses();
-                    return 0;
-                }
-                if (nmh->code == LVN_ITEMCHANGED) {
-                    Render();
-                    return 0;
-                }
-                if (nmh->code == NM_RCLICK) {
-                    POINT pt{};
-                    GetCursorPos(&pt);
-                    ShowProcessContextMenu(pt);
-                    return 0;
-                }
-                if (nmh->code == NM_CUSTOMDRAW) {
-                    auto* cd = reinterpret_cast<NMLVCUSTOMDRAW*>(lParam);
-                    if (cd->nmcd.dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
-                    if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) return CDRF_NOTIFYSUBITEMDRAW;
-                    if (cd->nmcd.dwDrawStage == (CDDS_ITEMPREPAINT | CDDS_SUBITEM)) {
-                        int row = static_cast<int>(cd->nmcd.dwItemSpec);
-                        bool sel = (ListView_GetItemState(m_procList, row, LVIS_SELECTED) & LVIS_SELECTED) != 0;
-                        cd->clrTextBk = sel ? macui::GetThemeSelectionBgRef(m_theme) : macui::GetThemeCanvasColorRef(m_theme);
-                        cd->clrText = RGB(240, 243, 250);
-                        if (m_snap && row >= 0 && row < static_cast<int>(m_procIndices.size())) {
-                            const auto& pr = m_snap->processes[m_procIndices[row]];
-                            if (cd->iSubItem == 2) {
-                                if (pr.cpuPercent >= 50.0) cd->clrText = RGB(255, 92, 82);
-                                else if (pr.cpuPercent >= 15.0) cd->clrText = RGB(255, 184, 64);
-                                else if (pr.cpuPercent < 0.05) cd->clrText = RGB(192, 198, 212);
-                            } else if (cd->iSubItem == 4) {
-                                if (pr.gpuPercent >= 30.0) cd->clrText = RGB(198, 124, 252);
-                                else if (pr.gpuPercent < 0.05) cd->clrText = RGB(192, 198, 212);
-                            } else if (cd->iSubItem == 5 && pr.diskBytesPerSec <= 100.0) {
-                                cd->clrText = RGB(192, 198, 212);
-                            } else if (cd->iSubItem == 1) {
-                                cd->clrText = RGB(205, 212, 224);
-                            }
-                        }
-                        return CDRF_NEWFONT;
-                    }
-                }
-            } else if (nmh->hwndFrom == m_startupList) {
-                if (nmh->code == LVN_ITEMCHANGED || nmh->code == NM_DBLCLK) {
-                    if (nmh->code == NM_DBLCLK) ToggleSelectedStartup();
-                    else Render();
-                    return 0;
-                }
-                if (nmh->code == NM_CUSTOMDRAW) {
-                    auto* cd = reinterpret_cast<NMLVCUSTOMDRAW*>(lParam);
-                    if (cd->nmcd.dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
-                    if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) return CDRF_NOTIFYSUBITEMDRAW;
-                    if (cd->nmcd.dwDrawStage == (CDDS_ITEMPREPAINT | CDDS_SUBITEM)) {
-                        int row = static_cast<int>(cd->nmcd.dwItemSpec);
-                        bool sel = (ListView_GetItemState(m_startupList, row, LVIS_SELECTED) & LVIS_SELECTED) != 0;
-                        cd->clrTextBk = sel ? macui::GetThemeSelectionBgRef(m_theme) : macui::GetThemeCanvasColorRef(m_theme);
-                        cd->clrText = (cd->iSubItem == 0) ? RGB(240, 243, 250) : RGB(205, 212, 224);
-                        if (cd->iSubItem == 1 && row >= 0 && row < static_cast<int>(m_startupItems.size())) {
-                            cd->clrText = m_startupItems[row].enabled ? RGB(48, 209, 88) : RGB(125, 130, 145);
-                        }
-                        return CDRF_NEWFONT;
-                    }
-                }
-            }
-            break;
-        }
         case WM_DESTROY:
-            m_procSb.Destroy();
-            m_startupSb.Destroy();
+            m_procTable.reset();
+            m_startupTable.reset();
             m_sampler.Stop();
             PostQuitMessage(0);
             return 0;

@@ -26,6 +26,7 @@ struct PhotosViewCallbacks {
     std::function<void(POINT screenPt, bool onItem)> onContextMenu;
     std::function<void()> onFocusAcquired;
     std::function<void()> onRequestQuickLook;
+    std::function<void()> onBeginDrag;
 };
 
 class PhotosViewControl {
@@ -93,7 +94,10 @@ private:
         int pxW = 0;
         int pxH = 0;
         int targetEdge = 0;
+        uint64_t sizeBytes = 0;
+        uint64_t mtime = 0;
         bool atFullRes = false;
+        bool isFallbackIcon = false;
     };
 
     struct CachedThumb {
@@ -102,7 +106,10 @@ private:
         int pxW = 0;
         int pxH = 0;
         int targetEdge = 0;
+        uint64_t sizeBytes = 0;
+        uint64_t mtime = 0;
         bool atFullRes = false;
+        bool isFallbackIcon = false;
         std::list<std::wstring>::iterator lruIt;
     };
 
@@ -119,6 +126,7 @@ private:
     void ApplyThumbUpdates();
     void EvictLruIfNeeded();
     void StartScrollTimer();
+    void StopScrollTimer();
     int HitTestTile(float dipX, float dipY) const;
     int HitTestFolder(float dipX, float dipY) const;
     std::wstring ActiveDateLabelAtScroll(float scrollY) const;
@@ -138,8 +146,16 @@ private:
     float m_targetScrollY = 0.0f;
     float m_lastLayoutW = 0.0f;
     bool m_scrollingActive = false;
+    bool m_scrollTimerRunning = false;
+    macui::HighResFramePacer m_scrollPacer;
+    LARGE_INTEGER m_lastScrollQpc{};
+    LARGE_INTEGER m_qpcFreq{};
     bool m_draggingScrollbar = false;
     float m_scrollDragOffset = 0.0f;
+    bool m_dragCandidate = false;
+    bool m_dragCollapseOnUp = false;
+    int m_dragTileIdx = -1;
+    POINT m_dragDownPx{};
     bool m_hoverScrollbar = false;
     bool m_trackingMouse = false;
 
@@ -159,6 +175,7 @@ private:
     std::vector<ThumbResult> m_pendingThumbs;
     std::unordered_map<std::wstring, uint64_t> m_inFlightThumbs;
     std::unordered_map<std::wstring, int> m_failCount;
+    std::unordered_map<std::wstring, int> m_fallbackRetries;
     std::list<std::wstring> m_lruList;
     std::unordered_map<std::wstring, CachedThumb> m_thumbCache;
     size_t m_thumbCacheBytes = 0;
@@ -170,6 +187,7 @@ private:
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_fontLabel;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_fontSmall;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_fontGlyph;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_brush;
     macui::MacGlassSurface m_surface;
 };
 

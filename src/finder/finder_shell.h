@@ -118,6 +118,7 @@ bool EnumerateThisPc(std::vector<FinderItem>& itemsOut, std::vector<DriveInfo>& 
 bool EnumerateRecycleBin(std::vector<FinderItem>& out);
 
 // Thumbnail & preview helpers (call from worker thread with COM initialized)
+bool IsFileCurrentlyBeingWritten(const std::wstring& fullPath);
 int FetchExactSystemIconIndex(const std::wstring& fullPath, bool isDir);
 HBITMAP LoadShellThumbnailHBitmap(const std::wstring& fullPath, int targetPx);
 bool QueryImageDimensions(const std::wstring& fullPath, int& widthOut, int& heightOut);

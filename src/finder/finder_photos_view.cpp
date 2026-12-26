@@ -20,8 +20,11 @@ namespace {
 constexpr PCWSTR kPhotosViewClass = L"MacFinder_PhotosView";
 constexpr UINT WM_APP_PV_ASPECT = WM_APP + 21;
 constexpr UINT WM_APP_PV_THUMB = WM_APP + 22;
-constexpr UINT_PTR kScrollTimerId = 1;
+constexpr UINT WM_APP_PV_SCROLL_TICK = WM_APP + 23;
 constexpr UINT_PTR kScrubHideTimerId = 2;
+constexpr UINT_PTR kThumbRetryTimerId = 43;
+constexpr float kScrollDecay = 18.0f;
+constexpr int kMaxFallbackThumbRetries = 6;
 constexpr size_t kMaxCachedThumbs = 300;
 constexpr size_t kMaxThumbCacheBytes = 96ULL * 1024 * 1024;
 
@@ -136,19 +139,30 @@ bool DecodeImageThumbWic(IWICImagingFactory* wic, const std::wstring& path,
 }
 
 bool DecodeShellThumb(const std::wstring& path, int targetPx, std::vector<uint8_t>& outBgra,
-                      int& outW, int& outH, bool& outAtFullRes) {
+                      int& outW, int& outH, bool& outAtFullRes, bool& outIsFallbackIcon) {
     outBgra.clear();
     outW = outH = 0;
     outAtFullRes = false;
+    outIsFallbackIcon = false;
     targetPx = std::clamp(targetPx, 256, 512);
     ComPtr<IShellItemImageFactory> fac;
     if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&fac))) || !fac) return false;
     HBITMAP hb = nullptr;
     SIZE sz{targetPx, targetPx};
-    if (FAILED(fac->GetImage(sz, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK, &hb)) || !hb) {
+    // Avoid calling SIIGBF_THUMBNAILONLY while a writer still holds the file open so we don't
+    // poison Windows Shell's thumbnail cache with an unfinished video; show a temporary icon instead.
+    if (IsFileCurrentlyBeingWritten(path)) {
+        if (FAILED(fac->GetImage(sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &hb)) || !hb) {
+            if (FAILED(fac->GetImage(sz, SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK, &hb)) || !hb) {
+                return false;
+            }
+        }
+        outIsFallbackIcon = true;
+    } else if (FAILED(fac->GetImage(sz, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK, &hb)) || !hb) {
         if (FAILED(fac->GetImage(sz, SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK, &hb)) || !hb) {
             return false;
         }
+        outIsFallbackIcon = true;
     }
 
     BITMAP bm{};
@@ -182,8 +196,11 @@ bool DecodeShellThumb(const std::wstring& path, int targetPx, std::vector<uint8_
 
 PhotosViewControl::~PhotosViewControl() {
     m_gen.fetch_add(1, std::memory_order_release);
+    StopScrollTimer();
+    m_scrollPacer.Shutdown();
     DiscardD2D();
     if (m_hwnd && IsWindow(m_hwnd)) {
+        KillTimer(m_hwnd, kThumbRetryTimerId);
         DestroyWindow(m_hwnd);
         m_hwnd = nullptr;
     }
@@ -194,6 +211,7 @@ bool PhotosViewControl::Create(HWND parent, const PhotosViewCallbacks& cb) {
     m_cb = cb;
     m_dpiScale = macui::GetWindowDpiScale(parent);
     m_theme = macui::LoadGradientTheme();
+    QueryPerformanceFrequency(&m_qpcFreq);
 
     HINSTANCE hInst = GetModuleHandleW(nullptr);
     static bool s_reg = false;
@@ -282,6 +300,10 @@ void PhotosViewControl::SetItems(const std::vector<FinderItem>& allItems,
         m_inFlightThumbs.clear();
         m_pendingThumbs.clear();
         m_failCount.clear();
+        if (resetScroll) m_fallbackRetries.clear();
+    }
+    if (resetScroll && m_hwnd && IsWindow(m_hwnd)) {
+        KillTimer(m_hwnd, kThumbRetryTimerId);
     }
 
     for (int idx : visibleIndices) {
@@ -489,7 +511,7 @@ void PhotosViewControl::ApplyAspectUpdates() {
 
 void PhotosViewControl::QueueViewportThumbs(float viewW, float viewH) {
     if (m_tiles.empty()) return;
-    struct Want { std::wstring path; bool isVideo; int pxW; };
+    struct Want { std::wstring path; bool isVideo; int pxW; uint64_t sizeBytes; uint64_t mtime; };
     std::vector<Want> wants;
     const float topBound = m_scrollY - 500.0f;
     const float botBound = m_scrollY + viewH + 800.0f;
@@ -502,13 +524,32 @@ void PhotosViewControl::QueueViewportThumbs(float viewW, float viewH) {
             int rawPx = macui::DipToPx(
                 std::max(t.rect.right - t.rect.left, t.rect.bottom - t.rect.top), m_dpiScale);
             int wantEdge = QuantizeThumbEdge(rawPx);
+            const uint64_t curSize = t.item.sizeBytes;
+            const uint64_t curMtime = (static_cast<uint64_t>(t.item.modifiedTime.dwHighDateTime) << 32) |
+                                      static_cast<uint64_t>(t.item.modifiedTime.dwLowDateTime);
             if (auto cit = m_thumbCache.find(t.item.fullPath); cit != m_thumbCache.end()) {
-                if (cit->second.targetEdge >= wantEdge || cit->second.atFullRes) continue;
+                const bool sameVersion = (cit->second.sizeBytes == curSize && cit->second.mtime == curMtime);
+                if (sameVersion) {
+                    if (!cit->second.isFallbackIcon &&
+                        (cit->second.targetEdge >= wantEdge || cit->second.atFullRes)) {
+                        continue;
+                    }
+                    if (cit->second.isFallbackIcon) {
+                        auto rit = m_fallbackRetries.find(t.item.fullPath);
+                        if (rit != m_fallbackRetries.end() && rit->second >= kMaxFallbackThumbRetries) {
+                            continue;
+                        }
+                    }
+                } else {
+                    // File size or mtime changed (e.g. finished recording): allow fresh retries.
+                    m_fallbackRetries.erase(t.item.fullPath);
+                    m_failCount.erase(t.item.fullPath);
+                }
             }
             if (m_inFlightThumbs.find(t.item.fullPath) != m_inFlightThumbs.end()) continue;
             if (auto fit = m_failCount.find(t.item.fullPath); fit != m_failCount.end() && fit->second >= 2) continue;
             m_inFlightThumbs[t.item.fullPath] = myGen;
-            wants.push_back({t.item.fullPath, t.isVideo, wantEdge});
+            wants.push_back({t.item.fullPath, t.isVideo, wantEdge, curSize, curMtime});
             if (wants.size() >= 28) break;
         }
     }
@@ -525,15 +566,26 @@ void PhotosViewControl::QueueViewportThumbs(float viewW, float viewH) {
             res.gen = myGen;
             res.path = w.path;
             res.targetEdge = w.pxW;
+            res.sizeBytes = w.sizeBytes;
+            res.mtime = w.mtime;
+            // Re-stat the file so freshly finalized videos get their latest size/mtime.
+            WIN32_FILE_ATTRIBUTE_DATA fad{};
+            if (GetFileAttributesExW(w.path.c_str(), GetFileExInfoStandard, &fad)) {
+                res.sizeBytes = (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+                res.mtime = (static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32) |
+                            fad.ftLastWriteTime.dwLowDateTime;
+            }
             bool ok = false;
             bool atFullRes = false;
+            bool isFallbackIcon = false;
             if (!w.isVideo) {
                 ok = DecodeImageThumbWic(wic.Get(), w.path, w.pxW, res.bgra, res.pxW, res.pxH, atFullRes);
             }
             if (!ok) {
-                ok = DecodeShellThumb(w.path, w.pxW, res.bgra, res.pxW, res.pxH, atFullRes);
+                ok = DecodeShellThumb(w.path, w.pxW, res.bgra, res.pxW, res.pxH, atFullRes, isFallbackIcon);
             }
             res.atFullRes = atFullRes;
+            res.isFallbackIcon = isFallbackIcon;
             if (ok && m_gen.load(std::memory_order_acquire) == myGen) {
                 {
                     std::lock_guard<std::mutex> lock(m_thumbMu);
@@ -577,6 +629,7 @@ void PhotosViewControl::ApplyThumbUpdates() {
     if (batch.empty()) return;
 
     uint64_t curGen = m_gen.load(std::memory_order_acquire);
+    int nextRetryMs = 0;
     for (auto& res : batch) {
         if (res.gen != curGen || res.bgra.empty() || res.pxW <= 0 || res.pxH <= 0) {
             std::lock_guard<std::mutex> lock(m_thumbMu);
@@ -587,7 +640,10 @@ void PhotosViewControl::ApplyThumbUpdates() {
         }
         auto it = m_thumbCache.find(res.path);
         if (it != m_thumbCache.end()) {
-            if (res.targetEdge >= it->second.targetEdge) {
+            const bool versionChanged = (it->second.sizeBytes != res.sizeBytes || it->second.mtime != res.mtime);
+            const bool upgradedFromIcon = (it->second.isFallbackIcon && !res.isFallbackIcon);
+            const bool keepOld = (res.isFallbackIcon && !it->second.isFallbackIcon && !versionChanged);
+            if (!keepOld && (versionChanged || upgradedFromIcon || res.targetEdge >= it->second.targetEdge)) {
                 const size_t oldBytes = it->second.bgra.size();
                 m_thumbCacheBytes = (m_thumbCacheBytes >= oldBytes) ? (m_thumbCacheBytes - oldBytes) : 0;
                 m_lruList.erase(it->second.lruIt);
@@ -597,7 +653,10 @@ void PhotosViewControl::ApplyThumbUpdates() {
                 it->second.pxW = res.pxW;
                 it->second.pxH = res.pxH;
                 it->second.targetEdge = res.targetEdge;
+                it->second.sizeBytes = res.sizeBytes;
+                it->second.mtime = res.mtime;
                 it->second.atFullRes = res.atFullRes;
+                it->second.isFallbackIcon = res.isFallbackIcon;
                 it->second.lruIt = m_lruList.begin();
                 m_thumbCacheBytes += it->second.bgra.size();
             }
@@ -608,7 +667,10 @@ void PhotosViewControl::ApplyThumbUpdates() {
             ct.pxW = res.pxW;
             ct.pxH = res.pxH;
             ct.targetEdge = res.targetEdge;
+            ct.sizeBytes = res.sizeBytes;
+            ct.mtime = res.mtime;
             ct.atFullRes = res.atFullRes;
+            ct.isFallbackIcon = res.isFallbackIcon;
             ct.lruIt = m_lruList.begin();
             m_thumbCacheBytes += ct.bgra.size();
             m_thumbCache[res.path] = std::move(ct);
@@ -618,6 +680,18 @@ void PhotosViewControl::ApplyThumbUpdates() {
             m_inFlightThumbs.erase(fit);
         }
         m_failCount.erase(res.path);
+        if (res.isFallbackIcon) {
+            int retries = ++m_fallbackRetries[res.path];
+            if (retries <= kMaxFallbackThumbRetries) {
+                int delay = (retries <= 2) ? 1000 : ((retries <= 4) ? 2500 : 5000);
+                nextRetryMs = (nextRetryMs == 0) ? delay : std::min(nextRetryMs, delay);
+            }
+        } else {
+            m_fallbackRetries.erase(res.path);
+        }
+    }
+    if (nextRetryMs > 0 && m_hwnd && IsWindow(m_hwnd)) {
+        SetTimer(m_hwnd, kThumbRetryTimerId, static_cast<UINT>(nextRetryMs), nullptr);
     }
     EvictLruIfNeeded();
     if (m_hwnd && IsWindow(m_hwnd)) {
@@ -651,6 +725,7 @@ void PhotosViewControl::DiscardD2D() {
     for (auto& kv : m_thumbCache) {
         kv.second.bmp.Reset();
     }
+    m_brush.Reset();
     m_surface.Release();
 }
 
@@ -677,7 +752,7 @@ void PhotosViewControl::Paint(HDC targetDc) {
     if (std::fabs(viewW - m_lastLayoutW) > 1.0f) RebuildLayout(viewW);
     QueueViewportThumbs(viewW, viewH);
 
-    ID2D1DCRenderTarget* rt = m_surface.Begin(m_d2d.Get(), pxW, pxH, m_dpiScale);
+    ID2D1DCRenderTarget* rt = m_surface.Begin(m_d2d.Get(), pxW, pxH, m_dpiScale, false);
     if (!rt) return;
 
     const uint64_t rtGen = m_surface.RenderTargetGen();
@@ -687,16 +762,18 @@ void PhotosViewControl::Paint(HDC targetDc) {
         for (auto& kv : m_thumbCache) {
             kv.second.bmp.Reset();
         }
+        m_brush.Reset();
         m_lastRtGen = rtGen;
     }
 
-    ComPtr<ID2D1SolidColorBrush> br;
-    rt->CreateSolidColorBrush(macui::kCanvasD2D(), &br);
+    if (!m_brush) {
+        rt->CreateSolidColorBrush(macui::kCanvasD2D(), &m_brush);
+    }
+    ComPtr<ID2D1SolidColorBrush> br = m_brush;
     if (br) {
         // Background harmonized with theme canvas
         COLORREF cRef = macui::GetThemeCanvasColorRef(m_theme);
-        br->SetColor(D2D1::ColorF(GetRValue(cRef) / 255.0f, GetGValue(cRef) / 255.0f, GetBValue(cRef) / 255.0f, 1.0f));
-        rt->FillRectangle(D2D1::RectF(0, 0, viewW, viewH), br.Get());
+        rt->Clear(D2D1::ColorF(GetRValue(cRef) / 255.0f, GetGValue(cRef) / 255.0f, GetBValue(cRef) / 255.0f, 1.0f));
 
         const D2D1_COLOR_F accent = macui::GetThemeAccentD2D(m_theme);
 
@@ -906,8 +983,20 @@ void PhotosViewControl::Paint(HDC targetDc) {
 
 void PhotosViewControl::StartScrollTimer() {
     m_scrollingActive = true;
-    SetTimer(m_hwnd, kScrollTimerId, 16, nullptr);
     SetTimer(m_hwnd, kScrubHideTimerId, 950, nullptr);
+    if (m_hwnd && !m_scrollTimerRunning) {
+        if (m_qpcFreq.QuadPart <= 0) QueryPerformanceFrequency(&m_qpcFreq);
+        QueryPerformanceCounter(&m_lastScrollQpc);
+        m_scrollTimerRunning = true;
+        m_scrollPacer.Start(m_hwnd, WM_APP_PV_SCROLL_TICK);
+    }
+}
+
+void PhotosViewControl::StopScrollTimer() {
+    if (m_scrollTimerRunning) {
+        m_scrollTimerRunning = false;
+        m_scrollPacer.Stop();
+    }
 }
 
 int PhotosViewControl::HitTestTile(float dipX, float dipY) const {
@@ -990,6 +1079,10 @@ LRESULT PhotosViewControl::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_ERASEBKGND:
             return 1;
+        case WM_DESTROY:
+            StopScrollTimer();
+            m_scrollPacer.Shutdown();
+            return 0;
         case WM_SIZE: {
             float vw = macui::PxToDip(LOWORD(lParam), m_dpiScale);
             if (vw > 1.0f) RebuildLayout(vw);
@@ -1013,26 +1106,71 @@ LRESULT PhotosViewControl::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             GetClientRect(m_hwnd, &rc);
             float vh = macui::PxToDip(rc.bottom - rc.top, m_dpiScale);
             float maxScroll = std::max(0.0f, m_contentH - vh);
+            const bool wasRunning = m_scrollTimerRunning;
             m_targetScrollY = std::clamp(m_targetScrollY - (delta / 120.0f) * 96.0f, 0.0f, maxScroll);
             StartScrollTimer();
+            if (!wasRunning) {
+                float initDt = 1.0f / static_cast<float>(macui::GetMonitorRefreshHz(m_hwnd));
+                float alpha = 1.0f - std::exp(-kScrollDecay * initDt);
+                m_scrollY = std::clamp(m_scrollY + (m_targetScrollY - m_scrollY) * alpha, 0.0f, maxScroll);
+                Paint();
+            }
+            return 0;
+        }
+        case WM_APP_PV_SCROLL_TICK: {
+            if (!m_scrollTimerRunning) {
+                m_scrollPacer.AckTick();
+                return 0;
+            }
+            if (m_qpcFreq.QuadPart <= 0) QueryPerformanceFrequency(&m_qpcFreq);
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            float dtSec = (m_lastScrollQpc.QuadPart > 0 && m_qpcFreq.QuadPart > 0)
+                ? static_cast<float>(now.QuadPart - m_lastScrollQpc.QuadPart) / static_cast<float>(m_qpcFreq.QuadPart)
+                : (1.0f / 60.0f);
+            m_lastScrollQpc = now;
+            dtSec = std::clamp(dtSec, 0.001f, 0.050f);
+
+            RECT rc{};
+            GetClientRect(m_hwnd, &rc);
+            float vh = macui::PxToDip(rc.bottom - rc.top, m_dpiScale);
+            float maxScroll = std::max(0.0f, m_contentH - vh);
+            float diff = m_targetScrollY - m_scrollY;
+            if (std::fabs(diff) <= 0.35f) {
+                m_scrollY = m_targetScrollY;
+                StopScrollTimer();
+            } else {
+                float alpha = 1.0f - std::exp(-kScrollDecay * dtSec);
+                m_scrollY += diff * alpha;
+            }
+            m_scrollY = std::clamp(m_scrollY, 0.0f, maxScroll);
+            Paint();
+            m_scrollPacer.AckTick();
             return 0;
         }
         case WM_TIMER:
-            if (wParam == kScrollTimerId) {
-                float diff = m_targetScrollY - m_scrollY;
-                if (std::fabs(diff) < 0.6f) {
-                    m_scrollY = m_targetScrollY;
-                    KillTimer(m_hwnd, kScrollTimerId);
-                } else {
-                    m_scrollY += diff * 0.28f;
-                }
-                InvalidateRect(m_hwnd, nullptr, FALSE);
-            } else if (wParam == kScrubHideTimerId) {
+            if (wParam == kScrubHideTimerId) {
                 KillTimer(m_hwnd, kScrubHideTimerId);
                 if (!m_draggingScrollbar) {
                     m_scrollingActive = false;
                     InvalidateRect(m_hwnd, nullptr, FALSE);
                 }
+            } else if (wParam == kThumbRetryTimerId) {
+                KillTimer(m_hwnd, kThumbRetryTimerId);
+                // Refresh size/mtime of any tile still displaying a fallback icon so
+                // QueueViewportThumbs picks up freshly finalized video thumbnails cleanly.
+                bool anyPending = false;
+                for (auto& t : m_tiles) {
+                    auto cit = m_thumbCache.find(t.item.fullPath);
+                    if (cit == m_thumbCache.end() || !cit->second.isFallbackIcon) continue;
+                    WIN32_FILE_ATTRIBUTE_DATA fad{};
+                    if (GetFileAttributesExW(t.item.fullPath.c_str(), GetFileExInfoStandard, &fad)) {
+                        t.item.sizeBytes = (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+                        t.item.modifiedTime = fad.ftLastWriteTime;
+                    }
+                    anyPending = true;
+                }
+                if (anyPending) InvalidateRect(m_hwnd, nullptr, FALSE);
             }
             return 0;
         case WM_LBUTTONDOWN: {
@@ -1047,10 +1185,15 @@ LRESULT PhotosViewControl::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             if (m_contentH > vh + 2.0f && dx >= vw - kScrollbarW - 4.0f) {
                 m_draggingScrollbar = true;
                 m_scrollingActive = true;
+                StopScrollTimer();
                 SetCapture(m_hwnd);
-                float ratio = std::clamp(dy / std::max(1.0f, vh), 0.0f, 1.0f);
+                POINT livePt{};
+                GetCursorPos(&livePt);
+                ScreenToClient(m_hwnd, &livePt);
+                float liveDy = macui::PxToDip(livePt.y, m_dpiScale);
+                float ratio = std::clamp(liveDy / std::max(1.0f, vh), 0.0f, 1.0f);
                 m_scrollY = m_targetScrollY = ratio * (m_contentH - vh);
-                InvalidateRect(m_hwnd, nullptr, FALSE);
+                Paint();
                 return 0;
             }
             int fIdx = HitTestFolder(dx, dy);
@@ -1061,6 +1204,9 @@ LRESULT PhotosViewControl::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             int tIdx = HitTestTile(dx, dy);
             bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            m_dragCandidate = false;
+            m_dragCollapseOnUp = false;
+            m_dragTileIdx = -1;
             if (tIdx >= 0) {
                 if (shift && m_anchorTile >= 0) {
                     if (!ctrl) m_selectedTiles.clear();
@@ -1071,12 +1217,18 @@ LRESULT PhotosViewControl::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                     if (m_selectedTiles.count(tIdx)) m_selectedTiles.erase(tIdx);
                     else m_selectedTiles.insert(tIdx);
                     m_anchorTile = tIdx;
+                } else if (m_selectedTiles.count(tIdx) && m_selectedTiles.size() > 1) {
+                    // Keep multi-selection intact in case the user starts dragging all selected items.
+                    m_dragCollapseOnUp = true;
                 } else {
                     m_selectedTiles.clear();
                     m_selectedTiles.insert(tIdx);
                     m_anchorTile = tIdx;
                 }
                 m_focusTile = tIdx;
+                m_dragCandidate = true;
+                m_dragTileIdx = tIdx;
+                m_dragDownPx = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             } else if (!ctrl && !shift) {
                 m_selectedTiles.clear();
             }
@@ -1090,7 +1242,16 @@ LRESULT PhotosViewControl::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 ReleaseCapture();
                 SetTimer(m_hwnd, kScrubHideTimerId, 700, nullptr);
                 InvalidateRect(m_hwnd, nullptr, FALSE);
+            } else if (m_dragCollapseOnUp && m_dragTileIdx >= 0) {
+                m_selectedTiles.clear();
+                m_selectedTiles.insert(m_dragTileIdx);
+                m_anchorTile = m_focusTile = m_dragTileIdx;
+                if (m_cb.onSelectionChanged) m_cb.onSelectionChanged();
+                InvalidateRect(m_hwnd, nullptr, FALSE);
             }
+            m_dragCandidate = false;
+            m_dragCollapseOnUp = false;
+            m_dragTileIdx = -1;
             return 0;
         case WM_LBUTTONDBLCLK: {
             float dx = macui::PxToDip(GET_X_LPARAM(lParam), m_dpiScale);
@@ -1126,10 +1287,27 @@ LRESULT PhotosViewControl::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             float vw = macui::PxToDip(rc.right - rc.left, m_dpiScale);
             float vh = macui::PxToDip(rc.bottom - rc.top, m_dpiScale);
             if (m_draggingScrollbar && m_contentH > vh) {
-                float ratio = std::clamp(dy / std::max(1.0f, vh), 0.0f, 1.0f);
+                StopScrollTimer();
+                POINT livePt{};
+                GetCursorPos(&livePt);
+                ScreenToClient(m_hwnd, &livePt);
+                float liveDy = macui::PxToDip(livePt.y, m_dpiScale);
+                float ratio = std::clamp(liveDy / std::max(1.0f, vh), 0.0f, 1.0f);
                 m_scrollY = m_targetScrollY = ratio * (m_contentH - vh);
-                InvalidateRect(m_hwnd, nullptr, FALSE);
+                Paint();
                 return 0;
+            }
+            if (m_dragCandidate && (wParam & MK_LBUTTON) != 0) {
+                int cx = std::abs(GET_X_LPARAM(lParam) - m_dragDownPx.x);
+                int cy = std::abs(GET_Y_LPARAM(lParam) - m_dragDownPx.y);
+                if (cx >= GetSystemMetrics(SM_CXDRAG) || cy >= GetSystemMetrics(SM_CYDRAG)) {
+                    m_dragCandidate = false;
+                    m_dragCollapseOnUp = false;
+                    m_dragTileIdx = -1;
+                    if (GetCapture() == m_hwnd) ReleaseCapture();
+                    if (m_cb.onBeginDrag) m_cb.onBeginDrag();
+                    return 0;
+                }
             }
             if (!m_trackingMouse) {
                 TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, m_hwnd, 0};

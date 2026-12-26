@@ -1,5 +1,6 @@
 #include "finder_quicklook.h"
 #include "finder_archive.h"
+#include "finder_pdf.h"
 #include "finder_tags.h"
 #include "../mac_gradient_theme.h"
 #include "../mac_i18n.h"
@@ -410,7 +411,22 @@ void QuickLookWindow::StartLoadForItem(const FinderItem& item) {
 
         std::wstring ext = LowerExt(copy.fullPath);
 
-        if (!copy.isDir && !copy.isArchiveEntry && IsQlImageExt(ext) &&
+        if (!copy.isDir && !copy.isArchiveEntry && IsPdfExt(copy.fullPath)) {
+            int pageCount = 0;
+            if (RenderPdfPageBgra(copy.fullPath, 1400, pay.bgraPixels, pay.pxW, pay.pxH, pageCount, 0)) {
+                pay.kind = ContentKind::Image;
+                pay.origW = pay.pxW;
+                pay.origH = pay.pxH;
+                pay.subtitle = std::to_wstring(pageCount) + L" " +
+                               maci18n::Pick(lang,
+                                             pageCount == 1 ? L"page" : L"pages",
+                                             pageCount == 1 ? L"page" : L"pages",
+                                             L"\u9875") +
+                               (sizeStr.empty() ? L"" : (L"  \u2022  " + sizeStr));
+            }
+        }
+
+        if (pay.kind == ContentKind::Empty && !copy.isDir && !copy.isArchiveEntry && IsQlImageExt(ext) &&
             DecodeWicBitmap(copy.fullPath, 2048, pay.bgraPixels, pay.pxW, pay.pxH, pay.origW, pay.origH)) {
             pay.kind = ContentKind::Image;
             pay.subtitle = std::to_wstring(pay.origW) + L"\u00d7" + std::to_wstring(pay.origH) +

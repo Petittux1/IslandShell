@@ -4,7 +4,9 @@
 #include "finder_convert.h"
 #include "finder_default_fm.h"
 #include "finder_fastops.h"
+#include "finder_list_view.h"
 #include "finder_photos_view.h"
+#include "finder_preview_wing.h"
 #include "finder_quicklook.h"
 #include "finder_settings_view.h"
 #include "finder_shell.h"
@@ -30,21 +32,6 @@
 #include <vector>
 
 namespace finder {
-
-enum class ViewMode {
-    Details,
-    Grid,
-    Photos,
-};
-
-enum class ColSchema {
-    None,
-    Normal,
-    ThisPc,
-    RecycleBin,
-    Archive,
-    Search,
-};
 
 struct BreadcrumbSegment {
     std::wstring label;
@@ -75,17 +62,12 @@ struct AsyncThumbUpdate {
     uint64_t gen = 0;
     int itemIndex = -1;
     int sysIconIndex = -1;
-    HBITMAP tileBitmap = nullptr;
-};
-
-struct AsyncPreviewResult {
-    uint64_t gen = 0;
     std::wstring fullPath;
+    uint64_t sizeBytes = 0;
+    uint64_t mtime = 0;
     std::vector<uint8_t> bgraPixels;
     int pxW = 0;
     int pxH = 0;
-    int origW = 0;
-    int origH = 0;
 };
 
 struct AsyncDirResult {
@@ -115,8 +97,7 @@ struct AsyncSearchResult {
 };
 
 struct FinderPane {
-    HWND list = nullptr;
-    macui::OverlayScrollBar overlaySb;
+    std::unique_ptr<FinderListView> listView;
     std::unique_ptr<PhotosViewControl> photosView;
     std::vector<FinderTab> tabs;
     int activeTab = 0;
@@ -124,14 +105,13 @@ struct FinderPane {
     int lastSortCol = -1;
     bool lastSortAsc = true;
     bool loading = false;
-    int cacheHintFrom = 0;
-    int cacheHintTo = 64;
+    int thumbRetryAttempt = 0;
+    bool thumbRetryPending = false;
     std::atomic<uint64_t> dirGen{0};
     std::atomic<uint64_t> thumbGen{0};
     std::atomic<uint64_t> searchGen{0};
     DirWatcher watcher;
     std::wstring pendingExternalSelect;
-    std::wstring dispTextBuf;  // scratch storage for LVN_GETDISPINFOW
 
     FinderTab* ActiveTab() {
         if (activeTab >= 0 && activeTab < static_cast<int>(tabs.size())) {
@@ -160,12 +140,6 @@ public:
     bool HandleAccelerator(const MSG& msg);
 
 private:
-    enum class PreviewMode {
-        Auto,
-        ForcedOn,
-        ForcedOff,
-    };
-
     enum class ChromeHitKind {
         None,
         TrafficClose,
@@ -204,12 +178,10 @@ private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK AddressEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK SearchEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
-    static LRESULT CALLBACK ListWheelSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
-                                                  UINT_PTR uIdSubclass, DWORD_PTR dwRefData);
 
     LRESULT OnMessage(UINT msg, WPARAM wParam, LPARAM lParam);
     void CreateChildControls();
-    HWND CreatePaneListView(int paneIdx);
+    void CreatePaneListView(int paneIdx);
     void LayoutChildren();
     void EnsureD2D();
     void DiscardD2D();
@@ -241,7 +213,6 @@ private:
 
     void RebuildVisibleItems(int paneIdx = -1);
     void SetupListViewColumns(int paneIdx = -1, bool force = false);
-    void AutoFitListColumns(int paneIdx = -1);
     void PopulateListView(int paneIdx = -1, const std::wstring& selectName = L"",
                           bool resetScroll = false, bool centerAndFocus = false);
     void ApplyViewMode(ViewMode mode);
@@ -254,15 +225,13 @@ private:
 
     // Async icons, grid thumbnails & preview panel
     void ApplyDetailsZoom();
-    int GetOrAddDetailsIconTile(int sysIconIdx);
-    HIMAGELIST PickIconList(int tilePx, HIMAGELIST& fallback) const;
     void EnsureGridImageList();
-    int GetOrAddGridIconTile(int sysIconIdx);
     void StartAsyncItemMediaWorker(int paneIdx = -1);
     void ApplyCompletedThumbs();
     bool IsPreviewPaneVisible() const;
+    void EnsurePreviewWing();
+    void TogglePreviewEnabled();
     void UpdatePreviewForSelection(bool forceReload = false);
-    void ApplyCompletedPreview();
     void ToggleQuickLook();
     void StepSelectionForQuickLook(int delta);
     void ApplyTheme(const macui::GradientTheme& theme);
@@ -295,7 +264,10 @@ private:
     void ShowEmptyAreaMenuAt(int paneIdx, POINT screenPt);
     void ExtractArchiveSelection(const std::wstring& archivePath, const std::wstring& destDir);
     void HandleFileDrop(int paneIdx, HDROP hDrop, POINT clientPt, bool fromList);
+    void HandleOleDropPaths(int paneIdx, const std::vector<std::wstring>& paths,
+                            POINT screenPt, bool fromList, DWORD effect);
     void CompressSelection(ArchiveFormat fmt);
+    void FocusActiveView();
     void ComputeGeometry(float winW, float winH);
     ChromeHit HitTestChrome(float dipX, float dipY) const;
     void UpdateCursorForHit(const ChromeHit& hit);
@@ -307,8 +279,6 @@ private:
     HWND m_addressEdit = nullptr;
     HWND m_searchEdit = nullptr;
     HFONT m_editFont = nullptr;
-    HFONT m_listFont = nullptr;
-    HFONT m_headerFont = nullptr;
     HBRUSH m_editBgBrush = nullptr;
     HBRUSH m_canvasBrush = nullptr;
     WNDPROC m_origAddrProc = nullptr;
@@ -321,15 +291,10 @@ private:
     IImageList* m_sysSmallIcons = nullptr;
     IImageList* m_sysLargeIcons = nullptr;
     IImageList* m_sysJumboIcons = nullptr;
-    HIMAGELIST m_detailsImageList = nullptr;
-    int m_detailsIconPx = 0;
     int m_detailsZoomIdx = 0;
-    std::unordered_map<int, int> m_detailsIconMap;
-    HIMAGELIST m_gridImageList = nullptr;
     int m_gridTilePx = 0;
     int m_gridZoomIdx = 2;
     int m_wheelAccum = 0;
-    std::unordered_map<int, int> m_gridPlaceholderMap;
 
     float m_dpiScale = 1.0f;
     bool m_active = true;
@@ -339,6 +304,10 @@ private:
     bool m_inContextMenu = false;
     bool m_inDragOut = false;
     bool m_pendingDirRefresh = false;
+    std::wstring m_archiveStatusText;
+    IDropTarget* m_winDropTarget = nullptr;
+    IDropTarget* m_paneDropTargets[2]{};
+    IDropTarget* m_photosDropTargets[2]{};
     ChromeHit m_hoverHit{};
     float m_tlHoverAnim = 0.0f;
     float m_tlHoverTarget = 0.0f;
@@ -367,17 +336,9 @@ private:
     D2D1_RECT_F m_previewBtnRect{};
     D2D1_RECT_F m_searchRect{};
 
-    // Right preview pane state
-    PreviewMode m_previewMode = PreviewMode::Auto;
-    std::wstring m_previewPath;
-    FinderItem m_previewItemMeta{};
-    std::vector<uint8_t> m_previewPixels;
-    int m_previewPxW = 0;
-    int m_previewPxH = 0;
-    int m_previewOrigW = 0;
-    int m_previewOrigH = 0;
-    bool m_previewLoading = false;
-    Microsoft::WRL::ComPtr<ID2D1Bitmap> m_previewBitmap;
+    // Attached / floating preview wing state
+    bool m_previewEnabled = true;
+    std::unique_ptr<FinderPreviewWing> m_previewWing;
 
     // Undo / Redo manager
     UndoManager m_undoStack;
@@ -394,12 +355,9 @@ private:
     FinderShellWindowHost* m_shellWindowHost = nullptr;
 
     // Async background generation queues
-    std::atomic<uint64_t> m_previewGen{0};
     std::atomic<uint64_t> m_folderSizeGen{0};
     std::mutex m_thumbMu;
     std::vector<AsyncThumbUpdate> m_pendingThumbs;
-    std::mutex m_previewMu;
-    AsyncPreviewResult m_pendingPreview;
     std::mutex m_dirMu;
     std::vector<AsyncDirResult> m_pendingDirs;
     std::mutex m_folderSizeMu;

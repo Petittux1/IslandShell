@@ -668,13 +668,29 @@ void ShellHost::SyncWallpaperWindows(bool forceRebuild) {
     HWND fallbackHwnd = nullptr;
     float fallbackDpi = 1.0f;
 
-    for (const auto& mon : current) {
+    // Pick which monitor hosts DesktopIcons before creating HWNDs so only that window
+    // drops WS_EX_NOACTIVATE (enabling Ctrl+V, Ctrl+C, Delete, F2, F5 on the desktop).
+    int primaryIdx = -1;
+    for (size_t i = 0; i < current.size(); i++) {
+        if (current[i].primary) {
+            primaryIdx = static_cast<int>(i);
+            break;
+        }
+    }
+    if (primaryIdx < 0 && !current.empty()) primaryIdx = 0;
+
+    for (size_t i = 0; i < current.size(); i++) {
+        const auto& mon = current[i];
         int x = mon.rect.left;
         int y = mon.rect.top;
         int w = mon.rect.right - mon.rect.left;
         int h = mon.rect.bottom - mon.rect.top;
+        const bool isPrimaryHost = (static_cast<int>(i) == primaryIdx);
+        const DWORD exStyle = isPrimaryHost
+            ? WS_EX_TOOLWINDOW
+            : (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
         HWND hw = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            exStyle,
             L"MacIslandDock_Wallpaper", L"", WS_POPUP | WS_CLIPCHILDREN,
             x, y, w, h, nullptr, nullptr, hInst, this);
         if (hw) {
@@ -685,7 +701,7 @@ void ShellHost::SyncWallpaperWindows(bool forceRebuild) {
             m_wallpaperWnds.push_back(hw);
 
             float dpiScale = mon.dpi / 96.0f;
-            if (mon.primary) {
+            if (isPrimaryHost) {
                 primaryHwnd = hw;
                 primaryDpi = dpiScale;
             } else if (!fallbackHwnd) {
@@ -1851,6 +1867,17 @@ LRESULT CALLBACK ShellHost::WallpaperWndProc(HWND hWnd, UINT msg, WPARAM wParam,
     switch (msg) {
         case WM_MOUSEACTIVATE:
             return (hWnd == self->m_primaryWallpaperWnd) ? MA_ACTIVATE : MA_NOACTIVATE;
+        case WM_ACTIVATE:
+            if (hWnd == self->m_primaryWallpaperWnd && LOWORD(wParam) != WA_INACTIVE) {
+                self->m_desktopIcons.FocusList();
+            }
+            return 0;
+        case WM_LBUTTONDOWN:
+        case WM_RBUTTONDOWN:
+            if (hWnd == self->m_primaryWallpaperWnd) {
+                self->m_desktopIcons.FocusList();
+            }
+            return 0;
         case WM_ERASEBKGND:
             if (WindowFromDC(reinterpret_cast<HDC>(wParam)) != hWnd) {
                 self->PaintWallpaper(hWnd, reinterpret_cast<HDC>(wParam));

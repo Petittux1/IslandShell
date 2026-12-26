@@ -10,6 +10,7 @@
 #include <shobjidl.h>
 #include <shellapi.h>
 #include <uxtheme.h>
+#include <wincodec.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -167,7 +168,7 @@ class DesktopDropSource final : public IDropSource {
     }
     IFACEMETHODIMP QueryContinueDrag(BOOL escapePressed, DWORD keyState) override {
         if (escapePressed) return DRAGDROP_S_CANCEL;
-        if ((keyState & MK_LBUTTON) == 0) return DRAGDROP_S_DROP;
+        if ((keyState & (MK_LBUTTON | MK_RBUTTON)) == 0) return DRAGDROP_S_DROP;
         return S_OK;
     }
     IFACEMETHODIMP GiveFeedback(DWORD) override { return DRAGDROP_S_USEDEFAULTCURSORS; }
@@ -178,7 +179,8 @@ class DesktopDropSource final : public IDropSource {
 
 class HdropEnumFormatEtc final : public IEnumFORMATETC {
    public:
-    explicit HdropEnumFormatEtc(ULONG index = 0) : m_index(index) {}
+    explicit HdropEnumFormatEtc(std::vector<FORMATETC> fmts, ULONG index = 0)
+        : m_fmts(std::move(fmts)), m_index(index) {}
     IFACEMETHODIMP QueryInterface(REFIID riid, void** ppvObject) override {
         if (!ppvObject) return E_POINTER;
         if (riid == IID_IUnknown || riid == IID_IEnumFORMATETC) {
@@ -197,17 +199,16 @@ class HdropEnumFormatEtc final : public IEnumFORMATETC {
     }
     IFACEMETHODIMP Next(ULONG celt, FORMATETC* rgelt, ULONG* pceltFetched) override {
         if (!rgelt) return E_POINTER;
-        if (pceltFetched) *pceltFetched = 0;
-        if (celt == 0) return S_OK;
-        if (m_index > 0) return S_FALSE;
-        rgelt[0] = FORMATETC{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
-        m_index = 1;
-        if (pceltFetched) *pceltFetched = 1;
-        return (celt == 1) ? S_OK : S_FALSE;
+        ULONG got = 0;
+        while (got < celt && m_index < m_fmts.size()) {
+            rgelt[got++] = m_fmts[m_index++];
+        }
+        if (pceltFetched) *pceltFetched = got;
+        return (got == celt) ? S_OK : S_FALSE;
     }
     IFACEMETHODIMP Skip(ULONG celt) override {
-        m_index = (celt > 0) ? 1u : m_index;
-        return (celt > 1) ? S_FALSE : S_OK;
+        m_index = std::min<ULONG>(static_cast<ULONG>(m_fmts.size()), m_index + celt);
+        return (m_index < m_fmts.size()) ? S_OK : S_FALSE;
     }
     IFACEMETHODIMP Reset() override {
         m_index = 0;
@@ -215,18 +216,22 @@ class HdropEnumFormatEtc final : public IEnumFORMATETC {
     }
     IFACEMETHODIMP Clone(IEnumFORMATETC** ppenum) override {
         if (!ppenum) return E_POINTER;
-        *ppenum = new HdropEnumFormatEtc(m_index);
+        *ppenum = new HdropEnumFormatEtc(m_fmts, m_index);
         return S_OK;
     }
 
    private:
     LONG m_ref = 1;
+    std::vector<FORMATETC> m_fmts;
     ULONG m_index = 0;
 };
 
 class HdropDataObject final : public IDataObject {
    public:
-    explicit HdropDataObject(std::vector<std::wstring> paths) : m_paths(std::move(paths)) {}
+    explicit HdropDataObject(std::vector<std::wstring> paths)
+        : m_paths(std::move(paths)),
+          m_cfFileNameW(static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_FILENAMEW))),
+          m_cfPreferredEffect(static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT))) {}
 
     IFACEMETHODIMP QueryInterface(REFIID riid, void** ppvObject) override {
         if (!ppvObject) return E_POINTER;
@@ -247,38 +252,67 @@ class HdropDataObject final : public IDataObject {
     IFACEMETHODIMP GetData(FORMATETC* pfe, STGMEDIUM* pmed) override {
         if (!pfe || !pmed) return E_POINTER;
         ZeroMemory(pmed, sizeof(*pmed));
-        if (pfe->cfFormat != CF_HDROP || (pfe->tymed & TYMED_HGLOBAL) == 0) {
+        if ((pfe->tymed & TYMED_HGLOBAL) == 0) {
             return DV_E_FORMATETC;
         }
-        size_t chars = 1;
-        for (const auto& p : m_paths) chars += p.size() + 1;
-        SIZE_T bytes = sizeof(DROPFILES) + chars * sizeof(wchar_t);
-        HGLOBAL hg = GlobalAlloc(GHND | GMEM_SHARE, bytes);
-        if (!hg) return E_OUTOFMEMORY;
-        auto* df = static_cast<DROPFILES*>(GlobalLock(hg));
-        if (!df) {
-            GlobalFree(hg);
-            return E_OUTOFMEMORY;
+        if (pfe->cfFormat == CF_HDROP) {
+            size_t chars = 1;
+            for (const auto& p : m_paths) chars += p.size() + 1;
+            SIZE_T bytes = sizeof(DROPFILES) + chars * sizeof(wchar_t);
+            HGLOBAL hg = GlobalAlloc(GHND | GMEM_SHARE, bytes);
+            if (!hg) return E_OUTOFMEMORY;
+            auto* df = static_cast<DROPFILES*>(GlobalLock(hg));
+            if (!df) {
+                GlobalFree(hg);
+                return E_OUTOFMEMORY;
+            }
+            df->pFiles = sizeof(DROPFILES);
+            df->fWide = TRUE;
+            auto* dst = reinterpret_cast<wchar_t*>(reinterpret_cast<BYTE*>(df) + sizeof(DROPFILES));
+            for (const auto& p : m_paths) {
+                wmemcpy(dst, p.c_str(), p.size() + 1);
+                dst += p.size() + 1;
+            }
+            *dst = L'\0';
+            GlobalUnlock(hg);
+            pmed->tymed = TYMED_HGLOBAL;
+            pmed->hGlobal = hg;
+            pmed->pUnkForRelease = nullptr;
+            return S_OK;
         }
-        df->pFiles = sizeof(DROPFILES);
-        df->fWide = TRUE;
-        auto* dst = reinterpret_cast<wchar_t*>(reinterpret_cast<BYTE*>(df) + sizeof(DROPFILES));
-        for (const auto& p : m_paths) {
-            wmemcpy(dst, p.c_str(), p.size() + 1);
-            dst += p.size() + 1;
+        if (m_cfFileNameW && pfe->cfFormat == m_cfFileNameW && !m_paths.empty()) {
+            const std::wstring& first = m_paths[0];
+            SIZE_T bytes = (first.size() + 1) * sizeof(wchar_t);
+            HGLOBAL hg = GlobalAlloc(GHND | GMEM_SHARE, bytes);
+            if (!hg) return E_OUTOFMEMORY;
+            if (void* dst = GlobalLock(hg)) {
+                memcpy(dst, first.c_str(), bytes);
+                GlobalUnlock(hg);
+            }
+            pmed->tymed = TYMED_HGLOBAL;
+            pmed->hGlobal = hg;
+            return S_OK;
         }
-        *dst = L'\0';
-        GlobalUnlock(hg);
-        pmed->tymed = TYMED_HGLOBAL;
-        pmed->hGlobal = hg;
-        pmed->pUnkForRelease = nullptr;
-        return S_OK;
+        if (m_cfPreferredEffect && pfe->cfFormat == m_cfPreferredEffect) {
+            HGLOBAL hg = GlobalAlloc(GHND | GMEM_SHARE, sizeof(DWORD));
+            if (!hg) return E_OUTOFMEMORY;
+            if (auto* eff = static_cast<DWORD*>(GlobalLock(hg))) {
+                *eff = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+                GlobalUnlock(hg);
+            }
+            pmed->tymed = TYMED_HGLOBAL;
+            pmed->hGlobal = hg;
+            return S_OK;
+        }
+        return DV_E_FORMATETC;
     }
     IFACEMETHODIMP GetDataHere(FORMATETC*, STGMEDIUM*) override { return E_NOTIMPL; }
     IFACEMETHODIMP QueryGetData(FORMATETC* pfe) override {
-        return (pfe && pfe->cfFormat == CF_HDROP && (pfe->tymed & TYMED_HGLOBAL) != 0)
-            ? S_OK
-            : DV_E_FORMATETC;
+        if (!pfe || (pfe->tymed & TYMED_HGLOBAL) == 0) return DV_E_FORMATETC;
+        if (pfe->cfFormat == CF_HDROP) return S_OK;
+        if (m_cfFileNameW && pfe->cfFormat == m_cfFileNameW && !m_paths.empty()) return S_OK;
+        if (m_cfPreferredEffect && pfe->cfFormat == m_cfPreferredEffect) return S_OK;
+        return DV_E_FORMATETC;
     }
     IFACEMETHODIMP GetCanonicalFormatEtc(FORMATETC*, FORMATETC* pfeOut) override {
         if (pfeOut) ZeroMemory(pfeOut, sizeof(*pfeOut));
@@ -289,7 +323,15 @@ class HdropDataObject final : public IDataObject {
         if (!ppenum) return E_POINTER;
         *ppenum = nullptr;
         if (dwDirection != DATADIR_GET) return E_NOTIMPL;
-        *ppenum = new HdropEnumFormatEtc();
+        std::vector<FORMATETC> fmts;
+        fmts.push_back({CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL});
+        if (m_cfFileNameW && !m_paths.empty()) {
+            fmts.push_back({m_cfFileNameW, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL});
+        }
+        if (m_cfPreferredEffect) {
+            fmts.push_back({m_cfPreferredEffect, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL});
+        }
+        *ppenum = new HdropEnumFormatEtc(std::move(fmts));
         return S_OK;
     }
     IFACEMETHODIMP DAdvise(FORMATETC*, DWORD, IAdviseSink*, DWORD*) override { return OLE_E_ADVISENOTSUPPORTED; }
@@ -299,7 +341,47 @@ class HdropDataObject final : public IDataObject {
    private:
     LONG m_ref = 1;
     std::vector<std::wstring> m_paths;
+    CLIPFORMAT m_cfFileNameW = 0;
+    CLIPFORMAT m_cfPreferredEffect = 0;
 };
+
+bool OpenClipboardRetry(HWND owner) {
+    for (int i = 0; i < 8; i++) {
+        if (OpenClipboard(owner)) return true;
+        Sleep(8);
+    }
+    return false;
+}
+
+bool SaveDesktopBitmapAsPng(HBITMAP hBmp, const std::wstring& outPath) {
+    if (!hBmp || outPath.empty()) return false;
+    ComPtr<IWICImagingFactory> wic;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&wic))) || !wic) {
+        return false;
+    }
+    ComPtr<IWICBitmap> wicBmp;
+    if (FAILED(wic->CreateBitmapFromHBITMAP(hBmp, nullptr, WICBitmapIgnoreAlpha, &wicBmp)) || !wicBmp) {
+        return false;
+    }
+    ComPtr<IWICStream> stream;
+    if (FAILED(wic->CreateStream(&stream)) || !stream) return false;
+    if (FAILED(stream->InitializeFromFilename(outPath.c_str(), GENERIC_WRITE))) return false;
+    ComPtr<IWICBitmapEncoder> enc;
+    if (FAILED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) || !enc) return false;
+    if (FAILED(enc->Initialize(stream.Get(), WICBitmapEncoderNoCache))) return false;
+    ComPtr<IWICBitmapFrameEncode> frame;
+    if (FAILED(enc->CreateNewFrame(&frame, nullptr)) || !frame) return false;
+    if (FAILED(frame->Initialize(nullptr))) return false;
+    UINT w = 0, h = 0;
+    wicBmp->GetSize(&w, &h);
+    frame->SetSize(w, h);
+    WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+    frame->SetPixelFormat(&fmt);
+    if (FAILED(frame->WriteSource(wicBmp.Get(), nullptr))) return false;
+    if (FAILED(frame->Commit())) return false;
+    return SUCCEEDED(enc->Commit());
+}
 
 bool HasCFHdrop(IDataObject* dataObj) {
     if (!dataObj) return false;
@@ -515,6 +597,14 @@ bool DesktopIcons::Attach(HWND parentWallpaperWnd, float dpiScale) {
         ListView_SetImageList(m_list, m_imageList, LVSIL_NORMAL);
     }
     ListView_SetIconSpacing(m_list, m_cellW, m_cellH);
+
+    // Allow Medium-integrity apps to drop files onto the UIAccess desktop.
+    constexpr UINT kWmCopyGlobalData = 0x0049;
+    for (HWND hw : {m_parent, m_list}) {
+        ChangeWindowMessageFilterEx(hw, WM_DROPFILES, MSGFLT_ALLOW, nullptr);
+        ChangeWindowMessageFilterEx(hw, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
+        ChangeWindowMessageFilterEx(hw, kWmCopyGlobalData, MSGFLT_ALLOW, nullptr);
+    }
 
     DragAcceptFiles(m_parent, FALSE);
     m_dropTarget = new DesktopDropTarget(this, m_list);
@@ -1017,7 +1107,7 @@ void DesktopIcons::CopySelectedToClipboard(bool cut) {
         }
     }
 
-    if (OpenClipboard(m_parent)) {
+    if (OpenClipboardRetry(m_parent)) {
         EmptyClipboard();
         if (!SetClipboardData(CF_HDROP, hDrop)) {
             GlobalFree(hDrop);
@@ -1037,57 +1127,115 @@ void DesktopIcons::CopySelectedToClipboard(bool cut) {
     }
 }
 
+void DesktopIcons::FocusList() {
+    if (m_list && IsWindow(m_list)) {
+        SetFocus(m_list);
+    }
+}
+
 bool DesktopIcons::ClipboardHasFiles() const {
     return IsClipboardFormatAvailable(CF_HDROP) != FALSE;
 }
 
 void DesktopIcons::PasteFromClipboard() {
-    if (m_userDesktop.empty() || !ClipboardHasFiles()) return;
-    std::wstring multi;
-    bool isCut = false;
+    if (m_userDesktop.empty()) return;
 
-    if (!OpenClipboard(m_parent)) return;
-    if (HANDLE hDrop = GetClipboardData(CF_HDROP)) {
-        HDROP drop = static_cast<HDROP>(hDrop);
-        UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
-        for (UINT i = 0; i < count; i++) {
-            UINT len = DragQueryFileW(drop, i, nullptr, 0);
-            if (len > 0) {
-                std::wstring p(len, L'\0');
-                DragQueryFileW(drop, i, p.data(), len + 1);
-                multi += p;
-                multi.push_back(L'\0');
+    if (ClipboardHasFiles()) {
+        std::wstring multi;
+        bool isCut = false;
+
+        if (!OpenClipboardRetry(m_parent)) return;
+        if (HANDLE hDrop = GetClipboardData(CF_HDROP)) {
+            HDROP drop = static_cast<HDROP>(hDrop);
+            UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+            for (UINT i = 0; i < count; i++) {
+                UINT len = DragQueryFileW(drop, i, nullptr, 0);
+                if (len > 0) {
+                    std::wstring p(len, L'\0');
+                    DragQueryFileW(drop, i, p.data(), len + 1);
+                    multi += p;
+                    multi.push_back(L'\0');
+                }
             }
         }
+        UINT cfEff = RegisterClipboardFormatW(L"Preferred DropEffect");
+        if (cfEff) {
+            if (HANDLE hEff = GetClipboardData(cfEff)) {
+                if (auto* eff = static_cast<const DWORD*>(GlobalLock(hEff))) {
+                    isCut = ((*eff & DROPEFFECT_MOVE) != 0);
+                    GlobalUnlock(hEff);
+                }
+            }
+        }
+        CloseClipboard();
+
+        if (multi.empty()) return;
+        multi.push_back(L'\0');
+        std::wstring dst = m_userDesktop + L'\0' + L'\0';
+
+        SHFILEOPSTRUCTW op{};
+        op.hwnd = nullptr;
+        op.wFunc = isCut ? FO_MOVE : FO_COPY;
+        op.pFrom = multi.c_str();
+        op.pTo = dst.c_str();
+        op.fFlags = FOF_RENAMEONCOLLISION;
+        if (SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted) {
+            if (isCut && OpenClipboardRetry(m_parent)) {
+                EmptyClipboard();
+                CloseClipboard();
+            }
+            Refresh();
+        }
+        return;
     }
-    UINT cfEff = RegisterClipboardFormatW(L"Preferred DropEffect");
-    if (cfEff) {
-        if (HANDLE hEff = GetClipboardData(cfEff)) {
-            if (auto* eff = static_cast<const DWORD*>(GlobalLock(hEff))) {
-                isCut = (*eff == 2 /*DROPEFFECT_MOVE*/);
-                GlobalUnlock(hEff);
+
+    // Paste clipboard image or text directly onto the desktop.
+    if (!OpenClipboardRetry(m_parent)) return;
+    const maci18n::UiLang lang = maci18n::GetUiLang();
+
+    if (IsClipboardFormatAvailable(CF_BITMAP)) {
+        HBITMAP hClip = static_cast<HBITMAP>(GetClipboardData(CF_BITMAP));
+        HBITMAP hCopy = hClip ? static_cast<HBITMAP>(CopyImage(hClip, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION)) : nullptr;
+        CloseClipboard();
+        if (!hCopy) return;
+        PCWSTR base = maci18n::Pick(lang, L"Pasted Image", L"Image coll\u00e9e", L"\u7c98\u8d34\u7684\u56fe\u7247");
+        std::wstring target = BuildUniquePath(m_userDesktop, base, L".png");
+        bool ok = SaveDesktopBitmapAsPng(hCopy, target);
+        DeleteObject(hCopy);
+        if (ok) Refresh();
+        return;
+    }
+
+    if (IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+        HANDLE hTxt = GetClipboardData(CF_UNICODETEXT);
+        std::wstring text;
+        if (hTxt) {
+            if (const auto* ptr = static_cast<const wchar_t*>(GlobalLock(hTxt))) {
+                text = ptr;
+                GlobalUnlock(hTxt);
             }
         }
+        CloseClipboard();
+        if (text.empty()) return;
+        int u8Len = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()),
+                                        nullptr, 0, nullptr, nullptr);
+        if (u8Len <= 0) return;
+        std::string utf8(u8Len, '\0');
+        WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()),
+                            utf8.data(), u8Len, nullptr, nullptr);
+        PCWSTR base = maci18n::Pick(lang, L"Pasted Text", L"Texte coll\u00e9", L"\u7c98\u8d34\u7684\u6587\u672c");
+        std::wstring target = BuildUniquePath(m_userDesktop, base, L".txt");
+        HANDLE hFile = CreateFileW(target.c_str(), GENERIC_WRITE, 0, nullptr,
+                                   CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hFile != INVALID_HANDLE_VALUE) {
+            DWORD written = 0;
+            WriteFile(hFile, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr);
+            CloseHandle(hFile);
+            Refresh();
+        }
+        return;
     }
     CloseClipboard();
-
-    if (multi.empty()) return;
-    multi.push_back(L'\0');
-    std::wstring dst = m_userDesktop + L'\0' + L'\0';
-
-    SHFILEOPSTRUCTW op{};
-    op.hwnd = nullptr;
-    op.wFunc = isCut ? FO_MOVE : FO_COPY;
-    op.pFrom = multi.c_str();
-    op.pTo = dst.c_str();
-    op.fFlags = FOF_RENAMEONCOLLISION;
-    if (SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted) {
-        if (isCut && OpenClipboard(m_parent)) {
-            EmptyClipboard();
-            CloseClipboard();
-        }
-        Refresh();
-    }
 }
 
 void DesktopIcons::PasteShortcutsFromClipboard() {
@@ -1113,7 +1261,7 @@ void DesktopIcons::CopyPathToClipboard(const std::vector<int>& indices) {
         memcpy(ptr, text.c_str(), sz);
         GlobalUnlock(hMem);
     }
-    if (OpenClipboard(m_parent)) {
+    if (OpenClipboardRetry(m_parent)) {
         EmptyClipboard();
         if (!SetClipboardData(CF_UNICODETEXT, hMem)) {
             GlobalFree(hMem);
@@ -1720,7 +1868,25 @@ void DesktopIcons::StartOleOrLocalDrag(int leadIndex, POINT startListClientPt) {
     }
 
     ComPtr<IDataObject> dataObject;
-    if (sameParentDir && !commonParentDir.empty()) {
+    {
+        std::vector<UniquePidl> ownedAbsAll;
+        std::vector<PCIDLIST_ABSOLUTE> absList;
+        for (const auto& p : allPaths) {
+            UniquePidl abs;
+            if (SUCCEEDED(SHParseDisplayName(p.c_str(), nullptr, abs.OutParam(), 0, nullptr)) && abs.Valid()) {
+                absList.push_back(abs.Get());
+                ownedAbsAll.push_back(std::move(abs));
+            }
+        }
+        if (!absList.empty()) {
+            ComPtr<IShellItemArray> sia;
+            if (SUCCEEDED(SHCreateShellItemArrayFromIDLists(static_cast<UINT>(absList.size()),
+                                                            absList.data(), &sia)) && sia) {
+                sia->BindToHandler(nullptr, BHID_DataObject, IID_PPV_ARGS(&dataObject));
+            }
+        }
+    }
+    if (!dataObject && sameParentDir && !commonParentDir.empty()) {
         UniquePidl parentPidl;
         if (SUCCEEDED(SHParseDisplayName(commonParentDir.c_str(), nullptr, parentPidl.OutParam(), 0, nullptr)) &&
             parentPidl.Valid()) {
@@ -1749,6 +1915,10 @@ void DesktopIcons::StartOleOrLocalDrag(int leadIndex, POINT startListClientPt) {
     ComPtr<IDragSourceHelper> dragSrcHelper;
     if (SUCCEEDED(CoCreateInstance(CLSID_DragDropHelper, nullptr, CLSCTX_INPROC_SERVER,
                                    IID_PPV_ARGS(&dragSrcHelper))) && dragSrcHelper) {
+        ComPtr<IDragSourceHelper2> dragSrcHelper2;
+        if (SUCCEEDED(dragSrcHelper.As(&dragSrcHelper2)) && dragSrcHelper2) {
+            dragSrcHelper2->SetFlags(DSH_ALLOWDROPDESCRIPTIONTEXT);
+        }
         POINT dragOrigin = startListClientPt;
         dragSrcHelper->InitializeFromWindow(m_list, &dragOrigin, dataObject.Get());
     }
@@ -2122,6 +2292,32 @@ bool DesktopIcons::HandleParentMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARA
             if (outResult) *outResult = 0;
             return true;
 
+        case WM_KEYDOWN: {
+            bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            if (wParam == VK_RETURN) {
+                OpenSelectedItems();
+            } else if (wParam == VK_F2) {
+                BeginRenameSelected();
+            } else if (wParam == VK_DELETE) {
+                DeleteSelectedItems(shift);
+            } else if (wParam == VK_F5) {
+                Refresh();
+            } else if (ctrl && wParam == 'A' && m_list) {
+                ListView_SetItemState(m_list, -1, LVIS_SELECTED, LVIS_SELECTED);
+            } else if (ctrl && wParam == 'C') {
+                CopySelectedToClipboard(false);
+            } else if (ctrl && wParam == 'X') {
+                CopySelectedToClipboard(true);
+            } else if (ctrl && wParam == 'V') {
+                PasteFromClipboard();
+            } else {
+                return false;
+            }
+            if (outResult) *outResult = 0;
+            return true;
+        }
+
         case WM_TIMER:
             if (wParam == kRefreshDebounceTimerId) {
                 KillTimer(m_parent, kRefreshDebounceTimerId);
@@ -2242,6 +2438,8 @@ bool DesktopIcons::HandleParentMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARA
 
             switch (nm->code) {
                 case NM_CLICK: {
+                    SetActiveWindow(m_parent);
+                    SetFocus(m_list);
                     auto* act = reinterpret_cast<NMITEMACTIVATE*>(lParam);
                     if (!act || act->iItem < 0) {
                         ListView_SetItemState(m_list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
@@ -2299,6 +2497,8 @@ bool DesktopIcons::HandleParentMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARA
                     return false;
 
                 case NM_RCLICK: {
+                    SetActiveWindow(m_parent);
+                    SetFocus(m_list);
                     if (m_contextMenuOpen) {
                         if (outResult) *outResult = 1;
                         return true;

@@ -1,4 +1,5 @@
 #include "finder_thumbs.h"
+#include "finder_pdf.h"
 #include "finder_shell.h"
 
 #include <shlobj.h>
@@ -632,7 +633,13 @@ HBITMAP LoadOrBuildThumbTile(const std::wstring& fullPath,
         return cached;
     }
 
-    HBITMAP raw = DecodeEmbeddedPreviewHBitmap(fullPath, tilePx);
+    HBITMAP raw = nullptr;
+    if (IsPdfExt(fullPath)) {
+        raw = RenderPdfPageHBitmap(fullPath, tilePx);
+    }
+    if (!raw) {
+        raw = DecodeEmbeddedPreviewHBitmap(fullPath, tilePx);
+    }
     if (!raw) {
         raw = LoadShellThumbnailHBitmap(fullPath, tilePx);
     }

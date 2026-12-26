@@ -2,6 +2,7 @@
 
 #include <shlobj.h>
 
+#include <atomic>
 #include <mutex>
 #include <unordered_map>
 
@@ -16,6 +17,8 @@ struct TagEntry {
 std::mutex g_tagMu;
 bool g_tagLoaded = false;
 std::unordered_map<std::wstring, TagEntry> g_tags;
+std::atomic<bool> g_tagInitDone{false};
+std::atomic<bool> g_hasAnyTags{false};
 
 std::wstring NormalizeKey(const std::wstring& raw) {
     std::wstring s = raw;
@@ -85,7 +88,11 @@ void EnsureLoadedLocked() {
     DWORD read = 0;
     BOOL ok = ReadFile(hFile, data.data(), static_cast<DWORD>(data.size()), &read, nullptr);
     CloseHandle(hFile);
-    if (!ok) return;
+    if (!ok) {
+        g_hasAnyTags.store(!g_tags.empty(), std::memory_order_release);
+        g_tagInitDone.store(true, std::memory_order_release);
+        return;
+    }
     data.resize(read);
 
     size_t pos = 0;
@@ -109,6 +116,8 @@ void EnsureLoadedLocked() {
         }
         pos = (eol < data.size()) ? (eol + 1) : data.size();
     }
+    g_hasAnyTags.store(!g_tags.empty(), std::memory_order_release);
+    g_tagInitDone.store(true, std::memory_order_release);
 }
 
 void SaveLocked() {
@@ -144,8 +153,13 @@ void SaveLocked() {
 
 uint8_t GetFileTag(const std::wstring& fullPath) {
     if (fullPath.empty()) return kTagNone;
+    if (g_tagInitDone.load(std::memory_order_acquire) &&
+        !g_hasAnyTags.load(std::memory_order_relaxed)) {
+        return kTagNone;
+    }
     std::lock_guard<std::mutex> lock(g_tagMu);
     EnsureLoadedLocked();
+    if (g_tags.empty()) return kTagNone;
     auto it = g_tags.find(NormalizeKey(fullPath));
     return (it != g_tags.end()) ? it->second.tagId : kTagNone;
 }
@@ -156,9 +170,13 @@ void SetFileTag(const std::wstring& fullPath, uint8_t tagId) {
     EnsureLoadedLocked();
     std::wstring key = NormalizeKey(fullPath);
     if (tagId == kTagNone || tagId > kTagCount) {
-        if (g_tags.erase(key) > 0) SaveLocked();
+        if (g_tags.erase(key) > 0) {
+            g_hasAnyTags.store(!g_tags.empty(), std::memory_order_release);
+            SaveLocked();
+        }
     } else {
         g_tags[key] = TagEntry{TrimTrailingSlash(fullPath), tagId};
+        g_hasAnyTags.store(true, std::memory_order_release);
         SaveLocked();
     }
 }
@@ -178,7 +196,10 @@ void SetFilesTag(const std::vector<std::wstring>& paths, uint8_t tagId) {
             changed = true;
         }
     }
-    if (changed) SaveLocked();
+    if (changed) {
+        g_hasAnyTags.store(!g_tags.empty(), std::memory_order_release);
+        SaveLocked();
+    }
 }
 
 void RenameFileTagPath(const std::wstring& oldPath, const std::wstring& newPath) {
@@ -191,6 +212,7 @@ void RenameFileTagPath(const std::wstring& oldPath, const std::wstring& newPath)
     uint8_t tagId = it->second.tagId;
     g_tags.erase(it);
     g_tags[NormalizeKey(newPath)] = TagEntry{TrimTrailingSlash(newPath), tagId};
+    g_hasAnyTags.store(!g_tags.empty(), std::memory_order_release);
     SaveLocked();
 }
 

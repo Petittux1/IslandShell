@@ -151,9 +151,9 @@ if ($Target -eq 'all' -or $Target -eq 'shell') {
 if ($Target -eq 'all' -or $Target -eq 'finder') {
     $finderObjs = Compile-CppUnits @(
         'mac_glass_menu.cpp', 'mac_gradient_theme.cpp', 'shell_context_actions.cpp', 'usn_index.cpp',
-        'finder\finder_thumbs.cpp', 'finder\finder_neighbors.cpp', 'finder\finder_default_fm.cpp',
+        'finder\finder_thumbs.cpp', 'finder\finder_pdf.cpp', 'finder\finder_neighbors.cpp', 'finder\finder_default_fm.cpp',
         'finder\finder_fastops.cpp', 'finder\finder_archive.cpp', 'finder\finder_tags.cpp',
-        'finder\finder_convert.cpp', 'finder\finder_photos_view.cpp', 'finder\finder_quicklook.cpp',
+        'finder\finder_convert.cpp', 'finder\finder_list_view.cpp', 'finder\finder_photos_view.cpp', 'finder\finder_preview_wing.cpp', 'finder\finder_quicklook.cpp',
         'finder\finder_settings_view.cpp',
         'finder\finder_shell.cpp', 'finder\finder_shell_window.cpp', 'finder\finder_window.cpp', 'finder\main_finder.cpp'
     ) 'finder_objs'
@@ -177,7 +177,7 @@ if ($Target -eq 'all' -or $Target -eq 'finder') {
 
 if ($Target -eq 'all' -or $Target -eq 'monitor') {
     $monObjs = Compile-CppUnits @(
-        'monitor\perf_sampler.cpp', 'monitor\monitor_window.cpp', 'monitor\main_monitor.cpp', 'mac_gradient_theme.cpp', 'run_dialog.cpp'
+        'monitor\perf_sampler.cpp', 'monitor\monitor_window.cpp', 'monitor\main_monitor.cpp', 'mac_d2d_table.cpp', 'mac_gradient_theme.cpp', 'run_dialog.cpp'
     ) 'monitor_objs'
 
     $monDefault = Join-Path $buildDir 'MacActivityMonitor.exe'

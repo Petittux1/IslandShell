@@ -36,6 +36,7 @@ class DesktopIcons {
     void Detach();
     void Resize();
     void Refresh();
+    void FocusList();
 
     bool HandleParentMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam, LRESULT* outResult);
 
