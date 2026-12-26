@@ -804,8 +804,11 @@ void StandaloneDock::ReloadSettings() {
     GlobalWindowAnimator().ReloadSettings();
     bool prevSquircle = m_cfg.squircleIcons;
     bool prevPack = m_cfg.macosIconPack;
+    int prevIconTheme = m_cfg.iconTheme;
     LoadSettings();
-    if ((prevSquircle != m_cfg.squircleIcons || prevPack != m_cfg.macosIconPack) && m_gfx) {
+    if ((prevSquircle != m_cfg.squircleIcons ||
+         prevPack != m_cfg.macosIconPack ||
+         prevIconTheme != m_cfg.iconTheme) && m_gfx) {
         m_gfx->iconCache.clear();
     }
     m_dockTargetVisible = !m_cfg.autoHide || m_mouseInside;
@@ -860,6 +863,7 @@ void StandaloneDock::LoadSettings() {
     m_cfg.locked = WhShim_GetSettingInt(L"dock.locked", 0) != 0;
     m_cfg.squircleIcons = WhShim_GetSettingInt(L"dock.squircleIcons", 1) != 0;
     m_cfg.macosIconPack = WhShim_GetSettingInt(L"dock.macosIconPack", 0) != 0;
+    m_cfg.iconTheme = std::clamp(WhShim_GetSettingInt(L"dock.iconTheme", 0), 0, 2);
     m_cfg.showFinder = WhShim_GetSettingInt(L"dock.showFinder", 1) != 0;
     m_cfg.showTaskManager = WhShim_GetSettingInt(L"dock.showTaskManager", 0) != 0;
     m_cfg.showRecycleBin = WhShim_GetSettingInt(L"dock.showRecycleBin", 0) != 0;
@@ -2039,6 +2043,56 @@ ID2D1Bitmap* StandaloneDock::CreateBitmapFromWicSource(IWICBitmapSource* source)
         outA = (p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11) / 255.0f;
     };
 
+    auto sampleSrcBicubic = [&](float fx, float fy, float& outB, float& outG, float& outR, float& outA) {
+        if (fx < -0.5f || fy < -0.5f || fx > srcW - 0.5f || fy > srcH - 0.5f) {
+            outB = outG = outR = outA = 0.0f;
+            return;
+        }
+        fx = std::clamp(fx, 0.0f, static_cast<float>(srcW - 1));
+        fy = std::clamp(fy, 0.0f, static_cast<float>(srcH - 1));
+        int x1 = static_cast<int>(std::floor(fx));
+        int y1 = static_cast<int>(std::floor(fy));
+        float tx = fx - x1;
+        float ty = fy - y1;
+
+        auto catmullWeights = [](float t, float w[4]) {
+            float t2 = t * t;
+            float t3 = t2 * t;
+            w[0] = 0.5f * (-t + 2.0f * t2 - t3);
+            w[1] = 0.5f * (2.0f - 5.0f * t2 + 3.0f * t3);
+            w[2] = 0.5f * (t + 4.0f * t2 - 3.0f * t3);
+            w[3] = 0.5f * (-t2 + t3);
+        };
+        float wx[4], wy[4];
+        catmullWeights(tx, wx);
+        catmullWeights(ty, wy);
+
+        float accB = 0.0f, accG = 0.0f, accR = 0.0f, accA = 0.0f;
+        for (int j = 0; j < 4; j++) {
+            int sy = std::clamp(y1 + j - 1, 0, static_cast<int>(srcH - 1));
+            const uint8_t* row = src.data() + static_cast<size_t>(sy) * srcW * 4;
+            float rb = 0.0f, rg = 0.0f, rr = 0.0f, ra = 0.0f;
+            for (int i = 0; i < 4; i++) {
+                int sx = std::clamp(x1 + i - 1, 0, static_cast<int>(srcW - 1));
+                const uint8_t* p = row + sx * 4;
+                float w = wx[i];
+                rb += p[0] * w;
+                rg += p[1] * w;
+                rr += p[2] * w;
+                ra += p[3] * w;
+            }
+            float wj = wy[j];
+            accB += rb * wj;
+            accG += rg * wj;
+            accR += rr * wj;
+            accA += ra * wj;
+        }
+        outA = std::clamp(accA / 255.0f, 0.0f, 1.0f);
+        outB = std::clamp(accB / 255.0f, 0.0f, outA);
+        outG = std::clamp(accG / 255.0f, 0.0f, outA);
+        outR = std::clamp(accR / 255.0f, 0.0f, outA);
+    };
+
     auto sampleSrcFiltered = [&](float fx, float fy, float scaleX, float scaleY,
                                  float& outB, float& outG, float& outR, float& outA) {
         if (scaleX > 1.25f || scaleY > 1.25f) {
@@ -2060,15 +2114,17 @@ ID2D1Bitmap* StandaloneDock::CreateBitmapFromWicSource(IWICBitmapSource* source)
             outG = accG * inv9;
             outR = accR * inv9;
             outA = accA * inv9;
+        } else if (scaleX < 0.90f || scaleY < 0.90f) {
+            sampleSrcBicubic(fx, fy, outB, outG, outR, outA);
         } else {
             sampleSrcBilinear(fx, fy, outB, outG, outR, outA);
         }
     };
 
-    constexpr int kOutSz = 128;
-    constexpr float kCenter = 63.5f;
-    constexpr float kHalf = 59.0f;   // 118x118 squircle inside 128x128
-    constexpr float kExp = 4.6f;     // macOS continuous squircle curve
+    constexpr int kOutSz = 256;
+    constexpr float kCenter = 127.5f;
+    constexpr float kHalf = 118.0f;   // 236x236 squircle inside 256x256 (exact 118/128 proportion)
+    constexpr float kExp = 4.6f;      // macOS continuous squircle curve
 
     float avgR = 0.2f, avgG = 0.25f, avgB = 0.35f, avgLum = 0.5f;
     if (opaqueCount > 0) {
@@ -2077,9 +2133,49 @@ ID2D1Bitmap* StandaloneDock::CreateBitmapFromWicSource(IWICBitmapSource* source)
         avgB = static_cast<float>(sumB / opaqueCount);
         avgLum = 0.2126f * avgR + 0.7152f * avgG + 0.0722f * avgB;
     }
-    const bool useLightTile = !alreadySquircle && (avgLum < 0.28f);
+    const bool useLightTile = !alreadySquircle &&
+                              ((m_cfg.iconTheme == 2) ? true
+                               : (m_cfg.iconTheme == 1) ? false
+                               : (avgLum < 0.28f));
 
-    // Inner foreground rect for non-squircle icons (~72% of squircle = 85px max dimension)
+    // In Dark mode, detect already-squircle icons sitting on a bright neutral white tile
+    // (e.g. light-only Windows app icons) so we can cleanly extract & re-matte them onto obsidian glass.
+    bool darkConvertWhiteSquircle = false;
+    if (alreadySquircle && m_cfg.iconTheme == 1) {
+        int whiteCorners = 0;
+        const float coords[4][2] = {{0.16f, 0.16f}, {0.84f, 0.16f}, {0.16f, 0.84f}, {0.84f, 0.84f}};
+        for (const auto& c : coords) {
+            int cx = std::clamp(minX + static_cast<int>(std::lround(c[0] * (bw - 1))), 0, static_cast<int>(srcW) - 1);
+            int cy = std::clamp(minY + static_cast<int>(std::lround(c[1] * (bh - 1))), 0, static_cast<int>(srcH) - 1);
+            double sr = 0, sg = 0, sb = 0, sa = 0;
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    int sx = std::clamp(cx + dx, 0, static_cast<int>(srcW) - 1);
+                    int sy = std::clamp(cy + dy, 0, static_cast<int>(srcH) - 1);
+                    const uint8_t* p = &src[(static_cast<size_t>(sy) * srcW + sx) * 4];
+                    float fa = p[3] / 255.0f;
+                    if (fa > 0.5f) {
+                        sb += (p[0] / 255.0f) / fa;
+                        sg += (p[1] / 255.0f) / fa;
+                        sr += (p[2] / 255.0f) / fa;
+                        sa += 1.0;
+                    }
+                }
+            }
+            if (sa > 0.0) {
+                float r = static_cast<float>(sr / sa);
+                float g = static_cast<float>(sg / sa);
+                float b = static_cast<float>(sb / sa);
+                float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                float mx = std::max({r, g, b}), mn = std::min({r, g, b});
+                float sat = (mx > 1e-4f) ? (mx - mn) / mx : 0.0f;
+                if (lum > 0.84f && sat < 0.16f) whiteCorners++;
+            }
+        }
+        darkConvertWhiteSquircle = (whiteCorners >= 3);
+    }
+
+    // Inner foreground rect for non-squircle icons (~72% of squircle)
     float innerMax = kHalf * 2.0f * 0.72f;
     float fgW = (bw >= bh) ? innerMax : innerMax * ar;
     float fgH = (bh >= bw) ? innerMax : innerMax / std::max(0.15f, ar);
@@ -2090,6 +2186,291 @@ ID2D1Bitmap* StandaloneDock::CreateBitmapFromWicSource(IWICBitmapSource* source)
     const float sqScaleY = static_cast<float>(bh - 1) / (kHalf * 2.0f);
     const float fgScaleX = static_cast<float>(bw - 1) / std::max(1.0f, fgW);
     const float fgScaleY = static_cast<float>(bh - 1) / std::max(1.0f, fgH);
+
+    // Optional prepass: neighbor-guided closed-form white-tile extraction + blurred shadow for dark mode
+    std::vector<float> extFg;      // premultiplied RGBA [kOutSz * kOutSz * 4]
+    std::vector<float> shadowAlpha; // 2-pass blurred alpha [kOutSz * kOutSz]
+    float extFgAvgLum = 0.5f;
+    if (darkConvertWhiteSquircle) {
+        const size_t nPx = static_cast<size_t>(kOutSz) * kOutSz;
+        std::vector<float> resamp(nPx * 4, 0.0f);
+        std::vector<float> sqDist(nPx, 0.0f);
+        double wrSum = 0.0, wgSum = 0.0, wbSum = 0.0;
+        int wCnt = 0;
+
+        for (int y = 0; y < kOutSz; y++) {
+            float ny = std::fabs((y - kCenter) / kHalf);
+            for (int x = 0; x < kOutSz; x++) {
+                float nx = std::fabs((x - kCenter) / kHalf);
+                float d = std::pow(std::pow(nx, kExp) + std::pow(ny, kExp), 1.0f / kExp);
+                float u = (x - (kCenter - kHalf)) / (kHalf * 2.0f);
+                float v = (y - (kCenter - kHalf)) / (kHalf * 2.0f);
+                float sb = 0, sg = 0, sr = 0, sa = 0;
+                if (u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f) {
+                    sampleSrcFiltered(minX + u * (bw - 1), minY + v * (bh - 1),
+                                      sqScaleX, sqScaleY, sb, sg, sr, sa);
+                }
+                size_t idx = static_cast<size_t>(y) * kOutSz + x;
+                resamp[idx * 4 + 0] = sr;
+                resamp[idx * 4 + 1] = sg;
+                resamp[idx * 4 + 2] = sb;
+                resamp[idx * 4 + 3] = sa;
+                sqDist[idx] = d;
+                if (d >= 0.72f && d <= 0.96f && sa > 0.85f) {
+                    float ur = std::clamp(sr / sa, 0.0f, 1.0f);
+                    float ug = std::clamp(sg / sa, 0.0f, 1.0f);
+                    float ub = std::clamp(sb / sa, 0.0f, 1.0f);
+                    float lum = 0.2126f * ur + 0.7152f * ug + 0.0722f * ub;
+                    float mx = std::max({ur, ug, ub}), mn = std::min({ur, ug, ub});
+                    float sat = (mx > 1e-4f) ? (mx - mn) / mx : 0.0f;
+                    if (lum > 0.84f && sat < 0.14f) {
+                        wrSum += ur;
+                        wgSum += ug;
+                        wbSum += ub;
+                        wCnt++;
+                    }
+                }
+            }
+        }
+
+        const float wR = (wCnt > 0) ? static_cast<float>(wrSum / wCnt) : 0.98f;
+        const float wG = (wCnt > 0) ? static_cast<float>(wgSum / wCnt) : 0.98f;
+        const float wB = (wCnt > 0) ? static_cast<float>(wbSum / wCnt) : 0.98f;
+
+        auto distToWhite = [&](float r, float g, float b) -> float {
+            float dr = r - wR, dg = g - wG, db = b - wB;
+            return std::sqrt(dr * dr + dg * dg + db * db);
+        };
+        auto rgbSat = [](float r, float g, float b) -> float {
+            float mx = std::max({r, g, b}), mn = std::min({r, g, b});
+            return (mx > 1e-4f) ? (mx - mn) / mx : 0.0f;
+        };
+
+        std::vector<uint8_t> bgMask(nPx, 0);
+        std::vector<int> bfs;
+        bfs.reserve(nPx / 2);
+
+        for (size_t idx = 0; idx < nPx; idx++) {
+            float sr = resamp[idx * 4 + 0];
+            float sg = resamp[idx * 4 + 1];
+            float sb = resamp[idx * 4 + 2];
+            float sa = resamp[idx * 4 + 3];
+            float ur = (sa > 0.02f) ? std::clamp(sr / sa, 0.0f, 1.0f) : 0.0f;
+            float ug = (sa > 0.02f) ? std::clamp(sg / sa, 0.0f, 1.0f) : 0.0f;
+            float ub = (sa > 0.02f) ? std::clamp(sb / sa, 0.0f, 1.0f) : 0.0f;
+            if (sa < 0.15f || (sqDist[idx] >= 0.88f && distToWhite(ur, ug, ub) < 0.12f && rgbSat(ur, ug, ub) < 0.12f)) {
+                bgMask[idx] = 1;
+                bfs.push_back(static_cast<int>(idx));
+            }
+        }
+
+        size_t head = 0;
+        while (head < bfs.size()) {
+            int cur = bfs[head++];
+            int cx = cur % kOutSz;
+            int cy = cur / kOutSz;
+            const int dirs[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+            for (const auto& dir : dirs) {
+                int nx = cx + dir[0];
+                int ny = cy + dir[1];
+                if (nx < 0 || nx >= kOutSz || ny < 0 || ny >= kOutSz) continue;
+                size_t nidx = static_cast<size_t>(ny) * kOutSz + nx;
+                if (bgMask[nidx]) continue;
+                float sr = resamp[nidx * 4 + 0];
+                float sg = resamp[nidx * 4 + 1];
+                float sb = resamp[nidx * 4 + 2];
+                float sa = resamp[nidx * 4 + 3];
+                float ur = (sa > 0.02f) ? std::clamp(sr / sa, 0.0f, 1.0f) : 0.0f;
+                float ug = (sa > 0.02f) ? std::clamp(sg / sa, 0.0f, 1.0f) : 0.0f;
+                float ub = (sa > 0.02f) ? std::clamp(sb / sa, 0.0f, 1.0f) : 0.0f;
+                if (sa < 0.15f || (distToWhite(ur, ug, ub) < 0.11f && rgbSat(ur, ug, ub) < 0.12f)) {
+                    bgMask[nidx] = 1;
+                    bfs.push_back(static_cast<int>(nidx));
+                }
+            }
+        }
+
+        // Compute BFS distance (0=bg, 1..4=transition matte ring, 5=interior)
+        std::vector<uint8_t> dist(nPx, 5);
+        for (size_t i = 0; i < nPx; i++) {
+            if (bgMask[i]) dist[i] = 0;
+        }
+        for (uint8_t step = 1; step <= 4; step++) {
+            std::vector<size_t> mark;
+            for (int y = 0; y < kOutSz; y++) {
+                for (int x = 0; x < kOutSz; x++) {
+                    size_t idx = static_cast<size_t>(y) * kOutSz + x;
+                    if (dist[idx] != 5) continue;
+                    if ((x > 0 && dist[idx - 1] == step - 1) ||
+                        (x + 1 < kOutSz && dist[idx + 1] == step - 1) ||
+                        (y > 0 && dist[idx - kOutSz] == step - 1) ||
+                        (y + 1 < kOutSz && dist[idx + kOutSz] == step - 1)) {
+                        mark.push_back(idx);
+                    }
+                }
+            }
+            for (size_t idx : mark) dist[idx] = step;
+        }
+
+        // Flag bg pixels 4-adjacent to dist==1 for smooth faint outer AA edge recovery
+        std::vector<uint8_t> outerFeath(nPx, 0);
+        for (int y = 0; y < kOutSz; y++) {
+            for (int x = 0; x < kOutSz; x++) {
+                size_t idx = static_cast<size_t>(y) * kOutSz + x;
+                if (dist[idx] != 0) continue;
+                float sa = resamp[idx * 4 + 3];
+                if (sa <= 0.2f) continue;
+                float ur = std::clamp(resamp[idx * 4 + 0] / sa, 0.0f, 1.0f);
+                float ug = std::clamp(resamp[idx * 4 + 1] / sa, 0.0f, 1.0f);
+                float ub = std::clamp(resamp[idx * 4 + 2] / sa, 0.0f, 1.0f);
+                if (distToWhite(ur, ug, ub) <= 0.025f) continue;
+                if ((x > 0 && dist[idx - 1] == 1) ||
+                    (x + 1 < kOutSz && dist[idx + 1] == 1) ||
+                    (y > 0 && dist[idx - kOutSz] == 1) ||
+                    (y + 1 < kOutSz && dist[idx + kOutSz] == 1)) {
+                    outerFeath[idx] = 1;
+                }
+            }
+        }
+
+        auto sampleInteriorColor = [&](int cx, int cy, float& fR, float& fG, float& fB) -> bool {
+            for (uint8_t minD : {uint8_t(4), uint8_t(3)}) {
+                float sr = 0.0f, sg = 0.0f, sb = 0.0f, sw = 0.0f;
+                int y0 = std::max(0, cy - 4), y1 = std::min(kOutSz - 1, cy + 4);
+                int x0 = std::max(0, cx - 4), x1 = std::min(kOutSz - 1, cx + 4);
+                for (int ny = y0; ny <= y1; ny++) {
+                    int dy = ny - cy;
+                    int dy2 = dy * dy;
+                    size_t row = static_cast<size_t>(ny) * kOutSz;
+                    for (int nx = x0; nx <= x1; nx++) {
+                        size_t nidx = row + nx;
+                        if (dist[nidx] >= minD) {
+                            float na = resamp[nidx * 4 + 3];
+                            if (na >= 0.70f) {
+                                float nr = std::clamp(resamp[nidx * 4 + 0] / na, 0.0f, 1.0f);
+                                float ng = std::clamp(resamp[nidx * 4 + 1] / na, 0.0f, 1.0f);
+                                float nb = std::clamp(resamp[nidx * 4 + 2] / na, 0.0f, 1.0f);
+                                float lum = 0.2126f * nr + 0.7152f * ng + 0.0722f * nb;
+                                if (lum < 0.88f || rgbSat(nr, ng, nb) > 0.18f) {
+                                    int dx = nx - cx;
+                                    float w = 1.0f / (1.0f + dx * dx + dy2);
+                                    sr += nr * w;
+                                    sg += ng * w;
+                                    sb += nb * w;
+                                    sw += w;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (sw > 0.0f) {
+                    fR = sr / sw;
+                    fG = sg / sw;
+                    fB = sb / sw;
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        // Neighbor-guided closed-form white-matte unblending
+        extFg.assign(nPx * 4, 0.0f);
+        double fLumSum = 0.0;
+        int fLumCnt = 0;
+        for (int y = 0; y < kOutSz; y++) {
+            for (int x = 0; x < kOutSz; x++) {
+                size_t i = static_cast<size_t>(y) * kOutSz + x;
+                if (dist[i] == 0 && !outerFeath[i]) continue;
+                float sr = resamp[i * 4 + 0];
+                float sg = resamp[i * 4 + 1];
+                float sb = resamp[i * 4 + 2];
+                float sa = resamp[i * 4 + 3];
+                if (sa < 0.02f) continue;
+                float ur = std::clamp(sr / sa, 0.0f, 1.0f);
+                float ug = std::clamp(sg / sa, 0.0f, 1.0f);
+                float ub = std::clamp(sb / sa, 0.0f, 1.0f);
+                float na = sa;
+                if (dist[i] <= 4 || outerFeath[i]) {
+                    float fR = 0.0f, fG = 0.0f, fB = 0.0f;
+                    if (sampleInteriorColor(x, y, fR, fG, fB)) {
+                        float dr = fR - wR, dg = fG - wG, db = fB - wB;
+                        float denom = dr * dr + dg * dg + db * db;
+                        if (denom > 0.004f) {
+                            float ea = std::clamp(((ur - wR) * dr + (ug - wG) * dg + (ub - wB) * db) / denom, 0.0f, 1.0f);
+                            if (ea > 0.02f) {
+                                float invR = std::clamp((ur - wR * (1.0f - ea)) / ea, 0.0f, 1.0f);
+                                float invG = std::clamp((ug - wG * (1.0f - ea)) / ea, 0.0f, 1.0f);
+                                float invB = std::clamp((ub - wB * (1.0f - ea)) / ea, 0.0f, 1.0f);
+                                float trust = std::clamp((ea - 0.15f) / 0.45f, 0.0f, 1.0f);
+                                ur = invR * trust + fR * (1.0f - trust);
+                                ug = invG * trust + fG * (1.0f - trust);
+                                ub = invB * trust + fB * (1.0f - trust);
+                            } else {
+                                ur = fR; ug = fG; ub = fB;
+                            }
+                            na = ea * sa;
+                        }
+                    } else {
+                        float md = std::max({wR - ur, wG - ug, wB - ub, 0.0f});
+                        float ea = std::clamp(md / 0.65f, 0.0f, 1.0f);
+                        na = ea * sa;
+                    }
+                }
+                if (na > 0.2f) {
+                    fLumSum += (0.2126 * ur + 0.7152 * ug + 0.0722 * ub);
+                    fLumCnt++;
+                }
+                extFg[i * 4 + 0] = ur * na;
+                extFg[i * 4 + 1] = ug * na;
+                extFg[i * 4 + 2] = ub * na;
+                extFg[i * 4 + 3] = na;
+            }
+        }
+        if (fLumCnt > 0) {
+            extFgAvgLum = static_cast<float>(fLumSum / fLumCnt);
+        }
+        // Safety guard: if extraction removed almost nothing or almost everything, keep original
+        if (fLumCnt < 320 || fLumCnt > kOutSz * kOutSz * 84 / 100) {
+            darkConvertWhiteSquircle = false;
+            extFg.clear();
+        } else {
+            // Smooth 2-pass separable box blur (radius 4) of foreground alpha for soft drop shadow
+            constexpr int kBlurR = 4;
+            shadowAlpha.resize(nPx);
+            std::vector<float> tmp(nPx);
+            for (size_t i = 0; i < nPx; i++) shadowAlpha[i] = extFg[i * 4 + 3];
+            for (int pass = 0; pass < 2; pass++) {
+                // Horizontal
+                for (int y = 0; y < kOutSz; y++) {
+                    const size_t row = static_cast<size_t>(y) * kOutSz;
+                    float sum = 0.0f;
+                    for (int k = -kBlurR; k <= kBlurR; k++) {
+                        sum += shadowAlpha[row + std::clamp(k, 0, kOutSz - 1)];
+                    }
+                    for (int x = 0; x < kOutSz; x++) {
+                        tmp[row + x] = sum / (2 * kBlurR + 1);
+                        int rem = std::clamp(x - kBlurR, 0, kOutSz - 1);
+                        int add = std::clamp(x + kBlurR + 1, 0, kOutSz - 1);
+                        sum += shadowAlpha[row + add] - shadowAlpha[row + rem];
+                    }
+                }
+                // Vertical
+                for (int x = 0; x < kOutSz; x++) {
+                    float sum = 0.0f;
+                    for (int k = -kBlurR; k <= kBlurR; k++) {
+                        sum += tmp[static_cast<size_t>(std::clamp(k, 0, kOutSz - 1)) * kOutSz + x];
+                    }
+                    for (int y = 0; y < kOutSz; y++) {
+                        shadowAlpha[static_cast<size_t>(y) * kOutSz + x] = sum / (2 * kBlurR + 1);
+                        int rem = std::clamp(y - kBlurR, 0, kOutSz - 1);
+                        int add = std::clamp(y + kBlurR + 1, 0, kOutSz - 1);
+                        sum += tmp[static_cast<size_t>(add) * kOutSz + x] -
+                               tmp[static_cast<size_t>(rem) * kOutSz + x];
+                    }
+                }
+            }
+        }
+    }
 
     std::vector<uint8_t> dst(static_cast<size_t>(kOutSz) * kOutSz * 4, 0);
 
@@ -2110,13 +2491,42 @@ ID2D1Bitmap* StandaloneDock::CreateBitmapFromWicSource(IWICBitmapSource* source)
             float maskA = std::clamp(sdfPx + 0.5f, 0.0f, 1.0f);
             if (maskA <= 0.001f) continue;
 
-            float rimBand = (sdfPx > 0.0f && sdfPx < 2.2f)
-                                ? std::sin(3.14159265f * sdfPx / 2.2f)
+            float rimBand = (sdfPx > 0.0f && sdfPx < 3.6f)
+                                ? std::sin(3.14159265f * sdfPx / 3.6f)
                                 : 0.0f;
 
             float outR = 0.0f, outG = 0.0f, outB = 0.0f, outA = 0.0f;
 
-            if (alreadySquircle) {
+            if (darkConvertWhiteSquircle) {
+                // Apple Dark Mode obsidian-graphite squircle (#2D303A -> #16181F)
+                float bgR = (0x2D / 255.0f) * (1.0f - gradT) + (0x16 / 255.0f) * gradT;
+                float bgG = (0x30 / 255.0f) * (1.0f - gradT) + (0x18 / 255.0f) * gradT;
+                float bgB = (0x3A / 255.0f) * (1.0f - gradT) + (0x1F / 255.0f) * gradT;
+                if (extFgAvgLum < 0.30f) {
+                    float dx = (x - kCenter) / kHalf;
+                    float dy = (y - kCenter) / kHalf;
+                    float glow = 0.09f * std::exp(-(dx * dx + dy * dy) * 3.0f);
+                    bgR += glow; bgG += glow; bgB += glow * 1.08f;
+                }
+                float rimA = rimBand * (0.20f * (1.0f - gradT) + 0.06f);
+                bgR = bgR * (1.0f - rimA) + rimA;
+                bgG = bgG * (1.0f - rimA) + rimA;
+                bgB = bgB * (1.0f - rimA) + rimA;
+                if (y >= 4 && !shadowAlpha.empty()) {
+                    size_t sidx = static_cast<size_t>(y - 4) * kOutSz + x;
+                    float sDim = 1.0f - 0.36f * shadowAlpha[sidx];
+                    bgR *= sDim; bgG *= sDim; bgB *= sDim;
+                }
+                size_t idx = static_cast<size_t>(y) * kOutSz + x;
+                float fgR = extFg[idx * 4 + 0];
+                float fgG = extFg[idx * 4 + 1];
+                float fgB = extFg[idx * 4 + 2];
+                float fgA = extFg[idx * 4 + 3];
+                outR = (fgR + bgR * (1.0f - fgA)) * maskA;
+                outG = (fgG + bgG * (1.0f - fgA)) * maskA;
+                outB = (fgB + bgB * (1.0f - fgA)) * maskA;
+                outA = maskA;
+            } else if (alreadySquircle) {
                 float u = (x - (kCenter - kHalf)) / (kHalf * 2.0f);
                 float v = (y - (kCenter - kHalf)) / (kHalf * 2.0f);
                 float fx = minX + u * (bw - 1);
@@ -2141,14 +2551,20 @@ ID2D1Bitmap* StandaloneDock::CreateBitmapFromWicSource(IWICBitmapSource* source)
                     bgG = 0.96f * (1.0f - gradT) + 0.89f * gradT;
                     bgB = 0.98f * (1.0f - gradT) + 0.93f * gradT;
                 } else {
-                    float baseTopR = 0.173f, baseTopG = 0.192f, baseTopB = 0.247f;  // #2C313F
-                    float baseBotR = 0.094f, baseBotG = 0.106f, baseBotB = 0.141f;  // #181B24
+                    float baseTopR = 0x2D / 255.0f, baseTopG = 0x30 / 255.0f, baseTopB = 0x3A / 255.0f;  // #2D303A
+                    float baseBotR = 0x16 / 255.0f, baseBotG = 0x18 / 255.0f, baseBotB = 0x1F / 255.0f;  // #16181F
                     float baseR = baseTopR * (1.0f - gradT) + baseBotR * gradT;
                     float baseG = baseTopG * (1.0f - gradT) + baseBotG * gradT;
                     float baseB = baseTopB * (1.0f - gradT) + baseBotB * gradT;
                     bgR = baseR * 0.86f + avgR * 0.14f;
                     bgG = baseG * 0.86f + avgG * 0.14f;
                     bgB = baseB * 0.86f + avgB * 0.14f;
+                    if (m_cfg.iconTheme == 1 && avgLum < 0.30f) {
+                        float dx = (x - kCenter) / kHalf;
+                        float dy = (y - kCenter) / kHalf;
+                        float glow = 0.09f * std::exp(-(dx * dx + dy * dy) * 3.0f);
+                        bgR += glow; bgG += glow; bgB += glow * 1.08f;
+                    }
                 }
 
                 // Subtle 1px inner specular glass rim
@@ -2158,9 +2574,9 @@ ID2D1Bitmap* StandaloneDock::CreateBitmapFromWicSource(IWICBitmapSource* source)
                 bgG = bgG * (1.0f - rimA) + rimA;
                 bgB = bgB * (1.0f - rimA) + rimA;
 
-                // Subtle 2px downward shadow from foreground icon
+                // Subtle 4px downward shadow from foreground icon
                 float shU = (x - fgLeft) / fgW;
-                float shV = ((y - 2.0f) - fgTop) / fgH;
+                float shV = ((y - 4.0f) - fgTop) / fgH;
                 if (shU >= 0.0f && shU <= 1.0f && shV >= 0.0f && shV <= 1.0f) {
                     float sB, sG, sR, sA;
                     sampleSrcFiltered(minX + shU * (bw - 1), minY + shV * (bh - 1),
@@ -2227,7 +2643,7 @@ ID2D1Bitmap* StandaloneDock::GetItemBitmap(const DockItem& item) {
             std::wstring hint = !item.matchExe.empty() ? item.matchExe : item.target;
             std::wstring key = macui::ResolveAppIconKey(hint, item.name);
             if (!key.empty()) {
-                packPath = macui::FindPackIconFile(L"apps", key);
+                packPath = macui::FindPackIconFileThemed(L"apps", key, m_cfg.iconTheme == 1);
             }
         }
         if (!packPath.empty()) {

@@ -31,6 +31,11 @@ void OpenCustomIconsFolder();
 //   4. <exeDir>\..\assets\icons\macos\<category>\<name>.png
 std::wstring FindPackIconFile(const std::wstring& category, const std::wstring& name);
 
+// Variant that checks apps-dark overrides/bundled pack first when darkMode is true.
+std::wstring FindPackIconFileThemed(const std::wstring& category,
+                                    const std::wstring& name,
+                                    bool darkMode);
+
 // O(1) smart key resolvers
 std::wstring ResolveFolderIconKey(const std::wstring& fullPath);
 std::wstring ResolveFileIconKey(const std::wstring& fileNameOrPath);

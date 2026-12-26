@@ -81,6 +81,7 @@ class StandaloneDock {
         bool locked = false;
         bool squircleIcons = true;
         bool macosIconPack = false;
+        int iconTheme = 0;  // 0 = Auto, 1 = Dark, 2 = Light
         bool showFinder = true;
         bool showTaskManager = false;
         bool showRecycleBin = false;

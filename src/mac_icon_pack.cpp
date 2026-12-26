@@ -255,6 +255,16 @@ std::wstring FindPackIconFile(const std::wstring& category, const std::wstring& 
     return L"";
 }
 
+std::wstring FindPackIconFileThemed(const std::wstring& category,
+                                    const std::wstring& name,
+                                    bool darkMode) {
+    if (darkMode && category == L"apps" && !name.empty()) {
+        std::wstring dark = FindPackIconFile(L"apps-dark", name);
+        if (!dark.empty()) return dark;
+    }
+    return FindPackIconFile(category, name);
+}
+
 std::wstring ResolveFolderIconKey(const std::wstring& fullPath) {
     if (fullPath.empty()) return L"folder";
     std::wstring clean = TrimTrailingSlash(fullPath);
