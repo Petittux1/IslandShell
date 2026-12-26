@@ -658,6 +658,17 @@ struct StandaloneDock::ComResources {
     ComPtr<ID2D1SolidColorBrush> dotBrush;
     ComPtr<ID2D1SolidColorBrush> sepBrush;
     ComPtr<ID2D1SolidColorBrush> tileBrush;
+    ComPtr<IDWriteTextFormat> tooltipFmt;
+    ComPtr<ID2D1DCRenderTarget> tooltipDcRt;
+    ComPtr<ID2D1SolidColorBrush> tooltipBgBrush;
+    ComPtr<ID2D1SolidColorBrush> tooltipBrdBrush;
+    ComPtr<ID2D1SolidColorBrush> tooltipTxtBrush;
+    HDC tooltipMemDc = nullptr;
+    HBITMAP tooltipBmp = nullptr;
+    HGDIOBJ tooltipOldBmp = nullptr;
+    int tooltipBmpW = 0;
+    int tooltipBmpH = 0;
+    float tooltipDpi = 0.0f;
     SRWLOCK dxgiLock = SRWLOCK_INIT;
     ComPtr<IDXGIOutput> dxgiOutput;
     HMONITOR dxgiOutputMonitor = nullptr;
@@ -1586,6 +1597,26 @@ void StandaloneDock::DiscardDeviceResources() {
     m_gfx->dxgiOutput.Reset();
     m_gfx->dxgiOutputMonitor = nullptr;
     ReleaseSRWLockExclusive(&m_gfx->dxgiLock);
+    if (m_gfx->tooltipMemDc) {
+        if (m_gfx->tooltipOldBmp) {
+            SelectObject(m_gfx->tooltipMemDc, m_gfx->tooltipOldBmp);
+            m_gfx->tooltipOldBmp = nullptr;
+        }
+        DeleteDC(m_gfx->tooltipMemDc);
+        m_gfx->tooltipMemDc = nullptr;
+    }
+    if (m_gfx->tooltipBmp) {
+        DeleteObject(m_gfx->tooltipBmp);
+        m_gfx->tooltipBmp = nullptr;
+    }
+    m_gfx->tooltipBmpW = 0;
+    m_gfx->tooltipBmpH = 0;
+    m_gfx->tooltipDpi = 0.0f;
+    m_gfx->tooltipTxtBrush.Reset();
+    m_gfx->tooltipBrdBrush.Reset();
+    m_gfx->tooltipBgBrush.Reset();
+    m_gfx->tooltipDcRt.Reset();
+    m_gfx->tooltipFmt.Reset();
     m_gfx->bgBrush.Reset();
     m_gfx->borderBrush.Reset();
     m_gfx->dotBrush.Reset();
@@ -2907,17 +2938,18 @@ void StandaloneDock::RenderTooltip() {
     }
 
     if (!m_gfx || !m_gfx->dwrite) return;
-    ComPtr<IDWriteTextFormat> fmt;
-    m_gfx->dwrite->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_MEDIUM,
-                                    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                                    12.5f, L"", &fmt);
-    if (!fmt) return;
-    fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-    fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    if (!m_gfx->tooltipFmt) {
+        m_gfx->dwrite->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_MEDIUM,
+                                        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                        12.5f, L"", &m_gfx->tooltipFmt);
+        if (!m_gfx->tooltipFmt) return;
+        m_gfx->tooltipFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        m_gfx->tooltipFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    }
 
     ComPtr<IDWriteTextLayout> layout;
     m_gfx->dwrite->CreateTextLayout(label.c_str(), static_cast<UINT32>(label.size()),
-                                    fmt.Get(), 300.0f, 30.0f, &layout);
+                                    m_gfx->tooltipFmt.Get(), 300.0f, 30.0f, &layout);
     DWRITE_TEXT_METRICS tm{};
     if (layout) layout->GetMetrics(&tm);
 
@@ -2926,62 +2958,104 @@ void StandaloneDock::RenderTooltip() {
     int pxW = static_cast<int>(std::ceil(dipW * m_dpiScale));
     int pxH = static_cast<int>(std::ceil(dipH * m_dpiScale));
 
-    HDC screen = GetDC(nullptr);
-    HDC memDc = CreateCompatibleDC(screen);
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = pxW;
-    bmi.bmiHeader.biHeight = -pxH;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    void* bits = nullptr;
-    HBITMAP hBmp = CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    ReleaseDC(nullptr, screen);
-    if (hBmp && memDc) {
-        HGDIOBJ old = SelectObject(memDc, hBmp);
-        ComPtr<ID2D1DCRenderTarget> dcRt;
+    if (!m_gfx->tooltipMemDc) {
+        HDC screen = GetDC(nullptr);
+        m_gfx->tooltipMemDc = CreateCompatibleDC(screen);
+        ReleaseDC(nullptr, screen);
+        if (!m_gfx->tooltipMemDc) return;
+    }
+
+    const int64_t needArea = static_cast<int64_t>(pxW) * pxH;
+    const int64_t haveArea = static_cast<int64_t>(m_gfx->tooltipBmpW) * m_gfx->tooltipBmpH;
+    const bool needAlloc = !m_gfx->tooltipBmp || pxW > m_gfx->tooltipBmpW || pxH > m_gfx->tooltipBmpH ||
+                           (haveArea > needArea * 4 && haveArea > 128 * 128);
+    if (needAlloc) {
+        if (m_gfx->tooltipOldBmp) {
+            SelectObject(m_gfx->tooltipMemDc, m_gfx->tooltipOldBmp);
+            m_gfx->tooltipOldBmp = nullptr;
+        }
+        if (m_gfx->tooltipBmp) {
+            DeleteObject(m_gfx->tooltipBmp);
+            m_gfx->tooltipBmp = nullptr;
+        }
+        const int allocW = std::max(pxW, 128);
+        const int allocH = std::max(pxH, 64);
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = allocW;
+        bmi.bmiHeader.biHeight = -allocH;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        HDC screen = GetDC(nullptr);
+        m_gfx->tooltipBmp = CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        ReleaseDC(nullptr, screen);
+        if (!m_gfx->tooltipBmp) {
+            m_gfx->tooltipBmpW = 0;
+            m_gfx->tooltipBmpH = 0;
+            return;
+        }
+        m_gfx->tooltipOldBmp = SelectObject(m_gfx->tooltipMemDc, m_gfx->tooltipBmp);
+        m_gfx->tooltipBmpW = allocW;
+        m_gfx->tooltipBmpH = allocH;
+    }
+
+    if (!m_gfx->tooltipDcRt || m_gfx->tooltipDpi != m_dpiScale) {
+        m_gfx->tooltipTxtBrush.Reset();
+        m_gfx->tooltipBrdBrush.Reset();
+        m_gfx->tooltipBgBrush.Reset();
+        m_gfx->tooltipDcRt.Reset();
         D2D1_RENDER_TARGET_PROPERTIES rtp = D2D1::RenderTargetProperties(
             D2D1_RENDER_TARGET_TYPE_DEFAULT,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
             96.0f * m_dpiScale, 96.0f * m_dpiScale);
-        if (SUCCEEDED(m_gfx->d2dFactory->CreateDCRenderTarget(&rtp, &dcRt)) && dcRt) {
-            RECT rc{0, 0, pxW, pxH};
-            if (SUCCEEDED(dcRt->BindDC(memDc, &rc))) {
-                dcRt->BeginDraw();
-                dcRt->Clear(D2D1::ColorF(0, 0, 0, 0));
-                ComPtr<ID2D1SolidColorBrush> bg, brd, txt;
-                dcRt->CreateSolidColorBrush(D2D1::ColorF(0.12f, 0.13f, 0.15f, 0.88f), &bg);
-                dcRt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.16f), &brd);
-                dcRt->CreateSolidColorBrush(D2D1::ColorF(0.97f, 0.97f, 0.99f, 1.0f), &txt);
-                D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
-                    D2D1::RectF(0.5f, 0.5f, dipW - 0.5f, dipH - 0.5f), 8.0f, 8.0f);
-                if (bg) dcRt->FillRoundedRectangle(rr, bg.Get());
-                if (brd) dcRt->DrawRoundedRectangle(rr, brd.Get(), 1.0f);
-                if (txt) {
-                    dcRt->DrawText(label.c_str(), static_cast<UINT32>(label.size()),
-                                   fmt.Get(), D2D1::RectF(4, 0, dipW - 4.0f, (float)dipH), txt.Get());
-                }
-                dcRt->EndDraw();
-
-                int cx = m_winX + static_cast<int>(std::round(item.centerX * m_dpiScale));
-                int tx = cx - pxW / 2;
-                int pillTopPx = m_winY + m_winHeight - static_cast<int>(std::round((m_baseHeight + m_cfg.bottomGap) * m_dpiScale));
-                int iconTopPx = pillTopPx - static_cast<int>(std::round((item.drawSize - m_cfg.iconSize) * m_dpiScale));
-                int ty = iconTopPx - pxH - static_cast<int>(std::round(8.0f * m_dpiScale));
-                POINT dst{tx, ty};
-                SIZE sz{pxW, pxH};
-                POINT src{0, 0};
-                BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-                UpdateLayeredWindow(m_tooltipHwnd, nullptr, &dst, &sz, memDc, &src, 0, &bf, ULW_ALPHA);
-                ShowWindow(m_tooltipHwnd, SW_SHOWNA);
-                SetWindowPos(m_tooltipHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            }
+        if (FAILED(m_gfx->d2dFactory->CreateDCRenderTarget(&rtp, &m_gfx->tooltipDcRt)) || !m_gfx->tooltipDcRt) {
+            m_gfx->tooltipDpi = 0.0f;
+            return;
         }
-        SelectObject(memDc, old);
-        DeleteObject(hBmp);
+        m_gfx->tooltipDcRt->CreateSolidColorBrush(D2D1::ColorF(0.12f, 0.13f, 0.15f, 0.88f), &m_gfx->tooltipBgBrush);
+        m_gfx->tooltipDcRt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.16f), &m_gfx->tooltipBrdBrush);
+        m_gfx->tooltipDcRt->CreateSolidColorBrush(D2D1::ColorF(0.97f, 0.97f, 0.99f, 1.0f), &m_gfx->tooltipTxtBrush);
+        m_gfx->tooltipDpi = m_dpiScale;
     }
-    if (memDc) DeleteDC(memDc);
+
+    RECT rc{0, 0, pxW, pxH};
+    if (SUCCEEDED(m_gfx->tooltipDcRt->BindDC(m_gfx->tooltipMemDc, &rc))) {
+        m_gfx->tooltipDcRt->BeginDraw();
+        m_gfx->tooltipDcRt->Clear(D2D1::ColorF(0, 0, 0, 0));
+        D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
+            D2D1::RectF(0.5f, 0.5f, dipW - 0.5f, dipH - 0.5f), 8.0f, 8.0f);
+        if (m_gfx->tooltipBgBrush) m_gfx->tooltipDcRt->FillRoundedRectangle(rr, m_gfx->tooltipBgBrush.Get());
+        if (m_gfx->tooltipBrdBrush) m_gfx->tooltipDcRt->DrawRoundedRectangle(rr, m_gfx->tooltipBrdBrush.Get(), 1.0f);
+        if (m_gfx->tooltipTxtBrush) {
+            m_gfx->tooltipDcRt->DrawText(label.c_str(), static_cast<UINT32>(label.size()),
+                                         m_gfx->tooltipFmt.Get(),
+                                         D2D1::RectF(4, 0, dipW - 4.0f, (float)dipH),
+                                         m_gfx->tooltipTxtBrush.Get());
+        }
+        HRESULT endHr = m_gfx->tooltipDcRt->EndDraw();
+        if (endHr == D2DERR_RECREATE_TARGET) {
+            m_gfx->tooltipTxtBrush.Reset();
+            m_gfx->tooltipBrdBrush.Reset();
+            m_gfx->tooltipBgBrush.Reset();
+            m_gfx->tooltipDcRt.Reset();
+            m_gfx->tooltipDpi = 0.0f;
+            return;
+        }
+        int cx = m_winX + static_cast<int>(std::round(item.centerX * m_dpiScale));
+        int tx = cx - pxW / 2;
+        int pillTopPx = m_winY + m_winHeight - static_cast<int>(std::round((m_baseHeight + m_cfg.bottomGap) * m_dpiScale));
+        int iconTopPx = pillTopPx - static_cast<int>(std::round((item.drawSize - m_cfg.iconSize) * m_dpiScale));
+        int ty = iconTopPx - pxH - static_cast<int>(std::round(8.0f * m_dpiScale));
+        POINT dst{tx, ty};
+        SIZE sz{pxW, pxH};
+        POINT src{0, 0};
+        BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        UpdateLayeredWindow(m_tooltipHwnd, nullptr, &dst, &sz, m_gfx->tooltipMemDc, &src, 0, &bf, ULW_ALPHA);
+        ShowWindow(m_tooltipHwnd, SW_SHOWNA);
+        SetWindowPos(m_tooltipHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
 }
 
 void StandaloneDock::HideTooltip() {

@@ -75,14 +75,14 @@ if ($Target -eq 'all' -or $Target -eq 'shell') {
         'C:\ProgramData\Windhawk\ModsSource\mac-island-dock.wh.cpp'
     }
     if (-not (Test-Path $modSrc)) {
-        throw "Upstream source not found at $modSrc. Install 'Mac Island & Dock' v3.4.1 in Windhawk or pass -ModSource / set MAC_ISLAND_SRC."
+        throw "Upstream source not found at $modSrc. Install 'Mac Island & Dock' v4.0.0 in Windhawk or pass -ModSource / set MAC_ISLAND_SRC."
     }
     $prepPy = Join-Path $root 'tools\prepare_island_core.py'
     $genCpp = Join-Path $buildDir 'island_core_gen.cpp'
     if ($Clean -or -not (Test-Path $genCpp) -or
         ((Get-Item $modSrc).LastWriteTime -gt (Get-Item $genCpp).LastWriteTime) -or
         ((Get-Item $prepPy).LastWriteTime -gt (Get-Item $genCpp).LastWriteTime)) {
-        Write-Host "Generating island_core_gen.cpp from v3.4.1..."
+        Write-Host "Generating island_core_gen.cpp from v4.0.0..."
         $env:PYTHONUTF8 = '1'
         python $prepPy $modSrc
         if ($LASTEXITCODE -ne 0) { throw "prepare_island_core.py failed" }
