@@ -9,6 +9,7 @@
 #include "standalone_dock.h"
 #include "mac_glass_menu.h"
 #include "mac_i18n.h"
+#include "mac_icon_pack.h"
 #include "windhawk_shim.h"
 #include "window_animator.h"
 #include "island_core.h"
@@ -791,8 +792,9 @@ void StandaloneDock::Stop() {
 void StandaloneDock::ReloadSettings() {
     GlobalWindowAnimator().ReloadSettings();
     bool prevSquircle = m_cfg.squircleIcons;
+    bool prevPack = m_cfg.macosIconPack;
     LoadSettings();
-    if (prevSquircle != m_cfg.squircleIcons && m_gfx) {
+    if ((prevSquircle != m_cfg.squircleIcons || prevPack != m_cfg.macosIconPack) && m_gfx) {
         m_gfx->iconCache.clear();
     }
     m_dockTargetVisible = !m_cfg.autoHide || m_mouseInside;
@@ -846,6 +848,7 @@ void StandaloneDock::LoadSettings() {
     m_cfg.fullscreenGuard = WhShim_GetSettingInt(L"hiding.fullscreenGuard", 1) != 0;
     m_cfg.locked = WhShim_GetSettingInt(L"dock.locked", 0) != 0;
     m_cfg.squircleIcons = WhShim_GetSettingInt(L"dock.squircleIcons", 1) != 0;
+    m_cfg.macosIconPack = WhShim_GetSettingInt(L"dock.macosIconPack", 0) != 0;
     m_cfg.showFinder = WhShim_GetSettingInt(L"dock.showFinder", 1) != 0;
     m_cfg.showTaskManager = WhShim_GetSettingInt(L"dock.showTaskManager", 0) != 0;
     m_cfg.showRecycleBin = WhShim_GetSettingInt(L"dock.showRecycleBin", 0) != 0;
@@ -2183,7 +2186,34 @@ ID2D1Bitmap* StandaloneDock::GetItemBitmap(const DockItem& item) {
     bool isFallback = false;
     ComPtr<ID2D1Bitmap> bmp;
 
-    if (!item.aumid.empty()) {
+    if (m_cfg.macosIconPack) {
+        std::wstring packPath;
+        if (item.isRecycleBin) {
+            SHQUERYRBINFO rbInfo{sizeof(rbInfo)};
+            bool hasItems = SUCCEEDED(SHQueryRecycleBinW(nullptr, &rbInfo)) && rbInfo.i64NumItems > 0;
+            packPath = macui::FindPackIconFile(L"places", hasItems ? L"trash-full" : L"trash-empty");
+        } else {
+            std::wstring hint = !item.matchExe.empty() ? item.matchExe : item.target;
+            std::wstring key = macui::ResolveAppIconKey(hint, item.name);
+            if (!key.empty()) {
+                packPath = macui::FindPackIconFile(L"apps", key);
+            }
+        }
+        if (!packPath.empty()) {
+            std::vector<uint8_t> bgra;
+            int bw = 0, bh = 0;
+            if (macui::LoadIconPackBgra(packPath, 256, false, 0, bgra, bw, bh)) {
+                m_gfx->d2dCtx->CreateBitmap(
+                    D2D1::SizeU(static_cast<UINT32>(bw), static_cast<UINT32>(bh)),
+                    bgra.data(), static_cast<UINT32>(bw * 4),
+                    D2D1::BitmapProperties(D2D1::PixelFormat(
+                        DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)),
+                    &bmp);
+            }
+        }
+    }
+
+    if (!bmp && !item.aumid.empty()) {
         if (HBITMAP hBmp = ExtractUwpHbitmap(item.aumid, reqPx)) {
             bmp.Attach(CreateBitmapFromHbitmap(hBmp));
             DeleteObject(hBmp);

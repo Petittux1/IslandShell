@@ -1,5 +1,6 @@
 #include "finder_settings_view.h"
 #include "../mac_i18n.h"
+#include "../mac_icon_pack.h"
 
 #include <windowsx.h>
 
@@ -221,8 +222,16 @@ void FinderSettingsView::ComputeLayout(float viewW) {
     m_transpToggleRect = D2D1::RectF(right - 66.0f, y + 14.0f, right - 18.0f, y + 36.0f);
     m_sldTranspRect = D2D1::RectF(left + 18.0f, y + 74.0f, right - 18.0f, y + 90.0f);
 
-    // Card 3: General
+    // Card 2.8: macOS Icon Pack
     y = m_cardTranspRect.bottom + 12.0f;
+    m_cardIconPackRect = D2D1::RectF(left, y, right, y + 184.0f);
+    m_iconFinderToggleRect = D2D1::RectF(right - 66.0f, y + 48.0f, right - 18.0f, y + 70.0f);
+    m_iconDesktopToggleRect = D2D1::RectF(right - 66.0f, y + 82.0f, right - 18.0f, y + 104.0f);
+    m_iconTintToggleRect = D2D1::RectF(right - 66.0f, y + 116.0f, right - 18.0f, y + 138.0f);
+    m_btnOpenIconsDirRect = D2D1::RectF(left + 18.0f, y + 146.0f, std::min(right - 18.0f, left + 272.0f), y + 174.0f);
+
+    // Card 3: General
+    y = m_cardIconPackRect.bottom + 12.0f;
     m_cardGenRect = D2D1::RectF(left, y, right, y + 150.0f);
     m_defaultFmToggleRect = D2D1::RectF(right - 66.0f, y + 48.0f, right - 18.0f, y + 70.0f);
     m_hiddenToggleRect = D2D1::RectF(right - 66.0f, y + 84.0f, right - 18.0f, y + 106.0f);
@@ -529,6 +538,64 @@ void FinderSettingsView::Paint(HDC targetDc) {
                    m_theme.transparencyEnabled ? m_theme.transparency : 0.0f,
                    trValStr);
 
+        // Card 2.8: macOS Icon Pack
+        drawCard(m_cardIconPackRect);
+        br->SetColor(macui::kTextPrimaryD2D());
+        PCWSTR ipTitle = maci18n::Pick(
+            lang,
+            L"macOS Icon Pack",
+            L"Pack d'ic\u00f4nes macOS",
+            L"macOS \u56fe\u6807\u5305");
+        rt->DrawTextW(ipTitle, static_cast<UINT32>(wcslen(ipTitle)), m_fontCardTitle.Get(),
+                      D2D1::RectF(m_cardIconPackRect.left + 18.0f, m_cardIconPackRect.top + 10.0f, m_cardIconPackRect.right - 18.0f, m_cardIconPackRect.top + 34.0f), br.Get());
+        br->SetColor(macui::kTextSecondaryD2D());
+        PCWSTR ipSub = maci18n::Pick(
+            lang,
+            L"Optional icons for folders, files and Desktop (supports custom PNG overrides)",
+            L"Ic\u00f4nes optionnelles pour dossiers, fichiers et Bureau (surcharges PNG)",
+            L"\u53ef\u9009\u7684\u6587\u4ef6\u5939\u3001\u6587\u4ef6\u4e0e\u684c\u9762\u56fe\u6807\uff08\u652f\u6301\u81ea\u5b9a\u4e49 PNG \u8986\u76d6\uff09");
+        rt->DrawTextW(ipSub, static_cast<UINT32>(wcslen(ipSub)), m_fontSmall.Get(),
+                      D2D1::RectF(m_cardIconPackRect.left + 18.0f, m_cardIconPackRect.top + 28.0f, m_cardIconPackRect.right - 18.0f, m_cardIconPackRect.top + 44.0f), br.Get());
+
+        br->SetColor(macui::kTextPrimaryD2D());
+        PCWSTR ipF = maci18n::Pick(
+            lang,
+            L"Use macOS icons in Finder",
+            L"Utiliser les ic\u00f4nes macOS dans le Finder",
+            L"\u5728\u8bbf\u8fbe\u4e2d\u4f7f\u7528 macOS \u56fe\u6807");
+        rt->DrawTextW(ipF, static_cast<UINT32>(wcslen(ipF)), m_fontLabel.Get(),
+                      D2D1::RectF(m_cardIconPackRect.left + 18.0f, m_cardIconPackRect.top + 46.0f, m_iconFinderToggleRect.left - 12.0f, m_cardIconPackRect.top + 72.0f), br.Get());
+        drawToggle(m_iconFinderToggleRect, m_theme.macosIconsFinder);
+
+        PCWSTR ipD = maci18n::Pick(
+            lang,
+            L"Apply to Desktop icons",
+            L"Appliquer aussi sur le Bureau",
+            L"\u540c\u65f6\u5e94\u7528\u4e8e\u684c\u9762\u56fe\u6807");
+        rt->DrawTextW(ipD, static_cast<UINT32>(wcslen(ipD)), m_fontLabel.Get(),
+                      D2D1::RectF(m_cardIconPackRect.left + 18.0f, m_cardIconPackRect.top + 80.0f, m_iconDesktopToggleRect.left - 12.0f, m_cardIconPackRect.top + 106.0f), br.Get());
+        drawToggle(m_iconDesktopToggleRect, m_theme.macosIconsDesktop);
+
+        PCWSTR ipT = maci18n::Pick(
+            lang,
+            L"Accent-tinted folders (macOS Tahoe)",
+            L"Dossiers teint\u00e9s selon l'accent (macOS Tahoe)",
+            L"\u968f\u5f3a\u8c03\u8272\u7740\u8272\u6587\u4ef6\u5939\uff08macOS Tahoe\uff09");
+        rt->DrawTextW(ipT, static_cast<UINT32>(wcslen(ipT)), m_fontLabel.Get(),
+                      D2D1::RectF(m_cardIconPackRect.left + 18.0f, m_cardIconPackRect.top + 114.0f, m_iconTintToggleRect.left - 12.0f, m_cardIconPackRect.top + 140.0f), br.Get());
+        drawToggle(m_iconTintToggleRect, m_theme.macosFolderTint);
+
+        macui::DrawLiquidGlassPill(rt, br.Get(), m_btnOpenIconsDirRect, 7.0f, false, m_hoverId == 73, effAccentRgb);
+        br->SetColor(macui::kTextPrimaryD2D());
+        PCWSTR openDirLbl = maci18n::Pick(
+            lang,
+            L"Open Custom Icons Folder",
+            L"Ouvrir le dossier d'ic\u00f4nes perso",
+            L"\u6253\u5f00\u81ea\u5b9a\u4e49\u56fe\u6807\u6587\u4ef6\u5939");
+        m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        rt->DrawTextW(openDirLbl, static_cast<UINT32>(wcslen(openDirLbl)), m_fontSmall.Get(), m_btnOpenIconsDirRect, br.Get());
+        m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+
         // Card 3: General
         drawCard(m_cardGenRect);
         br->SetColor(macui::kTextPrimaryD2D());
@@ -614,6 +681,10 @@ int FinderSettingsView::HitId(float x, float y) const {
     if (PtIn(m_defaultFmToggleRect, x, y)) return 50;
     if (PtIn(m_hiddenToggleRect, x, y)) return 51;
     for (int i = 0; i < 3; i++) if (PtIn(m_viewSegRects[i], x, y)) return 60 + i;
+    if (PtIn(m_iconFinderToggleRect, x, y)) return 70;
+    if (PtIn(m_iconDesktopToggleRect, x, y)) return 71;
+    if (PtIn(m_iconTintToggleRect, x, y)) return 72;
+    if (PtIn(m_btnOpenIconsDirRect, x, y)) return 73;
     return 0;
 }
 
@@ -836,6 +907,17 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 m_viewMode = id - 60;
                 if (m_cb.onChangeViewMode) m_cb.onChangeViewMode(m_viewMode);
                 InvalidateRect(m_hwnd, nullptr, FALSE);
+            } else if (id == 70) {
+                m_theme.macosIconsFinder = !m_theme.macosIconsFinder;
+                NotifyTheme(true);
+            } else if (id == 71) {
+                m_theme.macosIconsDesktop = !m_theme.macosIconsDesktop;
+                NotifyTheme(true);
+            } else if (id == 72) {
+                m_theme.macosFolderTint = !m_theme.macosFolderTint;
+                NotifyTheme(true);
+            } else if (id == 73) {
+                macui::OpenCustomIconsFolder();
             }
             return 0;
         }

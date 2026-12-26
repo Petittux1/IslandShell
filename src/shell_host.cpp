@@ -1,5 +1,6 @@
 #include "shell_host.h"
 #include "island_core.h"
+#include "mac_gradient_theme.h"
 #include "mac_i18n.h"
 #include "shell_context_actions.h"
 #include "window_animator.h"
@@ -717,6 +718,9 @@ void ShellHost::SyncWallpaperWindows(bool forceRebuild) {
     float targetDpi = primaryHwnd ? primaryDpi : fallbackDpi;
     if (target) {
         m_primaryWallpaperWnd = target;
+        // Allow Medium-integrity MacFinder broadcasts (icon pack / theme / language) through UIPI
+        ChangeWindowMessageFilterEx(target, macui::GetGradientThemeChangedMessage(), MSGFLT_ALLOW, nullptr);
+        ChangeWindowMessageFilterEx(target, maci18n::GetLangChangedMessage(), MSGFLT_ALLOW, nullptr);
         m_desktopIcons.Attach(target, targetDpi);
     }
     UpdateTrayProxyPosition();
@@ -1854,7 +1858,7 @@ LRESULT CALLBACK ShellHost::WallpaperWndProc(HWND hWnd, UINT msg, WPARAM wParam,
     }
 
     if (hWnd == self->m_primaryWallpaperWnd) {
-        if (msg == maci18n::GetLangChangedMessage()) {
+        if (msg == maci18n::GetLangChangedMessage() || msg == macui::GetGradientThemeChangedMessage()) {
             self->m_desktopIcons.Refresh();
             return 0;
         }

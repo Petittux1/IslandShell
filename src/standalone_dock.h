@@ -80,6 +80,7 @@ class StandaloneDock {
         bool fullscreenGuard = true;
         bool locked = false;
         bool squircleIcons = true;
+        bool macosIconPack = false;
         bool showFinder = true;
         bool showTaskManager = false;
         bool showRecycleBin = false;

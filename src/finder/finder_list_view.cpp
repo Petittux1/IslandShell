@@ -1,6 +1,7 @@
 #include "finder_list_view.h"
 #include "finder_tags.h"
 #include "../mac_i18n.h"
+#include "../mac_icon_pack.h"
 
 #include <windowsx.h>
 
@@ -112,6 +113,7 @@ void FinderListView::SetVisible(bool visible) {
     if (!visible) CancelInlineRename();
     ShowWindow(m_hwnd, visible ? SW_SHOW : SW_HIDE);
     if (visible) {
+        m_packIconFailed.clear();
         RECT rc{};
         GetClientRect(m_hwnd, &rc);
         float vw = macui::PxToDip(std::max(1, static_cast<int>(rc.right - rc.left)), m_dpiScale);
@@ -124,11 +126,15 @@ void FinderListView::SetVisible(bool visible) {
 
 void FinderListView::SetTheme(const macui::GradientTheme& theme) {
     m_theme = theme;
+    m_packIconCache.clear();
+    m_packIconFailed.clear();
     if (m_renameBgBrush) {
         DeleteObject(m_renameBgBrush);
         m_renameBgBrush = nullptr;
     }
-    Invalidate();
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
 }
 
 void FinderListView::SetDpiScale(float dpiScale) {
@@ -771,6 +777,104 @@ ID2D1Bitmap* FinderListView::GetOrCreateSysIcon(ID2D1DCRenderTarget* rt, int sys
     return raw;
 }
 
+ID2D1Bitmap* FinderListView::GetOrCreatePackIcon(ID2D1DCRenderTarget* rt, const FinderItem& item,
+                                                 int pxSize) {
+    if (!rt || !m_theme.macosIconsFinder) return nullptr;
+    pxSize = std::clamp(pxSize, 16, 256);
+    const uint32_t effAccent = macui::GetEffectiveAccentRgb(m_theme);
+    const uint32_t stateHash = (m_theme.macosFolderTint ? 0x80000000u : 0u) ^
+                               (effAccent & 0x00FFFFFFu) ^
+                               (static_cast<uint32_t>(pxSize) << 24);
+    if (stateHash != m_packCacheStateHash) {
+        m_packCacheStateHash = stateHash;
+        m_packIconCache.clear();
+        m_packIconFailed.clear();
+    }
+
+    std::wstring cat;
+    std::wstring key;
+    bool tint = false;
+    if (m_schema == ColSchema::ThisPc) {
+        cat = L"places";
+        key = L"drive";
+    } else if (item.isDir) {
+        cat = L"places";
+        key = macui::ResolveFolderIconKey(item.fullPath.empty() ? item.name : item.fullPath);
+        tint = m_theme.macosFolderTint && key.rfind(L"folder", 0) == 0;
+    } else {
+        // Check app override for .exe / .lnk / .url first; fall back to native icon if none matches
+        std::wstring extCheck = LowerKey(item.name);
+        if (extCheck.size() > 4 &&
+            (extCheck.compare(extCheck.size() - 4, 4, L".exe") == 0 ||
+             extCheck.compare(extCheck.size() - 4, 4, L".lnk") == 0 ||
+             extCheck.compare(extCheck.size() - 4, 4, L".url") == 0)) {
+            std::wstring appKey = macui::ResolveAppIconKey(item.name, item.name);
+            std::wstring cacheKey = L"apps/" + appKey;
+            if (auto it = m_packIconCache.find(cacheKey); it != m_packIconCache.end()) {
+                return it->second.Get();
+            }
+            if (m_packIconFailed.find(cacheKey) != m_packIconFailed.end()) {
+                return nullptr;
+            }
+            std::wstring appPath = macui::FindPackIconFile(L"apps", appKey);
+            if (!appPath.empty()) {
+                std::vector<uint8_t> bgra;
+                int bw = 0, bh = 0;
+                if (macui::LoadIconPackBgra(appPath, pxSize, false, effAccent, bgra, bw, bh)) {
+                    ComPtr<ID2D1Bitmap> bmp;
+                    if (SUCCEEDED(rt->CreateBitmap(
+                            D2D1::SizeU(static_cast<UINT32>(bw), static_cast<UINT32>(bh)),
+                            bgra.data(), static_cast<UINT32>(bw * 4),
+                            D2D1::BitmapProperties(D2D1::PixelFormat(
+                                DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)),
+                            &bmp)) && bmp) {
+                        ID2D1Bitmap* raw = bmp.Get();
+                        m_packIconCache[cacheKey] = std::move(bmp);
+                        return raw;
+                    }
+                }
+            }
+            m_packIconFailed[cacheKey] = true;
+            return nullptr;
+        }
+        cat = L"mimetypes";
+        key = macui::ResolveFileIconKey(item.name);
+    }
+
+    std::wstring cacheKey = cat + L"/" + key;
+    if (auto it = m_packIconCache.find(cacheKey); it != m_packIconCache.end()) {
+        return it->second.Get();
+    }
+    if (m_packIconFailed.find(cacheKey) != m_packIconFailed.end()) {
+        return nullptr;
+    }
+
+    std::wstring filePath = macui::FindPackIconFile(cat, key);
+    if (filePath.empty()) {
+        m_packIconFailed[cacheKey] = true;
+        return nullptr;
+    }
+    std::vector<uint8_t> bgra;
+    int bw = 0, bh = 0;
+    if (!macui::LoadIconPackBgra(filePath, pxSize, tint, effAccent, bgra, bw, bh)) {
+        m_packIconFailed[cacheKey] = true;
+        return nullptr;
+    }
+    ComPtr<ID2D1Bitmap> bmp;
+    if (FAILED(rt->CreateBitmap(
+            D2D1::SizeU(static_cast<UINT32>(bw), static_cast<UINT32>(bh)),
+            bgra.data(), static_cast<UINT32>(bw * 4),
+            D2D1::BitmapProperties(D2D1::PixelFormat(
+                DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)),
+            &bmp)) || !bmp) {
+        m_packIconFailed[cacheKey] = true;
+        return nullptr;
+    }
+    ID2D1Bitmap* raw = bmp.Get();
+    m_packIconCache[cacheKey] = std::move(bmp);
+    return raw;
+}
+
 ID2D1Bitmap* FinderListView::GetThumbBitmap(ID2D1DCRenderTarget* rt, const FinderItem& item) {
     if (!rt || item.fullPath.empty()) return nullptr;
     std::wstring key = LowerKey(item.fullPath);
@@ -875,6 +979,8 @@ void FinderListView::EnsureD2D() {
 
 void FinderListView::DiscardD2D() {
     m_iconCache.clear();
+    m_packIconCache.clear();
+    m_packIconFailed.clear();
     for (auto& kv : m_thumbCache) kv.second.bmp.Reset();
     m_brush.Reset();
     m_surface.Release();
@@ -932,6 +1038,8 @@ void FinderListView::Paint(HDC targetDc) {
     if (m_surface.RenderTargetGen() != m_lastRtGen) {
         m_lastRtGen = m_surface.RenderTargetGen();
         m_iconCache.clear();
+        m_packIconCache.clear();
+        m_packIconFailed.clear();
         for (auto& kv : m_thumbCache) kv.second.bmp.Reset();
         m_brush.Reset();
     }
@@ -992,7 +1100,9 @@ void FinderListView::Paint(HDC targetDc) {
                 // Icon
                 float iconX = m_colLefts[0] + kPadX;
                 float iconY = y + (rh - m_detailsIconDip) * 0.5f;
-                if (ID2D1Bitmap* bmp = GetOrCreateSysIcon(rt, item->iconIndex, iconPx, false)) {
+                ID2D1Bitmap* bmp = GetOrCreatePackIcon(rt, *item, iconPx);
+                if (!bmp) bmp = GetOrCreateSysIcon(rt, item->iconIndex, iconPx, false);
+                if (bmp) {
                     rt->DrawBitmap(bmp, D2D1::RectF(iconX, iconY, iconX + m_detailsIconDip, iconY + m_detailsIconDip),
                                    1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
                 }
@@ -1104,12 +1214,16 @@ void FinderListView::Paint(HDC targetDc) {
                             rt->DrawBitmap(tb, dst, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
                         }
                     }
-                } else if (ID2D1Bitmap* ic = GetOrCreateSysIcon(rt, item->iconIndex, iconPx, true)) {
-                    float isz = std::min(thumbBoxW * 0.72f, thumbBoxH * 0.72f);
-                    float dx = bx + (thumbBoxW - isz) * 0.5f;
-                    float dy = by + (thumbBoxH - isz) * 0.5f;
-                    rt->DrawBitmap(ic, D2D1::RectF(dx, dy, dx + isz, dy + isz),
-                                   1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                } else {
+                    ID2D1Bitmap* ic = GetOrCreatePackIcon(rt, *item, iconPx);
+                    if (!ic) ic = GetOrCreateSysIcon(rt, item->iconIndex, iconPx, true);
+                    if (ic) {
+                        float isz = std::min(thumbBoxW * 0.72f, thumbBoxH * 0.72f);
+                        float dx = bx + (thumbBoxW - isz) * 0.5f;
+                        float dy = by + (thumbBoxH - isz) * 0.5f;
+                        rt->DrawBitmap(ic, D2D1::RectF(dx, dy, dx + isz, dy + isz),
+                                       1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                    }
                 }
 
                 uint8_t tag = GetFileTag(item->fullPath);

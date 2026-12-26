@@ -162,6 +162,7 @@ private:
     void CommitInlineRename();
 
     ID2D1Bitmap* GetOrCreateSysIcon(ID2D1DCRenderTarget* rt, int sysIconIdx, int pxSize, bool large);
+    ID2D1Bitmap* GetOrCreatePackIcon(ID2D1DCRenderTarget* rt, const FinderItem& item, int pxSize);
     ID2D1Bitmap* GetThumbBitmap(ID2D1DCRenderTarget* rt, const FinderItem& item);
     void EvictThumbLruIfNeeded();
 
@@ -247,6 +248,9 @@ private:
     IImageList* m_sysJumbo = nullptr;
     std::unordered_map<uint64_t, Microsoft::WRL::ComPtr<ID2D1Bitmap>> m_iconCache;
     std::unordered_map<uint64_t, bool> m_iconFailed;
+    std::unordered_map<std::wstring, Microsoft::WRL::ComPtr<ID2D1Bitmap>> m_packIconCache;
+    std::unordered_map<std::wstring, bool> m_packIconFailed;
+    uint32_t m_packCacheStateHash = 0;
 
     std::list<std::wstring> m_thumbLru;
     std::unordered_map<std::wstring, CachedThumb> m_thumbCache;

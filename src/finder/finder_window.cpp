@@ -777,6 +777,12 @@ void MacFinderWindow::ToggleSettingsPage(bool open) {
         }
     }
     LayoutChildren();
+    if (!open) {
+        for (auto& p : m_panes) {
+            if (p.listView) p.listView->Invalidate();
+            if (p.photosView) p.photosView->Invalidate();
+        }
+    }
     RenderChrome();
 }
 

@@ -178,6 +178,9 @@ void EnsureSettingDefaults() {
     if (WhShim_GetSettingInt(L"dock.squircleIcons", -1) == -1) {
         WhShim_SetSettingInt(L"dock.squircleIcons", 1);
     }
+    if (WhShim_GetSettingInt(L"dock.macosIconPack", -1) == -1) {
+        WhShim_SetSettingInt(L"dock.macosIconPack", 0);
+    }
 }
 
 struct UrlContentOwned {

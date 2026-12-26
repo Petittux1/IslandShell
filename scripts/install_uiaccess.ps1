@@ -218,6 +218,14 @@ try {
         }
     }
 
+    $srcIcons = Join-Path $root 'assets\icons\macos'
+    if (Test-Path $srcIcons) {
+        $dstIcons = Join-Path $installDir 'icons\macos'
+        New-Item -ItemType Directory -Path $dstIcons -Force | Out-Null
+        Copy-Item -Path (Join-Path $srcIcons '*') -Destination $dstIcons -Recurse -Force
+        Write-Host "Installed macOS icon pack to $dstIcons"
+    }
+
     # 6. Re-verify installed shell signature before updating Winlogon\Shell
     $finalVerified = Get-AuthenticodeSignature -FilePath $destShell
     if ($finalVerified.Status -ne 'Valid') {

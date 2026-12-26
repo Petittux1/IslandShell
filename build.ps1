@@ -109,7 +109,7 @@ if ($Target -eq 'all' -or $Target -eq 'shell') {
     }
 
     $shellObjs = @($coreObj) + (Compile-CppUnits @(
-        'windhawk_shim.cpp', 'usn_index.cpp', 'file_search.cpp', 'mac_glass_menu.cpp', 'shell_context_actions.cpp', 'window_animator.cpp', 'standalone_dock.cpp', 'alt_tab.cpp',
+        'windhawk_shim.cpp', 'usn_index.cpp', 'file_search.cpp', 'mac_glass_menu.cpp', 'mac_gradient_theme.cpp', 'mac_icon_pack.cpp', 'shell_context_actions.cpp', 'window_animator.cpp', 'standalone_dock.cpp', 'alt_tab.cpp',
         'desktop_icons.cpp', 'run_dialog.cpp', 'audio_interface_ctl.cpp', 'volume_osd.cpp', 'shell_host.cpp', 'main.cpp'
     ) 'shell_objs')
 
@@ -150,7 +150,7 @@ if ($Target -eq 'all' -or $Target -eq 'shell') {
 
 if ($Target -eq 'all' -or $Target -eq 'finder') {
     $finderObjs = Compile-CppUnits @(
-        'mac_glass_menu.cpp', 'mac_gradient_theme.cpp', 'shell_context_actions.cpp', 'usn_index.cpp',
+        'mac_glass_menu.cpp', 'mac_gradient_theme.cpp', 'mac_icon_pack.cpp', 'shell_context_actions.cpp', 'usn_index.cpp',
         'finder\finder_thumbs.cpp', 'finder\finder_pdf.cpp', 'finder\finder_neighbors.cpp', 'finder\finder_default_fm.cpp',
         'finder\finder_fastops.cpp', 'finder\finder_archive.cpp', 'finder\finder_tags.cpp',
         'finder\finder_convert.cpp', 'finder\finder_list_view.cpp', 'finder\finder_photos_view.cpp', 'finder\finder_preview_wing.cpp', 'finder\finder_quicklook.cpp',

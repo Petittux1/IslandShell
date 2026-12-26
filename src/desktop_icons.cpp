@@ -1,6 +1,8 @@
 #include "desktop_icons.h"
 #include "mac_glass_menu.h"
+#include "mac_gradient_theme.h"
 #include "mac_i18n.h"
+#include "mac_icon_pack.h"
 #include "shell_context_actions.h"
 #include "windhawk_shim.h"
 
@@ -696,6 +698,60 @@ void DesktopIcons::Resize() {
 
 int DesktopIcons::ExtractIconIndex(const DesktopItem& item) {
     if (!m_imageList) return -1;
+
+    static macui::IconPackSettings s_packCfg{};
+    s_packCfg = macui::LoadIconPackSettings();
+    if (s_packCfg.desktopEnabled) {
+        std::wstring packPath;
+        bool tintFolder = false;
+        if (item.isRecycleBin) {
+            SHQUERYRBINFO rbInfo{sizeof(rbInfo)};
+            bool hasItems = SUCCEEDED(SHQueryRecycleBinW(nullptr, &rbInfo)) && rbInfo.i64NumItems > 0;
+            packPath = macui::FindPackIconFile(L"places", hasItems ? L"trash-full" : L"trash-empty");
+        } else if (item.isFolder) {
+            std::wstring key = macui::ResolveFolderIconKey(item.fullPath);
+            packPath = macui::FindPackIconFile(L"places", key);
+            tintFolder = s_packCfg.folderAccentTint && key.rfind(L"folder", 0) == 0;
+        } else if (EndsWithCaseInsensitive(item.fileName, L".lnk") ||
+                   EndsWithCaseInsensitive(item.fileName, L".url") ||
+                   EndsWithCaseInsensitive(item.fileName, L".exe")) {
+            std::wstring targetHint = item.fileName;
+            if (EndsWithCaseInsensitive(item.fileName, L".lnk")) {
+                ComPtr<IShellLinkW> sl;
+                ComPtr<IPersistFile> pf;
+                if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                               IID_PPV_ARGS(&sl))) &&
+                    SUCCEEDED(sl.As(&pf)) &&
+                    SUCCEEDED(pf->Load(item.fullPath.c_str(), STGM_READ))) {
+                    WCHAR tgt[MAX_PATH]{};
+                    if (SUCCEEDED(sl->GetPath(tgt, ARRAYSIZE(tgt), nullptr, SLGP_RAWPATH)) && tgt[0]) {
+                        targetHint = tgt;
+                    }
+                }
+            }
+            std::wstring appKey = macui::ResolveAppIconKey(targetHint, item.displayName);
+            if (!appKey.empty()) {
+                packPath = macui::FindPackIconFile(L"apps", appKey);
+            }
+        } else {
+            std::wstring key = macui::ResolveFileIconKey(item.fullPath);
+            packPath = macui::FindPackIconFile(L"mimetypes", key);
+        }
+
+        if (!packPath.empty()) {
+            std::vector<uint8_t> bgra;
+            int bw = 0, bh = 0;
+            if (macui::LoadIconPackBgra(packPath, m_iconPx, tintFolder,
+                                        s_packCfg.effectiveAccentRgb, bgra, bw, bh)) {
+                if (HICON hPack = macui::CreateHiconFromPbgra(bgra.data(), bw, bh)) {
+                    int idx = ImageList_AddIcon(m_imageList, hPack);
+                    DestroyIcon(hPack);
+                    if (idx >= 0) return idx;
+                }
+            }
+        }
+    }
+
     HICON hIcon = nullptr;
     SHFILEINFOW sfi{};
     PIDLIST_ABSOLUTE pidl = nullptr;

@@ -84,6 +84,11 @@ private:
     D2D1_RECT_F m_cardTranspRect{};
     D2D1_RECT_F m_transpToggleRect{};
     D2D1_RECT_F m_sldTranspRect{};
+    D2D1_RECT_F m_cardIconPackRect{};
+    D2D1_RECT_F m_iconFinderToggleRect{};
+    D2D1_RECT_F m_iconDesktopToggleRect{};
+    D2D1_RECT_F m_iconTintToggleRect{};
+    D2D1_RECT_F m_btnOpenIconsDirRect{};
     D2D1_RECT_F m_cardGenRect{};
     D2D1_RECT_F m_defaultFmToggleRect{};
     D2D1_RECT_F m_hiddenToggleRect{};

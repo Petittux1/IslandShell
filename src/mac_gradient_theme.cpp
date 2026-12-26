@@ -189,6 +189,9 @@ GradientTheme ReadThemeFromDisk() {
             else if (k == "accentRgb") t.accentRgb = ParseHexRgb(v, t.accentRgb);
             else if (k == "transparencyEnabled") t.transparencyEnabled = (v == "1");
             else if (k == "transparency") t.transparency = ParseFloat(v, t.transparency, 0.0f, 1.0f);
+            else if (k == "macosIconsFinder") t.macosIconsFinder = (v == "1");
+            else if (k == "macosIconsDesktop") t.macosIconsDesktop = (v == "1");
+            else if (k == "macosFolderTint") t.macosFolderTint = (v == "1");
         }
         pos = (eol < text.size()) ? (eol + 1) : text.size();
     }
@@ -215,7 +218,10 @@ void WriteThemeToDisk(const GradientTheme& t) {
         "autoAccent=%d\n"
         "accentRgb=%06X\n"
         "transparencyEnabled=%d\n"
-        "transparency=%.4f\n",
+        "transparency=%.4f\n"
+        "macosIconsFinder=%d\n"
+        "macosIconsDesktop=%d\n"
+        "macosFolderTint=%d\n",
         t.enabled ? 1 : 0,
         std::clamp(t.colorCount, 1, 3),
         t.colors[0] & 0xFFFFFF, t.colors[1] & 0xFFFFFF, t.colors[2] & 0xFFFFFF,
@@ -226,7 +232,10 @@ void WriteThemeToDisk(const GradientTheme& t) {
         t.autoAccent ? 1 : 0,
         t.accentRgb & 0xFFFFFF,
         t.transparencyEnabled ? 1 : 0,
-        std::clamp(t.transparency, 0.0f, 1.0f));
+        std::clamp(t.transparency, 0.0f, 1.0f),
+        t.macosIconsFinder ? 1 : 0,
+        t.macosIconsDesktop ? 1 : 0,
+        t.macosFolderTint ? 1 : 0);
     if (len <= 0) return;
 
     HANDLE hFile = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr,
