@@ -457,6 +457,8 @@ bool MacFinderWindow::Create(const std::wstring& initialPath, const std::wstring
         x, y, winW, winH,
         nullptr, nullptr, hInst, this);
     if (!m_hwnd) return false;
+    ChangeWindowMessageFilterEx(m_hwnd, macui::GetGradientThemeChangedMessage(), MSGFLT_ALLOW, nullptr);
+    ChangeWindowMessageFilterEx(m_hwnd, maci18n::GetLangChangedMessage(), MSGFLT_ALLOW, nullptr);
     DragAcceptFiles(m_hwnd, TRUE);
 
     m_theme = macui::LoadGradientTheme();
@@ -1427,7 +1429,9 @@ void MacFinderWindow::RenderChrome(HDC targetDc) {
     int hoveredLight = (m_hoverHit.kind == ChromeHitKind::TrafficClose) ? 0
         : (m_hoverHit.kind == ChromeHitKind::TrafficMin ? 1
         : (m_hoverHit.kind == ChromeHitKind::TrafficMax ? 2 : -1));
-    macui::DrawTrafficLights(m_d2dFactory.Get(), rt, 20.0f, m_active, m_tlHoverAnim, hoveredLight);
+    macui::DrawWindowButtons(m_d2dFactory.Get(), rt, 20.0f, m_active, m_tlHoverAnim, hoveredLight,
+                             m_theme.windowBtnStyle, m_theme.windowBtnOrder, IsZoomed(m_hwnd) != FALSE,
+                             macui::kTrafficLeftMargin, m_winBtnHover);
 
     // Tabs (active pane)
     const FinderPane& pane = ActivePane();
@@ -4182,7 +4186,7 @@ void MacFinderWindow::ShowEmptyAreaMenuAt(int paneIdx, POINT screenPt) {
 
 MacFinderWindow::ChromeHit MacFinderWindow::HitTestChrome(float dipX, float dipY) const {
     if (dipY < kTitlebarH) {
-        int tl = macui::HitTestTrafficLights(dipX, dipY, 20.0f);
+        int tl = macui::HitTestWindowButtons(dipX, dipY, 20.0f, m_theme.windowBtnStyle, m_theme.windowBtnOrder);
         if (tl == 0) return {ChromeHitKind::TrafficClose, 0};
         if (tl == 1) return {ChromeHitKind::TrafficMin, 1};
         if (tl == 2) return {ChromeHitKind::TrafficMax, 2};
@@ -4534,8 +4538,21 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             float dipY = macui::PxToDip(GET_Y_LPARAM(lParam), m_dpiScale);
             ChromeHit hit = HitTestChrome(dipX, dipY);
             UpdateCursorForHit(hit);
-            float newTarget = macui::IsOverTrafficLightsGroup(dipX, dipY, 20.0f) ? 1.0f : 0.0f;
-            if (newTarget != m_tlHoverTarget) {
+            float newTarget = macui::IsOverWindowButtonsGroup(dipX, dipY, 20.0f, m_theme.windowBtnStyle) ? 1.0f : 0.0f;
+            int hovAct = (hit.kind == ChromeHitKind::TrafficClose) ? 0
+                : (hit.kind == ChromeHitKind::TrafficMin ? 1
+                : (hit.kind == ChromeHitKind::TrafficMax ? 2 : -1));
+            bool needBtnAnim = false;
+            if (m_theme.windowBtnStyle == 1) {
+                for (int i = 0; i < 3; i++) {
+                    float bt = (i == hovAct) ? 1.0f : 0.0f;
+                    if (std::fabs(bt - m_winBtnHover[i]) > 0.005f) {
+                        needBtnAnim = true;
+                        break;
+                    }
+                }
+            }
+            if (newTarget != m_tlHoverTarget || needBtnAnim) {
                 m_tlHoverTarget = newTarget;
                 SetTimer(m_hwnd, kAnimTimerId, 16, nullptr);
             }
@@ -4657,12 +4674,29 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 GetWindowTextW(m_searchEdit, q, ARRAYSIZE(q));
                 ExecuteSearchQuery(m_activePane, q);
             } else if (wParam == kAnimTimerId) {
+                bool anyActive = false;
                 float diff = m_tlHoverTarget - m_tlHoverAnim;
                 if (std::fabs(diff) <= 0.04f) {
                     m_tlHoverAnim = m_tlHoverTarget;
-                    KillTimer(m_hwnd, kAnimTimerId);
                 } else {
                     m_tlHoverAnim += diff * 0.28f;
+                    anyActive = true;
+                }
+                int hovAct = (m_hoverHit.kind == ChromeHitKind::TrafficClose) ? 0
+                    : (m_hoverHit.kind == ChromeHitKind::TrafficMin ? 1
+                    : (m_hoverHit.kind == ChromeHitKind::TrafficMax ? 2 : -1));
+                for (int i = 0; i < 3; i++) {
+                    float t = (i == hovAct) ? 1.0f : 0.0f;
+                    float bd = t - m_winBtnHover[i];
+                    if (std::fabs(bd) <= 0.008f) {
+                        m_winBtnHover[i] = t;
+                    } else {
+                        m_winBtnHover[i] += bd * (bd > 0.0f ? 0.26f : 0.18f);
+                        anyActive = true;
+                    }
+                }
+                if (!anyActive) {
+                    KillTimer(m_hwnd, kAnimTimerId);
                 }
                 RenderChrome();
             } else if (wParam == kThumbRetryTimerId) {

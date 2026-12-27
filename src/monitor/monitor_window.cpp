@@ -167,6 +167,8 @@ bool MacMonitorWindow::Create() {
         x, y, winW, winH,
         nullptr, nullptr, hInst, this);
     if (!m_hwnd) return false;
+    ChangeWindowMessageFilterEx(m_hwnd, macui::GetGradientThemeChangedMessage(), MSGFLT_ALLOW, nullptr);
+    ChangeWindowMessageFilterEx(m_hwnd, maci18n::GetLangChangedMessage(), MSGFLT_ALLOW, nullptr);
 
     m_theme = macui::LoadGradientTheme();
     m_lastAcrylicEnabled = m_theme.transparencyEnabled && m_theme.transparency > 0.005f;
@@ -622,7 +624,9 @@ void MacMonitorWindow::Render(HDC targetDc) {
     int hovTl = (m_hoverHit.kind == HitKind::TrafficClose) ? 0
         : (m_hoverHit.kind == HitKind::TrafficMin ? 1
         : (m_hoverHit.kind == HitKind::TrafficMax ? 2 : -1));
-    macui::DrawTrafficLights(m_d2dFactory.Get(), m_rt, 24.0f, m_active, m_tlHoverAnim, hovTl);
+    macui::DrawWindowButtons(m_d2dFactory.Get(), m_rt, 24.0f, m_active, m_tlHoverAnim, hovTl,
+                             m_theme.windowBtnStyle, m_theme.windowBtnOrder, IsZoomed(m_hwnd) != FALSE,
+                             macui::kTrafficLeftMargin, m_winBtnHover);
 
     const maci18n::UiLang lang = maci18n::GetUiLang();
     // Segmented Liquid Glass pill switcher: Processes | Performance | Startup
@@ -1432,7 +1436,7 @@ void MacMonitorWindow::ShowProcessContextMenu(POINT screenPt) {
 
 MacMonitorWindow::Hit MacMonitorWindow::HitTest(float dipX, float dipY) const {
     if (dipY < kTitlebarH) {
-        int tl = macui::HitTestTrafficLights(dipX, dipY, 24.0f);
+        int tl = macui::HitTestWindowButtons(dipX, dipY, 24.0f, m_theme.windowBtnStyle, m_theme.windowBtnOrder);
         if (tl == 0) return {HitKind::TrafficClose, 0};
         if (tl == 1) return {HitKind::TrafficMin, 1};
         if (tl == 2) return {HitKind::TrafficMax, 2};
@@ -1687,8 +1691,21 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             float dipY = macui::PxToDip(GET_Y_LPARAM(lParam), m_dpiScale);
             Hit h = HitTest(dipX, dipY);
             SetCursor(LoadCursorW(nullptr, h.kind != HitKind::None ? IDC_HAND : IDC_ARROW));
-            float newTarget = macui::IsOverTrafficLightsGroup(dipX, dipY, 24.0f) ? 1.0f : 0.0f;
-            if (newTarget != m_tlHoverTarget) {
+            float newTarget = macui::IsOverWindowButtonsGroup(dipX, dipY, 24.0f, m_theme.windowBtnStyle) ? 1.0f : 0.0f;
+            int hovAct = (h.kind == HitKind::TrafficClose) ? 0
+                : (h.kind == HitKind::TrafficMin ? 1
+                : (h.kind == HitKind::TrafficMax ? 2 : -1));
+            bool needBtnAnim = false;
+            if (m_theme.windowBtnStyle == 1) {
+                for (int i = 0; i < 3; i++) {
+                    float bt = (i == hovAct) ? 1.0f : 0.0f;
+                    if (std::fabs(bt - m_winBtnHover[i]) > 0.005f) {
+                        needBtnAnim = true;
+                        break;
+                    }
+                }
+            }
+            if (newTarget != m_tlHoverTarget || needBtnAnim) {
                 m_tlHoverTarget = newTarget;
                 SetTimer(m_hwnd, kAnimTimerId, 16, nullptr);
             }
@@ -1709,12 +1726,29 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         case WM_TIMER:
             if (wParam == kAnimTimerId) {
+                bool anyActive = false;
                 float diff = m_tlHoverTarget - m_tlHoverAnim;
                 if (std::fabs(diff) <= 0.04f) {
                     m_tlHoverAnim = m_tlHoverTarget;
-                    KillTimer(m_hwnd, kAnimTimerId);
                 } else {
                     m_tlHoverAnim += diff * 0.28f;
+                    anyActive = true;
+                }
+                int hovAct = (m_hoverHit.kind == HitKind::TrafficClose) ? 0
+                    : (m_hoverHit.kind == HitKind::TrafficMin ? 1
+                    : (m_hoverHit.kind == HitKind::TrafficMax ? 2 : -1));
+                for (int i = 0; i < 3; i++) {
+                    float t = (i == hovAct) ? 1.0f : 0.0f;
+                    float bd = t - m_winBtnHover[i];
+                    if (std::fabs(bd) <= 0.008f) {
+                        m_winBtnHover[i] = t;
+                    } else {
+                        m_winBtnHover[i] += bd * (bd > 0.0f ? 0.26f : 0.18f);
+                        anyActive = true;
+                    }
+                }
+                if (!anyActive) {
+                    KillTimer(m_hwnd, kAnimTimerId);
                 }
                 Render();
             } else if (wParam == kScrollFlushTimerId) {

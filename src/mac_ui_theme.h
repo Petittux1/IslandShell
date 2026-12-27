@@ -623,50 +623,203 @@ inline void DrawLiquidGlassPill(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* sol
     }
 }
 
-inline int HitTestTrafficLights(float dipX, float dipY, float centerY) {
+inline int HitTestWindowButtons(float dipX, float dipY, float centerY,
+                                int style, const int order[3],
+                                float originX = kTrafficLeftMargin) {
+    static const int kDefaultOrder[3] = {0, 1, 2};
+    const int* ord = order ? order : kDefaultOrder;
+    if (style == 1) {
+        for (int s = 0; s < 3; s++) {
+            float cx = originX + 6.0f + s * 24.0f;
+            if (std::fabs(dipX - cx) <= 11.5f && std::fabs(dipY - centerY) <= 12.5f) {
+                return std::clamp(ord[s], 0, 2);
+            }
+        }
+        return -1;
+    }
     const float r = 8.5f;
-    for (int i = 0; i < 3; i++) {
-        float cx = kTrafficLeftMargin + kTrafficRadius + i * kTrafficSpacing;
+    for (int s = 0; s < 3; s++) {
+        float cx = originX + kTrafficRadius + s * kTrafficSpacing;
         float dx = dipX - cx;
         float dy = dipY - centerY;
         if (dx * dx + dy * dy <= r * r) {
-            return i;
+            return std::clamp(ord[s], 0, 2);
         }
     }
     return -1;
 }
 
-inline bool IsOverTrafficLightsGroup(float dipX, float dipY, float centerY) {
-    float left = kTrafficLeftMargin - 6.0f;
-    float right = kTrafficLeftMargin + kTrafficRadius * 2.0f + kTrafficSpacing * 2.0f + 6.0f;
+inline int HitTestTrafficLights(float dipX, float dipY, float centerY) {
+    static const int kDefaultOrder[3] = {0, 1, 2};
+    return HitTestWindowButtons(dipX, dipY, centerY, 0, kDefaultOrder);
+}
+
+inline bool IsOverWindowButtonsGroup(float dipX, float dipY, float centerY,
+                                     int style, float originX = kTrafficLeftMargin) {
+    if (style == 1) {
+        float left = originX - 8.0f;
+        float right = originX + 68.0f;
+        return dipX >= left && dipX <= right && dipY >= (centerY - 14.0f) && dipY <= (centerY + 14.0f);
+    }
+    float left = originX - 6.0f;
+    float right = originX + kTrafficRadius * 2.0f + kTrafficSpacing * 2.0f + 6.0f;
     return dipX >= left && dipX <= right && dipY >= (centerY - 11.0f) && dipY <= (centerY + 11.0f);
 }
 
-// Liquid-glass animated vector traffic lights (no ×/−/+ glyphs on hover).
-inline void DrawTrafficLights(ID2D1Factory* factory, ID2D1RenderTarget* rt,
+inline bool IsOverTrafficLightsGroup(float dipX, float dipY, float centerY) {
+    return IsOverWindowButtonsGroup(dipX, dipY, centerY, 0);
+}
+
+// Customizable window control buttons (style: 0=macOS Liquid Glass orbs, 1=borderless Windows icons
+// with soft radial circular hover glow; order: permutation of action IDs 0=Close, 1=Minimize, 2=Maximize
+// placed at [left, mid, right]; optional btnHover[3] is indexed by action ID for smooth per-button fade).
+inline void DrawWindowButtons(ID2D1Factory* factory, ID2D1RenderTarget* rt,
                               float centerY, bool windowActive, float hoverAnim,
-                              int hoveredBtn) {
+                              int hoveredAction, int style, const int order[3],
+                              bool isMaximized = false,
+                              float originX = kTrafficLeftMargin,
+                              const float btnHover[3] = nullptr) {
     if (!factory || !rt) return;
 
-    static const uint32_t kTopColors[3] = {0xFF7B74, 0xFFD052, 0x46E05C};
-    static const uint32_t kBotColors[3] = {0xE03E36, 0xDE9610, 0x18A12F};
-    static const uint32_t kGlowColors[3] = {0xFF5F57, 0xFEBC2E, 0x28C840};
+    static const int kDefaultOrder[3] = {0, 1, 2};
+    const int* ord = order ? order : kDefaultOrder;
+    const float clampedAnim = std::clamp(hoverAnim, 0.0f, 1.0f);
 
     ID2D1SolidColorBrush* solid = nullptr;
     if (FAILED(rt->CreateSolidColorBrush(D2DColor(0xFFFFFF), &solid)) || !solid) return;
 
-    const bool colored = windowActive || hoverAnim > 0.05f;
-    const float clampedAnim = std::clamp(hoverAnim, 0.0f, 1.0f);
+    if (style == 1) {
+        // Borderless Windows vector glyphs (— / □ or ❐ / ×) with feathered radial hover glow
+        const D2D1_ANTIALIAS_MODE prevAa = rt->GetAntialiasMode();
+        rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-    for (int i = 0; i < 3; i++) {
-        const float cx = kTrafficLeftMargin + kTrafficRadius + i * kTrafficSpacing;
-        const bool isThisHovered = (hoveredBtn == i);
+        ID2D1StrokeStyle* roundStroke = nullptr;
+        factory->CreateStrokeStyle(
+            D2D1::StrokeStyleProperties(
+                D2D1_CAP_STYLE_ROUND,
+                D2D1_CAP_STYLE_ROUND,
+                D2D1_CAP_STYLE_ROUND,
+                D2D1_LINE_JOIN_ROUND),
+            nullptr, 0, &roundStroke);
+
+        for (int s = 0; s < 3; s++) {
+            const int act = std::clamp(ord[s], 0, 2);
+            const float cx = originX + 6.0f + s * 24.0f;
+            const float a = btnHover
+                ? std::clamp(btnHover[act], 0.0f, 1.0f)
+                : ((hoveredAction == act) ? std::max(clampedAnim, 0.35f) : 0.0f);
+            const float ease = 1.0f - (1.0f - a) * (1.0f - a);
+
+            // Feathered radial circular hover glow (no square/border at rest)
+            if (ease > 0.005f) {
+                const float haloR = 10.5f + 4.0f * ease;
+                D2D1_GRADIENT_STOP gs[5];
+                if (act == 0) {
+                    gs[0] = {0.0f,  D2DColor(0xFF453A, 0.48f * ease)};
+                    gs[1] = {0.30f, D2DColor(0xF4322A, 0.33f * ease)};
+                    gs[2] = {0.58f, D2DColor(0xE81123, 0.15f * ease)};
+                    gs[3] = {0.82f, D2DColor(0xE81123, 0.035f * ease)};
+                    gs[4] = {1.0f,  D2DColor(0xE81123, 0.0f)};
+                } else {
+                    gs[0] = {0.0f,  D2DColor(0xFFFFFF, 0.21f * ease)};
+                    gs[1] = {0.30f, D2DColor(0xFFFFFF, 0.15f * ease)};
+                    gs[2] = {0.58f, D2DColor(0xFFFFFF, 0.075f * ease)};
+                    gs[3] = {0.82f, D2DColor(0xFFFFFF, 0.020f * ease)};
+                    gs[4] = {1.0f,  D2DColor(0xFFFFFF, 0.0f)};
+                }
+                ID2D1GradientStopCollection* gsc = nullptr;
+                if (SUCCEEDED(rt->CreateGradientStopCollection(gs, 5, &gsc)) && gsc) {
+                    ID2D1RadialGradientBrush* radBrush = nullptr;
+                    if (SUCCEEDED(rt->CreateRadialGradientBrush(
+                            D2D1::RadialGradientBrushProperties(
+                                D2D1::Point2F(cx, centerY), D2D1::Point2F(0.0f, 0.0f), haloR, haloR),
+                            gsc, &radBrush)) && radBrush) {
+                        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, centerY), haloR, haloR), radBrush);
+                        radBrush->Release();
+                    }
+                    gsc->Release();
+                }
+            }
+
+            // Crisp, anti-aliased vector icon glyph
+            const float idleA = windowActive ? 0.80f : 0.38f;
+            const float glyphA = idleA + (0.98f - idleA) * ease;
+            const uint32_t glyphRgb = (ease > 0.4f) ? 0xFFFFFF : 0xEDEFF5;
+            solid->SetColor(D2DColor(glyphRgb, glyphA));
+
+            if (act == 1) {
+                // Minimize (—)
+                const float lineY = std::floor(centerY) + 0.5f;
+                rt->DrawLine(D2D1::Point2F(cx - 4.7f, lineY),
+                             D2D1::Point2F(cx + 4.7f, lineY), solid, 1.25f, roundStroke);
+            } else if (act == 2) {
+                // Maximize (□) or Restore (❐)
+                if (!isMaximized) {
+                    rt->DrawRoundedRectangle(
+                        D2D1::RoundedRect(
+                            D2D1::RectF(cx - 4.4f, centerY - 4.4f, cx + 4.4f, centerY + 4.4f),
+                            1.5f, 1.5f),
+                        solid, 1.25f, roundStroke);
+                } else {
+                    // Front rounded square
+                    rt->DrawRoundedRectangle(
+                        D2D1::RoundedRect(
+                            D2D1::RectF(cx - 4.5f, centerY - 2.9f, cx + 2.9f, centerY + 4.5f),
+                            1.3f, 1.3f),
+                        solid, 1.2f, roundStroke);
+                    // Back peek L-arc via path geometry
+                    ID2D1PathGeometry* backGeo = nullptr;
+                    if (SUCCEEDED(factory->CreatePathGeometry(&backGeo)) && backGeo) {
+                        ID2D1GeometrySink* sink = nullptr;
+                        if (SUCCEEDED(backGeo->Open(&sink)) && sink) {
+                            sink->BeginFigure(D2D1::Point2F(cx - 2.4f, centerY - 4.5f), D2D1_FIGURE_BEGIN_HOLLOW);
+                            sink->AddLine(D2D1::Point2F(cx + 3.2f, centerY - 4.5f));
+                            sink->AddArc(D2D1::ArcSegment(
+                                D2D1::Point2F(cx + 4.5f, centerY - 3.2f),
+                                D2D1::SizeF(1.3f, 1.3f),
+                                0.0f,
+                                D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                                D2D1_ARC_SIZE_SMALL));
+                            sink->AddLine(D2D1::Point2F(cx + 4.5f, centerY + 2.4f));
+                            sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                            if (SUCCEEDED(sink->Close())) {
+                                rt->DrawGeometry(backGeo, solid, 1.2f, roundStroke);
+                            }
+                            sink->Release();
+                        }
+                        backGeo->Release();
+                    }
+                }
+            } else {
+                // Close (×)
+                rt->DrawLine(D2D1::Point2F(cx - 4.2f, centerY - 4.2f),
+                             D2D1::Point2F(cx + 4.2f, centerY + 4.2f), solid, 1.3f, roundStroke);
+                rt->DrawLine(D2D1::Point2F(cx + 4.2f, centerY - 4.2f),
+                             D2D1::Point2F(cx - 4.2f, centerY + 4.2f), solid, 1.3f, roundStroke);
+            }
+        }
+        if (roundStroke) roundStroke->Release();
+        rt->SetAntialiasMode(prevAa);
+        solid->Release();
+        return;
+    }
+
+    // macOS Liquid Glass animated vector orbs (respecting custom button order)
+    static const uint32_t kTopColors[3] = {0xFF7B74, 0xFFD052, 0x46E05C};
+    static const uint32_t kBotColors[3] = {0xE03E36, 0xDE9610, 0x18A12F};
+    static const uint32_t kGlowColors[3] = {0xFF5F57, 0xFEBC2E, 0x28C840};
+    const bool colored = windowActive || clampedAnim > 0.05f;
+
+    for (int s = 0; s < 3; s++) {
+        const int act = std::clamp(ord[s], 0, 2);
+        const float cx = originX + kTrafficRadius + s * kTrafficSpacing;
+        const bool isThisHovered = (hoveredAction == act);
         const float r = kTrafficRadius + (isThisHovered ? 0.55f * clampedAnim : 0.0f);
 
         // Soft liquid glow behind orb when hovered
         if (clampedAnim > 0.01f && colored) {
             float glowAlpha = isThisHovered ? 0.36f * clampedAnim : 0.14f * clampedAnim;
-            solid->SetColor(D2DColor(kGlowColors[i], glowAlpha));
+            solid->SetColor(D2DColor(kGlowColors[act], glowAlpha));
             rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, centerY), r + 2.8f, r + 2.8f), solid);
         }
 
@@ -674,8 +827,8 @@ inline void DrawTrafficLights(ID2D1Factory* factory, ID2D1RenderTarget* rt,
 
         if (colored) {
             D2D1_GRADIENT_STOP orbStops[2] = {
-                {0.0f, D2DColor(kTopColors[i], 0.96f)},
-                {1.0f, D2DColor(kBotColors[i], 0.96f)},
+                {0.0f, D2DColor(kTopColors[act], 0.96f)},
+                {1.0f, D2DColor(kBotColors[act], 0.96f)},
             };
             ID2D1GradientStopCollection* sc = nullptr;
             if (SUCCEEDED(rt->CreateGradientStopCollection(orbStops, 2, &sc)) && sc) {
@@ -723,6 +876,14 @@ inline void DrawTrafficLights(ID2D1Factory* factory, ID2D1RenderTarget* rt,
     }
 
     solid->Release();
+}
+
+// Legacy wrapper (macOS style, default order).
+inline void DrawTrafficLights(ID2D1Factory* factory, ID2D1RenderTarget* rt,
+                              float centerY, bool windowActive, float hoverAnim,
+                              int hoveredBtn) {
+    static const int kDefaultOrder[3] = {0, 1, 2};
+    DrawWindowButtons(factory, rt, centerY, windowActive, hoverAnim, hoveredBtn, 0, kDefaultOrder);
 }
 
 inline COLORREF& DarkHeaderBgRef() { static COLORREF c = kTitlebarColorRef; return c; }

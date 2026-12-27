@@ -25,7 +25,11 @@ struct GradientTheme {
     bool macosIconsFinder = false;   // optional macOS icon pack in MacFinder
     bool macosIconsDesktop = false;  // optional macOS icon pack on Desktop
     bool macosFolderTint = false;    // optional Tahoe-style accent-tinted folders
+    int windowBtnStyle = 0;          // 0 = macOS (Liquid Glass dots), 1 = Windows (stylized — □ ×)
+    int windowBtnOrder[3] = {0, 1, 2}; // action at [left, mid, right]: 0=Close, 1=Minimize, 2=Maximize
 };
+
+void NormalizeWindowBtnOrder(int order[3]);
 
 struct GradientPreset {
     bool enabled;

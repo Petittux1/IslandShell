@@ -254,8 +254,41 @@ void FinderSettingsView::ComputeLayout(float viewW) {
     m_iconTintToggleRect = D2D1::RectF(right - 66.0f, y + 116.0f, right - 18.0f, y + 138.0f);
     m_btnOpenIconsDirRect = D2D1::RectF(left + 18.0f, y + 146.0f, std::min(right - 18.0f, left + 272.0f), y + 174.0f);
 
-    // Card 3: General
+    // Card 2.9: Window Control Buttons (style + custom order)
     y = m_cardIconPackRect.bottom + 12.0f;
+    m_cardWinBtnRect = D2D1::RectF(left, y, right, y + 190.0f);
+    m_winBtnPreviewRect = D2D1::RectF(right - 18.0f - 98.0f, y + 12.0f, right - 18.0f, y + 38.0f);
+    {
+        float stW = 176.0f;
+        float stX = right - 18.0f - stW;
+        m_winBtnStyleSegRects[0] = D2D1::RectF(stX, y + 48.0f, stX + stW * 0.5f, y + 74.0f);
+        m_winBtnStyleSegRects[1] = D2D1::RectF(stX + stW * 0.5f, y + 48.0f, stX + stW, y + 74.0f);
+
+        float opW = 216.0f;
+        float opX = right - 18.0f - opW;
+        m_winBtnOrderPresetRects[0] = D2D1::RectF(opX, y + 84.0f, opX + opW * 0.5f, y + 110.0f);
+        m_winBtnOrderPresetRects[1] = D2D1::RectF(opX + opW * 0.5f, y + 84.0f, opX + opW, y + 110.0f);
+
+        float slotAreaX = left + 18.0f;
+        float slotAreaW = containerW - 36.0f;
+        float swapW = 26.0f;
+        float gap = 6.0f;
+        float slotW = std::max(76.0f, (slotAreaW - swapW * 2.0f - gap * 4.0f) / 3.0f);
+        float sy = y + 144.0f;
+        float sh = 32.0f;
+        float sx = slotAreaX;
+        for (int i = 0; i < 3; i++) {
+            m_winBtnSlotRects[i] = D2D1::RectF(sx, sy, sx + slotW, sy + sh);
+            sx += slotW + gap;
+            if (i < 2) {
+                m_winBtnSwapRects[i] = D2D1::RectF(sx, sy + 2.0f, sx + swapW, sy + sh - 2.0f);
+                sx += swapW + gap;
+            }
+        }
+    }
+
+    // Card 3: General
+    y = m_cardWinBtnRect.bottom + 12.0f;
     m_cardGenRect = D2D1::RectF(left, y, right, y + 150.0f);
     m_defaultFmToggleRect = D2D1::RectF(right - 66.0f, y + 48.0f, right - 18.0f, y + 70.0f);
     m_hiddenToggleRect = D2D1::RectF(right - 66.0f, y + 84.0f, right - 18.0f, y + 106.0f);
@@ -620,6 +653,137 @@ void FinderSettingsView::Paint(HDC targetDc) {
         rt->DrawTextW(openDirLbl, static_cast<UINT32>(wcslen(openDirLbl)), m_fontSmall.Get(), m_btnOpenIconsDirRect, br.Get());
         m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
 
+        // Card 2.9: Window Control Buttons
+        drawCard(m_cardWinBtnRect);
+        br->SetColor(macui::kTextPrimaryD2D());
+        PCWSTR wbTitle = maci18n::Pick(lang, L"Window Buttons", L"Boutons de fen\u00eatre", L"\u7a97\u53e3\u6309\u94ae");
+        rt->DrawTextW(wbTitle, static_cast<UINT32>(wcslen(wbTitle)), m_fontCardTitle.Get(),
+                      D2D1::RectF(m_cardWinBtnRect.left + 18.0f, m_cardWinBtnRect.top + 12.0f, m_winBtnPreviewRect.left - 12.0f, m_cardWinBtnRect.top + 38.0f), br.Get());
+
+        // Live preview pill
+        macui::DrawLiquidGlassPill(rt, br.Get(), m_winBtnPreviewRect, 8.0f, false, false, effAccentRgb);
+        {
+            const float prevMidX = (m_winBtnPreviewRect.left + m_winBtnPreviewRect.right) * 0.5f;
+            const float prevOriginX = (m_theme.windowBtnStyle == 1)
+                ? (prevMidX - 30.0f)
+                : (prevMidX - 26.2f);
+            const float prevCy = (m_winBtnPreviewRect.top + m_winBtnPreviewRect.bottom) * 0.5f;
+            const float prevHoverAnim = (m_previewHoverAct >= 0) ? 1.0f : 0.0f;
+            macui::DrawWindowButtons(m_d2d.Get(), rt, prevCy, true, prevHoverAnim, m_previewHoverAct,
+                                     m_theme.windowBtnStyle, m_theme.windowBtnOrder, false, prevOriginX);
+        }
+
+        br->SetColor(macui::D2DColor(0xFFFFFF, 0.08f));
+        rt->DrawLine(D2D1::Point2F(m_cardWinBtnRect.left + 18.0f, m_cardWinBtnRect.top + 43.0f),
+                     D2D1::Point2F(m_cardWinBtnRect.right - 18.0f, m_cardWinBtnRect.top + 43.0f), br.Get(), 1.0f);
+
+        // Row 1: Style (macOS | Windows)
+        br->SetColor(macui::kTextPrimaryD2D());
+        PCWSTR stLbl = maci18n::Pick(lang, L"Button style", L"Style des boutons", L"\u6309\u94ae\u6837\u5f0f");
+        rt->DrawTextW(stLbl, static_cast<UINT32>(wcslen(stLbl)), m_fontLabel.Get(),
+                      D2D1::RectF(m_cardWinBtnRect.left + 18.0f, m_cardWinBtnRect.top + 48.0f, m_winBtnStyleSegRects[0].left - 12.0f, m_cardWinBtnRect.top + 74.0f), br.Get());
+        D2D1_RECT_F fullStyleSeg = D2D1::RectF(m_winBtnStyleSegRects[0].left, m_winBtnStyleSegRects[0].top,
+                                                m_winBtnStyleSegRects[1].right, m_winBtnStyleSegRects[1].bottom);
+        macui::DrawLiquidGlassPill(rt, br.Get(), fullStyleSeg, 7.0f, false, false, effAccentRgb);
+        PCWSTR styleNames[2] = {L"macOS", L"Windows"};
+        for (int i = 0; i < 2; i++) {
+            bool act = (m_theme.windowBtnStyle == i);
+            if (act) {
+                br->SetColor(macui::GetThemeSelectionFillD2D(m_theme));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(m_winBtnStyleSegRects[i], 6.0f, 6.0f), br.Get());
+            }
+            br->SetColor(act ? accent : macui::kTextSecondaryD2D());
+            m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            rt->DrawTextW(styleNames[i], static_cast<UINT32>(wcslen(styleNames[i])), m_fontSmall.Get(), m_winBtnStyleSegRects[i], br.Get());
+            m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        }
+
+        // Row 2: Order preset (macOS | Windows)
+        br->SetColor(macui::kTextPrimaryD2D());
+        PCWSTR opLbl = maci18n::Pick(lang, L"Order preset", L"Ordre pr\u00e9d\u00e9fini", L"\u9884\u8bbe\u987a\u5e8f");
+        rt->DrawTextW(opLbl, static_cast<UINT32>(wcslen(opLbl)), m_fontLabel.Get(),
+                      D2D1::RectF(m_cardWinBtnRect.left + 18.0f, m_cardWinBtnRect.top + 84.0f, m_winBtnOrderPresetRects[0].left - 12.0f, m_cardWinBtnRect.top + 110.0f), br.Get());
+        D2D1_RECT_F fullOpSeg = D2D1::RectF(m_winBtnOrderPresetRects[0].left, m_winBtnOrderPresetRects[0].top,
+                                             m_winBtnOrderPresetRects[1].right, m_winBtnOrderPresetRects[1].bottom);
+        macui::DrawLiquidGlassPill(rt, br.Get(), fullOpSeg, 7.0f, false, false, effAccentRgb);
+        const bool isMacOrd = (m_theme.windowBtnOrder[0] == 0 && m_theme.windowBtnOrder[1] == 1 && m_theme.windowBtnOrder[2] == 2);
+        const bool isWinOrd = (m_theme.windowBtnOrder[0] == 1 && m_theme.windowBtnOrder[1] == 2 && m_theme.windowBtnOrder[2] == 0);
+        PCWSTR opNames[2] = {L"macOS", L"Windows"};
+        bool opAct[2] = {isMacOrd, isWinOrd};
+        for (int i = 0; i < 2; i++) {
+            if (opAct[i]) {
+                br->SetColor(macui::GetThemeSelectionFillD2D(m_theme));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(m_winBtnOrderPresetRects[i], 6.0f, 6.0f), br.Get());
+            }
+            br->SetColor(opAct[i] ? accent : macui::kTextSecondaryD2D());
+            m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            rt->DrawTextW(opNames[i], static_cast<UINT32>(wcslen(opNames[i])), m_fontSmall.Get(), m_winBtnOrderPresetRects[i], br.Get());
+            m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        }
+
+        // Row 3: Interactive custom order slots + swap arrows
+        br->SetColor(macui::kTextSecondaryD2D());
+        PCWSTR hintLbl = maci18n::Pick(
+            lang,
+            L"Custom order (click two slots or \u21C4 to swap)",
+            L"Ordre personnalis\u00e9 (cliquez 2 boutons ou \u21C4 pour inverser)",
+            L"\u81ea\u5b9a\u4e49\u987a\u5e8f\uff08\u70b9\u51fb\u4e24\u4e2a\u4f4d\u7f6e\u6216 \u21C4 \u4e92\u6362\uff09");
+        rt->DrawTextW(hintLbl, static_cast<UINT32>(wcslen(hintLbl)), m_fontSmall.Get(),
+                      D2D1::RectF(m_cardWinBtnRect.left + 18.0f, m_cardWinBtnRect.top + 118.0f, m_cardWinBtnRect.right - 18.0f, m_cardWinBtnRect.top + 140.0f), br.Get());
+
+        static const uint32_t kActOrbColors[3] = {0xFF5F57, 0xFEBC2E, 0x28C840};
+        PCWSTR actLabels[3] = {
+            maci18n::Pick(lang, L"Close", L"Fermer", L"\u5173\u95ed"),
+            maci18n::Pick(lang, L"Minimize", L"R\u00e9duire", L"\u6700\u5c0f\u5316"),
+            maci18n::Pick(lang, L"Maximize", L"Agrandir", L"\u6700\u5927\u5316"),
+        };
+        ComPtr<ID2D1StrokeStyle> slotRoundStroke;
+        if (m_theme.windowBtnStyle == 1 && m_d2d) {
+            m_d2d->CreateStrokeStyle(
+                D2D1::StrokeStyleProperties(
+                    D2D1_CAP_STYLE_ROUND,
+                    D2D1_CAP_STYLE_ROUND,
+                    D2D1_CAP_STYLE_ROUND,
+                    D2D1_LINE_JOIN_ROUND),
+                nullptr, 0, &slotRoundStroke);
+        }
+        for (int i = 0; i < 3; i++) {
+            const int act = std::clamp(m_theme.windowBtnOrder[i], 0, 2);
+            const bool sel = (m_selectedBtnSlot == i);
+            const bool hov = (m_hoverId == 86 + i);
+            macui::DrawLiquidGlassPill(rt, br.Get(), m_winBtnSlotRects[i], 8.0f, sel, hov, effAccentRgb);
+            const float cy = (m_winBtnSlotRects[i].top + m_winBtnSlotRects[i].bottom) * 0.5f;
+            const float ix = m_winBtnSlotRects[i].left + 16.0f;
+            if (m_theme.windowBtnStyle == 1) {
+                br->SetColor(macui::D2DColor(sel || hov ? 0xFFFFFF : 0xEDEFF5, sel || hov ? 0.96f : 0.80f));
+                if (act == 1) {
+                    const float ly = std::floor(cy) + 0.5f;
+                    rt->DrawLine(D2D1::Point2F(ix - 4.2f, ly), D2D1::Point2F(ix + 4.2f, ly), br.Get(), 1.25f, slotRoundStroke.Get());
+                } else if (act == 2) {
+                    rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ix - 3.9f, cy - 3.9f, ix + 3.9f, cy + 3.9f), 1.3f, 1.3f), br.Get(), 1.25f, slotRoundStroke.Get());
+                } else {
+                    rt->DrawLine(D2D1::Point2F(ix - 3.7f, cy - 3.7f), D2D1::Point2F(ix + 3.7f, cy + 3.7f), br.Get(), 1.3f, slotRoundStroke.Get());
+                    rt->DrawLine(D2D1::Point2F(ix + 3.7f, cy - 3.7f), D2D1::Point2F(ix - 3.7f, cy + 3.7f), br.Get(), 1.3f, slotRoundStroke.Get());
+                }
+            } else {
+                br->SetColor(macui::D2DColor(kActOrbColors[act], 0.96f));
+                rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ix, cy), 5.0f, 5.0f), br.Get());
+                br->SetColor(macui::D2DColor(0xFFFFFF, 0.28f));
+                rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(ix, cy), 5.0f, 5.0f), br.Get(), 0.8f);
+            }
+            br->SetColor(sel ? accent : macui::kTextPrimaryD2D());
+            D2D1_RECT_F tr = D2D1::RectF(ix + 10.0f, m_winBtnSlotRects[i].top, m_winBtnSlotRects[i].right - 6.0f, m_winBtnSlotRects[i].bottom);
+            rt->DrawTextW(actLabels[act], static_cast<UINT32>(wcslen(actLabels[act])), m_fontSmall.Get(), tr, br.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+        for (int i = 0; i < 2; i++) {
+            const bool hov = (m_hoverId == 84 + i);
+            macui::DrawLiquidGlassPill(rt, br.Get(), m_winBtnSwapRects[i], 7.0f, false, hov, effAccentRgb);
+            br->SetColor(hov ? accent : macui::kTextSecondaryD2D());
+            m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            rt->DrawTextW(L"\u21C4", 1, m_fontSmall.Get(), m_winBtnSwapRects[i], br.Get());
+            m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        }
+
         // Card 3: General
         drawCard(m_cardGenRect);
         br->SetColor(macui::kTextPrimaryD2D());
@@ -710,6 +874,10 @@ int FinderSettingsView::HitId(float x, float y) const {
     if (PtIn(m_iconDesktopToggleRect, x, y)) return 71;
     if (PtIn(m_iconTintToggleRect, x, y)) return 72;
     if (PtIn(m_btnOpenIconsDirRect, x, y)) return 73;
+    for (int i = 0; i < 2; i++) if (PtIn(m_winBtnStyleSegRects[i], x, y)) return 80 + i;
+    for (int i = 0; i < 2; i++) if (PtIn(m_winBtnOrderPresetRects[i], x, y)) return 82 + i;
+    for (int i = 0; i < 2; i++) if (PtIn(m_winBtnSwapRects[i], x, y)) return 84 + i;
+    for (int i = 0; i < 3; i++) if (PtIn(m_winBtnSlotRects[i], x, y)) return 86 + i;
     return 0;
 }
 
@@ -929,14 +1097,31 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 TrackMouseEvent(&tme);
                 m_trackingMouse = true;
             }
+            int newPrevAct = -1;
+            if (PtIn(m_winBtnPreviewRect, dx, dy)) {
+                const float prevMidX = (m_winBtnPreviewRect.left + m_winBtnPreviewRect.right) * 0.5f;
+                const float prevOriginX = (m_theme.windowBtnStyle == 1)
+                    ? (prevMidX - 30.0f)
+                    : (prevMidX - 26.2f);
+                const float prevCy = (m_winBtnPreviewRect.top + m_winBtnPreviewRect.bottom) * 0.5f;
+                newPrevAct = macui::HitTestWindowButtons(dx, dy, prevCy, m_theme.windowBtnStyle, m_theme.windowBtnOrder, prevOriginX);
+            }
             int hid = HitId(dx, dy);
-            if (hid != m_hoverId) { m_hoverId = hid; InvalidateRect(m_hwnd, nullptr, FALSE); }
+            if (hid != m_hoverId || newPrevAct != m_previewHoverAct) {
+                m_hoverId = hid;
+                m_previewHoverAct = newPrevAct;
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            }
             SetCursor(LoadCursorW(nullptr, hid != 0 ? IDC_HAND : IDC_ARROW));
             return 0;
         }
         case WM_MOUSELEAVE:
             m_trackingMouse = false;
-            if (m_hoverId != 0) { m_hoverId = 0; InvalidateRect(m_hwnd, nullptr, FALSE); }
+            if (m_hoverId != 0 || m_previewHoverAct != -1) {
+                m_hoverId = 0;
+                m_previewHoverAct = -1;
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            }
             return 0;
         case WM_LBUTTONUP: {
             if (m_dragMode != 0) {
@@ -992,6 +1177,7 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             } else if (id == 5) {
                 m_theme = macui::GradientTheme{};
                 m_selectedDot = 0;
+                m_selectedBtnSlot = -1;
                 NotifyTheme(true);
             } else if (id >= 10 && id < 16) {
                 const auto& pr = macui::kGradientPresets[id - 10];
@@ -1039,6 +1225,42 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 NotifyTheme(true);
             } else if (id == 73) {
                 macui::OpenCustomIconsFolder();
+            } else if (id == 80 || id == 81) {
+                m_theme.windowBtnStyle = id - 80;
+                NotifyTheme(true);
+            } else if (id == 82) {
+                m_theme.windowBtnOrder[0] = 0;
+                m_theme.windowBtnOrder[1] = 1;
+                m_theme.windowBtnOrder[2] = 2;
+                m_selectedBtnSlot = -1;
+                NotifyTheme(true);
+            } else if (id == 83) {
+                m_theme.windowBtnOrder[0] = 1;
+                m_theme.windowBtnOrder[1] = 2;
+                m_theme.windowBtnOrder[2] = 0;
+                m_selectedBtnSlot = -1;
+                NotifyTheme(true);
+            } else if (id == 84) {
+                std::swap(m_theme.windowBtnOrder[0], m_theme.windowBtnOrder[1]);
+                m_selectedBtnSlot = -1;
+                NotifyTheme(true);
+            } else if (id == 85) {
+                std::swap(m_theme.windowBtnOrder[1], m_theme.windowBtnOrder[2]);
+                m_selectedBtnSlot = -1;
+                NotifyTheme(true);
+            } else if (id >= 86 && id <= 88) {
+                int slot = id - 86;
+                if (m_selectedBtnSlot < 0) {
+                    m_selectedBtnSlot = slot;
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                } else if (m_selectedBtnSlot == slot) {
+                    m_selectedBtnSlot = -1;
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                } else {
+                    std::swap(m_theme.windowBtnOrder[m_selectedBtnSlot], m_theme.windowBtnOrder[slot]);
+                    m_selectedBtnSlot = -1;
+                    NotifyTheme(true);
+                }
             }
             return 0;
         }

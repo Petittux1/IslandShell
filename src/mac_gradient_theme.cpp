@@ -53,6 +53,24 @@ const GradientPreset kGradientPresets[6] = {
     {true,  3, {0x2563EB, 0xC026D3, 0xEA580C}, {0.14f, 0.52f, 0.86f}, {0.30f, 0.24f, 0.76f}, {0.50f, 0.48f, 0.52f}, 115.0f, 0.56f, 0.09f},
 };
 
+void NormalizeWindowBtnOrder(int order[3]) {
+    if (!order) return;
+    bool seen[3] = {false, false, false};
+    bool ok = true;
+    for (int i = 0; i < 3; i++) {
+        if (order[i] < 0 || order[i] > 2 || seen[order[i]]) {
+            ok = false;
+            break;
+        }
+        seen[order[i]] = true;
+    }
+    if (!ok) {
+        order[0] = 0;
+        order[1] = 1;
+        order[2] = 2;
+    }
+}
+
 uint32_t RgbFromHsv(float hDeg, float s, float v) {
     hDeg = std::fmod(hDeg, 360.0f);
     if (hDeg < 0.0f) hDeg += 360.0f;
@@ -192,6 +210,16 @@ GradientTheme ReadThemeFromDisk() {
             else if (k == "macosIconsFinder") t.macosIconsFinder = (v == "1");
             else if (k == "macosIconsDesktop") t.macosIconsDesktop = (v == "1");
             else if (k == "macosFolderTint") t.macosFolderTint = (v == "1");
+            else if (k == "windowBtnStyle") t.windowBtnStyle = std::clamp(std::atoi(v.c_str()), 0, 1);
+            else if (k == "windowBtnOrder") {
+                int a = 0, b = 1, c = 2;
+                if (std::sscanf(v.c_str(), "%d,%d,%d", &a, &b, &c) == 3) {
+                    t.windowBtnOrder[0] = a;
+                    t.windowBtnOrder[1] = b;
+                    t.windowBtnOrder[2] = c;
+                    NormalizeWindowBtnOrder(t.windowBtnOrder);
+                }
+            }
         }
         pos = (eol < text.size()) ? (eol + 1) : text.size();
     }
@@ -203,7 +231,10 @@ void WriteThemeToDisk(const GradientTheme& t) {
     if (path.empty()) return;
     std::wstring tmp = path + L".tmp";
 
-    char buf[1024]{};
+    int btnOrder[3] = {t.windowBtnOrder[0], t.windowBtnOrder[1], t.windowBtnOrder[2]};
+    NormalizeWindowBtnOrder(btnOrder);
+
+    char buf[1536]{};
     int len = std::snprintf(
         buf, sizeof(buf),
         "enabled=%d\n"
@@ -221,7 +252,9 @@ void WriteThemeToDisk(const GradientTheme& t) {
         "transparency=%.4f\n"
         "macosIconsFinder=%d\n"
         "macosIconsDesktop=%d\n"
-        "macosFolderTint=%d\n",
+        "macosFolderTint=%d\n"
+        "windowBtnStyle=%d\n"
+        "windowBtnOrder=%d,%d,%d\n",
         t.enabled ? 1 : 0,
         std::clamp(t.colorCount, 1, 3),
         t.colors[0] & 0xFFFFFF, t.colors[1] & 0xFFFFFF, t.colors[2] & 0xFFFFFF,
@@ -235,7 +268,9 @@ void WriteThemeToDisk(const GradientTheme& t) {
         std::clamp(t.transparency, 0.0f, 1.0f),
         t.macosIconsFinder ? 1 : 0,
         t.macosIconsDesktop ? 1 : 0,
-        t.macosFolderTint ? 1 : 0);
+        t.macosFolderTint ? 1 : 0,
+        std::clamp(t.windowBtnStyle, 0, 1),
+        btnOrder[0], btnOrder[1], btnOrder[2]);
     if (len <= 0) return;
 
     HANDLE hFile = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr,

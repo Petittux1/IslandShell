@@ -69,6 +69,8 @@ private:
     void StartScrollTimer();
     void StopScrollTimer();
     int m_selectedDot = 0;
+    int m_selectedBtnSlot = -1;
+    int m_previewHoverAct = -1;
     int m_dragMode = 0;  // 0=none, 1=padDot, 2=light, 3=intensity, 4=angle, 5=transparency
     int m_hoverId = 0;
     bool m_trackingMouse = false;
@@ -97,6 +99,12 @@ private:
     D2D1_RECT_F m_iconDesktopToggleRect{};
     D2D1_RECT_F m_iconTintToggleRect{};
     D2D1_RECT_F m_btnOpenIconsDirRect{};
+    D2D1_RECT_F m_cardWinBtnRect{};
+    D2D1_RECT_F m_winBtnPreviewRect{};
+    D2D1_RECT_F m_winBtnStyleSegRects[2]{};
+    D2D1_RECT_F m_winBtnOrderPresetRects[2]{};
+    D2D1_RECT_F m_winBtnSlotRects[3]{};
+    D2D1_RECT_F m_winBtnSwapRects[2]{};
     D2D1_RECT_F m_cardGenRect{};
     D2D1_RECT_F m_defaultFmToggleRect{};
     D2D1_RECT_F m_hiddenToggleRect{};

@@ -311,6 +311,7 @@ private:
     ChromeHit m_hoverHit{};
     float m_tlHoverAnim = 0.0f;
     float m_tlHoverTarget = 0.0f;
+    float m_winBtnHover[3] = {0.0f, 0.0f, 0.0f};
 
     std::vector<SidebarPlace> m_places;
     std::vector<SidebarPlace> m_cloudPlaces;
