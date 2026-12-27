@@ -305,6 +305,7 @@ private:
     bool m_inDragOut = false;
     bool m_pendingDirRefresh = false;
     std::wstring m_archiveStatusText;
+    std::wstring m_lastWindowTitle;
     IDropTarget* m_winDropTarget = nullptr;
     IDropTarget* m_paneDropTargets[2]{};
     IDropTarget* m_photosDropTargets[2]{};

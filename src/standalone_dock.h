@@ -104,6 +104,12 @@ class StandaloneDock {
     void Render();
     void RenderTooltip();
     void HideTooltip();
+    void ShowWinPreview(int itemIdx);
+    void HideWinPreview();
+    void PaintWinPreview(HDC targetDc = nullptr);
+    void UpdatePreviewThumbOpacities();
+    void ActivateDockWindow(HWND target);
+    bool IsCursorInPreviewOrBridge() const;
 
     bool InitDeviceResources();
     void DiscardDeviceResources();
@@ -140,6 +146,7 @@ class StandaloneDock {
     static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK TriggerWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK TooltipWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    static LRESULT CALLBACK PreviewWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
     static void CALLBACK WinEventProc(HWINEVENTHOOK hook, DWORD event, HWND hwnd,
                                       LONG idObject, LONG idChild,
                                       DWORD dwEventThread, DWORD dwmsEventTime);
@@ -147,6 +154,16 @@ class StandaloneDock {
     HWND m_hwnd = nullptr;
     std::vector<HWND> m_triggerHwnds;
     HWND m_tooltipHwnd = nullptr;
+    HWND m_previewHwnd = nullptr;
+    bool m_previewVisible = false;
+    bool m_previewMouseInside = false;
+    bool m_previewTracking = false;
+    std::wstring m_previewKey;
+    int m_previewPendingIdx = -1;
+    int m_previewHoverCard = -1;
+    int m_previewHoverClose = -1;
+    RECT m_previewRectPx{};
+    RECT m_previewBridgeRectPx{};
     HMONITOR m_monitor = nullptr;
     float m_dpiScale = 1.0f;
 

@@ -140,6 +140,7 @@ private:
 
     std::vector<StartupItem> m_startupItems;
     std::wstring m_statusBanner;
+    std::wstring m_lastWindowTitle;
 
     MacRunDialog m_runDialog;
 

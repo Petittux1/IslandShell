@@ -10,6 +10,7 @@
 #include "mac_glass_menu.h"
 #include "mac_i18n.h"
 #include "mac_icon_pack.h"
+#include "mac_ui_theme.h"
 #include "windhawk_shim.h"
 #include "window_animator.h"
 #include "island_core.h"
@@ -40,6 +41,8 @@ StandaloneDock* g_dockInstance = nullptr;
 constexpr UINT_PTR kHideDelayTimerId = 102;
 constexpr UINT_PTR kRefreshDebounceTimerId = 103;
 constexpr UINT_PTR kTriggerHidePollId = 104;
+constexpr UINT_PTR kPreviewShowTimerId = 105;
+constexpr UINT_PTR kPreviewHideTimerId = 106;
 constexpr UINT WM_APP_DOCK_VSYNC = WM_APP + 201;
 constexpr UINT WM_APP_DOCK_RELOAD = WM_APP + 202;
 
@@ -679,6 +682,22 @@ struct StandaloneDock::ComResources {
         bool isFallback = false;
         bool hadWindow = false;
     };
+    struct PreviewCard {
+        HWND hwnd = nullptr;
+        std::wstring title;
+        bool isIconic = false;
+        bool isForeground = false;
+        HTHUMBNAIL thumb = nullptr;
+        bool hasThumb = false;
+        D2D1_RECT_F cardRect{};
+        D2D1_RECT_F thumbRect{};
+        D2D1_RECT_F closeRect{};
+    };
+    std::vector<PreviewCard> previewCards;
+    macui::MacGlassSurface previewSurface;
+    ComPtr<IDWriteTextFormat> previewTitleFmt;
+    ComPtr<IDWriteTextFormat> previewBadgeFmt;
+    ComPtr<IDWriteTextFormat> previewGlyphFmt;
     std::unordered_map<std::wstring, CachedIcon> iconCache;
     std::unordered_map<std::wstring, std::wstring> uwpNameCache;
 };
@@ -715,6 +734,13 @@ bool StandaloneDock::Start() {
     tipWc.lpszClassName = L"MacIslandDock_Tooltip";
     RegisterClassExW(&tipWc);
 
+    WNDCLASSEXW prvWc{sizeof(prvWc)};
+    prvWc.lpfnWndProc = PreviewWndProc;
+    prvWc.hInstance = hInst;
+    prvWc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    prvWc.lpszClassName = L"MacIslandDock_WinPreview";
+    RegisterClassExW(&prvWc);
+
     m_monitor = TargetMonitor();
     ApplyMonitorIconSize(m_monitor);
     ApplyMonitorFrameRate(m_monitor);
@@ -730,6 +756,15 @@ bool StandaloneDock::Start() {
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
         L"MacIslandDock_Tooltip", L"", WS_POPUP,
         0, 0, 120, 28, nullptr, nullptr, hInst, this);
+
+    m_previewHwnd = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        L"MacIslandDock_WinPreview", L"", WS_POPUP,
+        0, 0, 10, 10, nullptr, nullptr, hInst, this);
+    if (m_previewHwnd) {
+        MARGINS m{-1, -1, -1, -1};
+        macui::ApplyMacLiquidGlassBackdrop(m_previewHwnd, m, true);
+    }
 
     if (!InitDeviceResources()) {
         return false;
@@ -785,6 +820,12 @@ void StandaloneDock::Stop() {
         KillTimer(m_hwnd, kHideDelayTimerId);
         KillTimer(m_hwnd, kRefreshDebounceTimerId);
         KillTimer(m_hwnd, kTriggerHidePollId);
+        KillTimer(m_hwnd, kPreviewShowTimerId);
+        KillTimer(m_hwnd, kPreviewHideTimerId);
+    }
+    HideWinPreview();
+    if (m_previewHwnd) { DestroyWindow(m_previewHwnd); m_previewHwnd = nullptr; }
+    if (m_hwnd) {
         DestroyWindow(m_hwnd);
         m_hwnd = nullptr;
     }
@@ -1479,6 +1520,7 @@ void StandaloneDock::RebuildItems() {
     for (auto& di : unpinned) {
         m_items.push_back(std::move(di));
     }
+    LayoutItemsInWindow();
 }
 
 bool StandaloneDock::InitDeviceResources() {
@@ -1600,6 +1642,10 @@ void StandaloneDock::VSyncLoop() {
 
 void StandaloneDock::DiscardDeviceResources() {
     if (!m_gfx) return;
+    HideWinPreview();
+    m_gfx->previewTitleFmt.Reset();
+    m_gfx->previewBadgeFmt.Reset();
+    m_gfx->previewGlyphFmt.Reset();
     AcquireSRWLockExclusive(&m_gfx->dxgiLock);
     m_gfx->dxgiOutput.Reset();
     m_gfx->dxgiOutputMonitor = nullptr;
@@ -2860,13 +2906,64 @@ bool StandaloneDock::GetIconScreenRectForHwnd(HWND target, RECT* outRect) const 
     }
     if (matchIdx < 0) return false;
     const auto& item = m_items[matchIdx];
-    const float sz = item.drawSize > 1.0f ? item.drawSize : static_cast<float>(m_cfg.iconSize);
-    const float dipCx = item.centerX + item.slideOffsetX;
-    const float dipCy = (m_pillTop + m_pillBottom) * 0.5f;
-    const int pxL = m_winX + static_cast<int>(std::lround((dipCx - sz * 0.5f) * m_dpiScale));
-    const int pxT = m_winY + static_cast<int>(std::lround((dipCy - sz * 0.5f) * m_dpiScale));
-    const int pxR = m_winX + static_cast<int>(std::lround((dipCx + sz * 0.5f) * m_dpiScale));
-    const int pxB = m_winY + static_cast<int>(std::lround((dipCy + sz * 0.5f) * m_dpiScale));
+    HMONITOR winMon = MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST);
+    if (item.centerX > 1.0f && m_winWidth > 0 && (!winMon || winMon == m_monitor)) {
+        const float sz = item.drawSize > 1.0f ? item.drawSize : static_cast<float>(m_cfg.iconSize);
+        const float dipCx = item.centerX + item.slideOffsetX;
+        const float dipCy = (m_pillTop + m_pillBottom) * 0.5f;
+        const int pxL = m_winX + static_cast<int>(std::lround((dipCx - sz * 0.5f) * m_dpiScale));
+        const int pxT = m_winY + static_cast<int>(std::lround((dipCy - sz * 0.5f) * m_dpiScale));
+        const int pxR = m_winX + static_cast<int>(std::lround((dipCx + sz * 0.5f) * m_dpiScale));
+        const int pxB = m_winY + static_cast<int>(std::lround((dipCy + sz * 0.5f) * m_dpiScale));
+        *outRect = {pxL, pxT, pxR, pxB};
+        return (pxR > pxL && pxB > pxT);
+    }
+
+    // Cross-monitor or pre-layout fallback: compute exact unscaled centered Dock icon slot on winMon
+    MONITORINFO mi{sizeof(mi)};
+    if (!winMon || !GetMonitorInfoW(winMon, &mi)) return false;
+    UINT dx = 96, dy = 96;
+    if (FAILED(GetDpiForMonitor(winMon, MDT_EFFECTIVE_DPI, &dx, &dy)) || dx == 0) {
+        dx = 96;
+    }
+    const float monScale = static_cast<float>(dx) / 96.0f;
+    const float padX = 12.0f;
+    const float padY = 8.0f;
+    const float sepWidth = 14.0f;
+    const float iconSz = static_cast<float>(m_cfg.iconSize);
+
+    bool hasPinned = false, hasUnpinned = false;
+    for (const auto& it : m_items) {
+        if (it.isPinned) hasPinned = true; else hasUnpinned = true;
+    }
+    const bool drawSep = m_cfg.separator && hasPinned && hasUnpinned;
+
+    float contentW = padX * 2.0f;
+    float matchCenterOffset = padX + iconSz * 0.5f;
+    bool placedSep = false;
+    for (size_t i = 0; i < m_items.size(); i++) {
+        if (drawSep && !placedSep && !m_items[i].isPinned) {
+            contentW += sepWidth;
+            placedSep = true;
+        }
+        if (static_cast<int>(i) == matchIdx) {
+            matchCenterOffset = contentW - padX + iconSz * 0.5f;
+        }
+        contentW += iconSz;
+        if (i + 1 < m_items.size()) {
+            contentW += m_cfg.iconGap;
+        }
+    }
+    const float pillW = std::max(80.0f, contentW);
+    const float pillH = iconSz + padY * 2.0f + 4.0f;
+    const float monCenterX = (mi.rcMonitor.left + mi.rcMonitor.right) * 0.5f;
+    const float cxPx = monCenterX + (matchCenterOffset - pillW * 0.5f) * monScale;
+    const float cyPx = mi.rcMonitor.bottom - (m_cfg.bottomGap + pillH * 0.5f) * monScale;
+    const float halfPx = iconSz * 0.5f * monScale;
+    const int pxL = static_cast<int>(std::lround(cxPx - halfPx));
+    const int pxT = static_cast<int>(std::lround(cyPx - halfPx));
+    const int pxR = static_cast<int>(std::lround(cxPx + halfPx));
+    const int pxB = static_cast<int>(std::lround(cyPx + halfPx));
     *outRect = {pxL, pxT, pxR, pxB};
     return (pxR > pxL && pxB > pxT);
 }
@@ -2913,6 +3010,7 @@ void StandaloneDock::ShowDock(bool bypassFullscreen) {
         m_dockTargetVisible = false;
         m_showT = 0.0f;
         HideTooltip();
+        HideWinPreview();
         ShowWindow(m_hwnd, SW_HIDE);
     }
     if (freshShow) {
@@ -3001,6 +3099,7 @@ void StandaloneDock::StepAnimation() {
             KillTimer(m_hwnd, kTriggerHidePollId);
             ShowWindow(m_hwnd, SW_HIDE);
             HideTooltip();
+            HideWinPreview();
         }
     }
 
@@ -3304,10 +3403,26 @@ void StandaloneDock::Render() {
         }
 
         if (m_cfg.dotIndicator && item.isActive && m_gfx->dotBrush && !isDraggedOverlay) {
-            float dotR = item.windows.size() > 1 ? 2.6f : 2.1f;
-            ctx->FillEllipse(
-                D2D1::Ellipse(D2D1::Point2F(cxItem, pillBottom - 4.5f), dotR, dotR),
-                m_gfx->dotBrush.Get());
+            const int totalWin = static_cast<int>(item.windows.size());
+            const int dotCount = std::clamp(totalWin, 1, 4);
+            const float dotY = pillBottom - 4.5f;
+            if (dotCount <= 1) {
+                const bool isMin = (totalWin >= 1 && IsWindow(item.windows[0]) && IsIconic(item.windows[0]) != FALSE);
+                m_gfx->dotBrush->SetColor(isMin
+                    ? D2D1::ColorF(0.62f, 0.80f, 1.0f, 0.84f * eased)
+                    : D2D1::ColorF(0.96f, 0.97f, 0.99f, 0.94f * eased));
+                ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cxItem, dotY), 2.1f, 2.1f), m_gfx->dotBrush.Get());
+            } else {
+                const float spacing = 6.2f;
+                const float startX = cxItem - (dotCount - 1) * (spacing * 0.5f);
+                for (int d = 0; d < dotCount; d++) {
+                    const bool isMin = (d < totalWin && IsWindow(item.windows[d]) && IsIconic(item.windows[d]) != FALSE);
+                    m_gfx->dotBrush->SetColor(isMin
+                        ? D2D1::ColorF(0.62f, 0.80f, 1.0f, 0.82f * eased)
+                        : D2D1::ColorF(0.96f, 0.97f, 0.99f, 0.94f * eased));
+                    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(startX + d * spacing, dotY), 1.95f, 1.95f), m_gfx->dotBrush.Get());
+                }
+            }
         }
     };
 
@@ -3484,6 +3599,360 @@ void StandaloneDock::HideTooltip() {
     }
 }
 
+bool StandaloneDock::IsCursorInPreviewOrBridge() const {
+    if (!m_previewVisible) return false;
+    POINT pt{};
+    if (!GetCursorPos(&pt)) return false;
+    return PtInRect(&m_previewRectPx, pt) || PtInRect(&m_previewBridgeRectPx, pt);
+}
+
+void StandaloneDock::ActivateDockWindow(HWND target) {
+    if (!target || !IsWindow(target)) return;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(target, &pid);
+    AllowSetForegroundWindow(pid ? pid : ASFW_ANY);
+    if (IsIconic(target)) {
+        GlobalWindowAnimator().NotifyDockRestore(target);
+        return;
+    }
+    SwitchToThisWindow(target, TRUE);
+    SetForegroundWindow(target);
+}
+
+void StandaloneDock::HideWinPreview() {
+    if (m_hwnd) {
+        KillTimer(m_hwnd, kPreviewShowTimerId);
+        KillTimer(m_hwnd, kPreviewHideTimerId);
+    }
+    if (m_gfx) {
+        for (auto& c : m_gfx->previewCards) {
+            if (c.thumb) {
+                DwmUnregisterThumbnail(c.thumb);
+                c.thumb = nullptr;
+            }
+        }
+        m_gfx->previewCards.clear();
+        m_gfx->previewSurface.Release();
+    }
+    if (m_previewHwnd && IsWindowVisible(m_previewHwnd)) {
+        ShowWindow(m_previewHwnd, SW_HIDE);
+    }
+    m_previewVisible = false;
+    m_previewMouseInside = false;
+    m_previewTracking = false;
+    m_previewKey.clear();
+    m_previewPendingIdx = -1;
+    m_previewHoverCard = -1;
+    m_previewHoverClose = -1;
+    SetRectEmpty(&m_previewRectPx);
+    SetRectEmpty(&m_previewBridgeRectPx);
+}
+
+void StandaloneDock::UpdatePreviewThumbOpacities() {
+    if (!m_gfx || !m_previewVisible) return;
+    for (size_t i = 0; i < m_gfx->previewCards.size(); i++) {
+        auto& c = m_gfx->previewCards[i];
+        if (!c.thumb || !c.hasThumb) continue;
+        DWM_THUMBNAIL_PROPERTIES props{};
+        props.dwFlags = DWM_TNP_OPACITY;
+        const bool isHov = (static_cast<int>(i) == m_previewHoverCard);
+        props.opacity = isHov ? 255 : (c.isIconic ? 215 : 238);
+        DwmUpdateThumbnailProperties(c.thumb, &props);
+    }
+}
+
+void StandaloneDock::ShowWinPreview(int itemIdx) {
+    if (!m_previewHwnd || !m_gfx || !m_dockVisible) return;
+    std::wstring appKey;
+    std::wstring appName;
+    std::vector<HWND> validWins;
+    float iconCenterDip = 0.0f;
+    float iconDrawSize = static_cast<float>(m_cfg.iconSize);
+    {
+        std::lock_guard<std::mutex> itemsLock(m_itemsMutex);
+        if (itemIdx < 0 || itemIdx >= static_cast<int>(m_items.size())) {
+            HideWinPreview();
+            return;
+        }
+        const auto& item = m_items[itemIdx];
+        if (item.windows.size() < 2) {
+            HideWinPreview();
+            return;
+        }
+        appKey = item.key;
+        appName = item.name;
+        iconCenterDip = item.centerX + item.slideOffsetX;
+        iconDrawSize = item.drawSize > 1.0f ? item.drawSize : static_cast<float>(m_cfg.iconSize);
+        for (HWND w : item.windows) {
+            if (w && IsWindow(w) && IsWindowVisible(w)) {
+                validWins.push_back(w);
+                if (validWins.size() >= 6) break;
+            }
+        }
+    }
+    if (validWins.size() < 2) {
+        HideWinPreview();
+        return;
+    }
+
+    HideTooltip();
+    KillTimer(m_hwnd, kPreviewShowTimerId);
+    KillTimer(m_hwnd, kPreviewHideTimerId);
+    m_previewPendingIdx = -1;
+
+    for (auto& c : m_gfx->previewCards) {
+        if (c.thumb) {
+            DwmUnregisterThumbnail(c.thumb);
+            c.thumb = nullptr;
+        }
+    }
+    m_gfx->previewCards.clear();
+
+    HWND fg = GetForegroundWindow();
+    for (HWND w : validWins) {
+        ComResources::PreviewCard card;
+        card.hwnd = w;
+        WCHAR buf[256]{};
+        GetWindowTextW(w, buf, ARRAYSIZE(buf));
+        card.title = buf[0] ? std::wstring(buf) : appName;
+        card.isIconic = (IsIconic(w) != FALSE);
+        card.isForeground = (w == fg && !card.isIconic);
+        m_gfx->previewCards.push_back(std::move(card));
+    }
+
+    HMONITOR mon = m_monitor ? m_monitor : TargetMonitor();
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(mon, &mi)) {
+        HideWinPreview();
+        return;
+    }
+
+    const int n = static_cast<int>(m_gfx->previewCards.size());
+    const float pad = 10.0f;
+    const float gap = 8.0f;
+    const float hdrH = 28.0f;
+    const float maxDipW = std::max(320.0f, (mi.rcWork.right - mi.rcWork.left) / m_dpiScale - 32.0f);
+    const float cardW = std::clamp((maxDipW - pad * 2.0f - gap * (n - 1)) / n, 148.0f, 208.0f);
+    const float thumbH = std::round(cardW * 0.56f);
+    const float cardH = hdrH + thumbH + 10.0f;
+    const float dipW = pad * 2.0f + n * cardW + (n - 1) * gap;
+    const float dipH = pad * 2.0f + cardH;
+
+    const int pxW = std::max(1, static_cast<int>(std::ceil(dipW * m_dpiScale)));
+    const int pxH = std::max(1, static_cast<int>(std::ceil(dipH * m_dpiScale)));
+    const int marginPx = static_cast<int>(std::round(12.0f * m_dpiScale));
+    const int cxPx = m_winX + static_cast<int>(std::lround(iconCenterDip * m_dpiScale));
+    const int pxX = std::clamp(cxPx - pxW / 2,
+                               static_cast<int>(mi.rcWork.left) + marginPx,
+                               std::max(static_cast<int>(mi.rcWork.left) + marginPx,
+                                        static_cast<int>(mi.rcWork.right) - marginPx - pxW));
+    const int pillTopPx = m_winY + m_winHeight - static_cast<int>(std::round((m_baseHeight + m_cfg.bottomGap) * m_dpiScale));
+    const int iconTopPx = pillTopPx - static_cast<int>(std::round(std::max(0.0f, iconDrawSize - m_cfg.iconSize) * m_dpiScale));
+    const int pxY = std::max(static_cast<int>(mi.rcWork.top) + marginPx,
+                             iconTopPx - pxH - static_cast<int>(std::round(10.0f * m_dpiScale)));
+
+    m_previewRectPx = {pxX, pxY, pxX + pxW, pxY + pxH};
+    const int bridgeHalfW = std::max(static_cast<int>(std::round((iconDrawSize * 0.5f + 20.0f) * m_dpiScale)), 48);
+    m_previewBridgeRectPx = {
+        std::min(pxX, cxPx - bridgeHalfW),
+        std::min(pxY + pxH - 2, iconTopPx),
+        std::max(pxX + pxW, cxPx + bridgeHalfW),
+        m_winY + m_winHeight
+    };
+
+    float curX = pad;
+    for (int i = 0; i < n; i++) {
+        auto& c = m_gfx->previewCards[i];
+        c.cardRect = D2D1::RectF(curX, pad, curX + cardW, pad + cardH);
+        c.thumbRect = D2D1::RectF(curX + 8.0f, pad + hdrH, curX + cardW - 8.0f, pad + cardH - 8.0f);
+        c.closeRect = D2D1::RectF(curX + cardW - 24.0f, pad + 5.0f, curX + cardW - 6.0f, pad + 23.0f);
+        curX += cardW + gap;
+    }
+
+    m_previewKey = std::move(appKey);
+    m_previewHoverCard = -1;
+    m_previewHoverClose = -1;
+    m_previewVisible = true;
+
+    MARGINS m{-1, -1, -1, -1};
+    macui::ApplyMacLiquidGlassBackdrop(m_previewHwnd, m, true);
+    SetWindowPos(m_previewHwnd, HWND_TOPMOST, pxX, pxY, pxW, pxH, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+
+    for (auto& c : m_gfx->previewCards) {
+        HTHUMBNAIL th = nullptr;
+        if (SUCCEEDED(DwmRegisterThumbnail(m_previewHwnd, c.hwnd, &th)) && th) {
+            c.thumb = th;
+            SIZE srcSz{};
+            if (SUCCEEDED(DwmQueryThumbnailSourceSize(th, &srcSz)) && srcSz.cx > 0 && srcSz.cy > 0) {
+                const float dstL = (c.thumbRect.left + 2.0f) * m_dpiScale;
+                const float dstT = (c.thumbRect.top + 2.0f) * m_dpiScale;
+                const float dstW = std::max(8.0f, (c.thumbRect.right - c.thumbRect.left - 4.0f) * m_dpiScale);
+                const float dstH = std::max(8.0f, (c.thumbRect.bottom - c.thumbRect.top - 4.0f) * m_dpiScale);
+                const float scale = std::min(dstW / static_cast<float>(srcSz.cx), dstH / static_cast<float>(srcSz.cy));
+                const float drawW = std::max(1.0f, srcSz.cx * scale);
+                const float drawH = std::max(1.0f, srcSz.cy * scale);
+                const int rx = static_cast<int>(std::lround(dstL + (dstW - drawW) * 0.5f));
+                const int ry = static_cast<int>(std::lround(dstT + (dstH - drawH) * 0.5f));
+                DWM_THUMBNAIL_PROPERTIES props{};
+                props.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY;
+                props.rcDestination = {rx, ry, rx + static_cast<int>(std::lround(drawW)), ry + static_cast<int>(std::lround(drawH))};
+                props.opacity = c.isIconic ? 215 : 238;
+                props.fVisible = TRUE;
+                props.fSourceClientAreaOnly = FALSE;
+                if (SUCCEEDED(DwmUpdateThumbnailProperties(th, &props))) {
+                    c.hasThumb = true;
+                }
+            }
+            if (!c.hasThumb) {
+                DwmUnregisterThumbnail(th);
+                c.thumb = nullptr;
+            }
+        }
+    }
+
+    PaintWinPreview();
+}
+
+void StandaloneDock::PaintWinPreview(HDC targetDc) {
+    if (!m_previewHwnd || !m_previewVisible || !m_gfx || !m_gfx->d2dFactory) return;
+    RECT rc{};
+    GetClientRect(m_previewHwnd, &rc);
+    const int pxW = std::max(1, static_cast<int>(rc.right - rc.left));
+    const int pxH = std::max(1, static_cast<int>(rc.bottom - rc.top));
+    const float dipW = macui::PxToDip(pxW, m_dpiScale);
+    const float dipH = macui::PxToDip(pxH, m_dpiScale);
+
+    if (m_gfx->dwrite) {
+        if (!m_gfx->previewTitleFmt) {
+            m_gfx->dwrite->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_MEDIUM,
+                                            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                            12.0f, L"", &m_gfx->previewTitleFmt);
+            if (m_gfx->previewTitleFmt) {
+                m_gfx->previewTitleFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                m_gfx->previewTitleFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+                ComPtr<IDWriteInlineObject> sign;
+                if (SUCCEEDED(m_gfx->dwrite->CreateEllipsisTrimmingSign(m_gfx->previewTitleFmt.Get(), &sign))) {
+                    m_gfx->previewTitleFmt->SetTrimming(&trim, sign.Get());
+                }
+            }
+        }
+        if (!m_gfx->previewBadgeFmt) {
+            m_gfx->dwrite->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                            10.0f, L"", &m_gfx->previewBadgeFmt);
+            if (m_gfx->previewBadgeFmt) {
+                m_gfx->previewBadgeFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                m_gfx->previewBadgeFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                m_gfx->previewBadgeFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            }
+        }
+        if (!m_gfx->previewGlyphFmt) {
+            m_gfx->dwrite->CreateTextFormat(macui::kFontIcon, nullptr, DWRITE_FONT_WEIGHT_REGULAR,
+                                            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                            26.0f, L"", &m_gfx->previewGlyphFmt);
+            if (m_gfx->previewGlyphFmt) {
+                m_gfx->previewGlyphFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                m_gfx->previewGlyphFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            }
+        }
+    }
+
+    ID2D1DCRenderTarget* rt = m_gfx->previewSurface.Begin(m_gfx->d2dFactory.Get(), pxW, pxH, m_dpiScale, true);
+    if (!rt) return;
+
+    ComPtr<ID2D1SolidColorBrush> br;
+    if (SUCCEEDED(rt->CreateSolidColorBrush(macui::D2DColor(0x0C0E14, 0.64f), &br)) && br) {
+        rt->FillRectangle(D2D1::RectF(0.0f, 0.0f, dipW, dipH), br.Get());
+
+        const maci18n::UiLang lang = maci18n::GetUiLang();
+        PCWSTR minBadgeTxt = maci18n::Pick(lang, L"Minimized", L"R\u00e9duit", L"\u5df2\u6700\u5c0f\u5316");
+        const float minBadgeW = (lang == maci18n::UiLang::En) ? 58.0f : ((lang == maci18n::UiLang::Fr) ? 44.0f : 48.0f);
+
+        for (size_t i = 0; i < m_gfx->previewCards.size(); i++) {
+            const auto& c = m_gfx->previewCards[i];
+            const bool isHov = (static_cast<int>(i) == m_previewHoverCard);
+            const bool isCloseHov = (static_cast<int>(i) == m_previewHoverClose);
+
+            D2D1_ROUNDED_RECT crr = D2D1::RoundedRect(c.cardRect, 10.0f, 10.0f);
+            br->SetColor(macui::D2DColor(0xFFFFFF, isHov ? 0.11f : 0.045f));
+            rt->FillRoundedRectangle(crr, br.Get());
+            br->SetColor(macui::D2DColor(0xFFFFFF, isHov ? 0.26f : 0.09f));
+            rt->DrawRoundedRectangle(crr, br.Get(), isHov ? 1.2f : 1.0f);
+
+            // Header status dot
+            const float hdrCy = c.cardRect.top + 14.0f;
+            const float dotCx = c.cardRect.left + 12.0f;
+            if (c.isIconic) {
+                br->SetColor(macui::D2DColor(0x64B5FF, 0.96f));
+            } else if (c.isForeground) {
+                br->SetColor(macui::D2DColor(0x30D158, 0.96f));
+            } else {
+                br->SetColor(macui::D2DColor(0xFFFFFF, 0.50f));
+            }
+            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, hdrCy), 2.8f, 2.8f), br.Get());
+
+            // Optional minimized pill badge right before close button
+            float titleRight = c.closeRect.left - 4.0f;
+            if (c.isIconic && m_gfx->previewBadgeFmt) {
+                D2D1_RECT_F badgeR = D2D1::RectF(titleRight - minBadgeW, hdrCy - 8.0f, titleRight, hdrCy + 8.0f);
+                D2D1_ROUNDED_RECT brr = D2D1::RoundedRect(badgeR, 4.5f, 4.5f);
+                br->SetColor(macui::D2DColor(0x64B5FF, 0.16f));
+                rt->FillRoundedRectangle(brr, br.Get());
+                br->SetColor(macui::D2DColor(0x9ED0FF, 0.98f));
+                rt->DrawTextW(minBadgeTxt, static_cast<UINT32>(wcslen(minBadgeTxt)), m_gfx->previewBadgeFmt.Get(), badgeR, br.Get());
+                titleRight = badgeR.left - 6.0f;
+            }
+
+            // Window title
+            if (m_gfx->previewTitleFmt && titleRight > dotCx + 16.0f) {
+                D2D1_RECT_F tr = D2D1::RectF(dotCx + 8.0f, c.cardRect.top + 2.0f, titleRight, c.cardRect.top + 26.0f);
+                br->SetColor(macui::D2DColor(0xF5F6F8, isHov ? 1.0f : 0.88f));
+                rt->DrawTextW(c.title.c_str(), static_cast<UINT32>(c.title.size()), m_gfx->previewTitleFmt.Get(), tr, br.Get());
+            }
+
+            // Close button (×)
+            if (isHov || isCloseHov) {
+                const float ccx = (c.closeRect.left + c.closeRect.right) * 0.5f;
+                const float ccy = (c.closeRect.top + c.closeRect.bottom) * 0.5f;
+                if (isCloseHov) {
+                    br->SetColor(macui::D2DColor(0xFF453A, 0.85f));
+                    rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ccx, ccy), 8.2f, 8.2f), br.Get());
+                    br->SetColor(macui::D2DColor(0xFFFFFF, 1.0f));
+                } else {
+                    br->SetColor(macui::D2DColor(0xFFFFFF, 0.55f));
+                }
+                rt->DrawLine(D2D1::Point2F(ccx - 3.3f, ccy - 3.3f), D2D1::Point2F(ccx + 3.3f, ccy + 3.3f), br.Get(), 1.25f);
+                rt->DrawLine(D2D1::Point2F(ccx + 3.3f, ccy - 3.3f), D2D1::Point2F(ccx - 3.3f, ccy + 3.3f), br.Get(), 1.25f);
+            }
+
+            // Inset thumbnail well (DWM composites the live GPU thumbnail right over this well)
+            D2D1_ROUNDED_RECT trr = D2D1::RoundedRect(c.thumbRect, 7.0f, 7.0f);
+            br->SetColor(macui::D2DColor(0x08090C, 0.48f));
+            rt->FillRoundedRectangle(trr, br.Get());
+            br->SetColor(macui::D2DColor(0xFFFFFF, 0.07f));
+            rt->DrawRoundedRectangle(trr, br.Get(), 1.0f);
+
+            if (!c.hasThumb && m_gfx->previewGlyphFmt) {
+                br->SetColor(macui::D2DColor(0xFFFFFF, 0.28f));
+                rt->DrawTextW(L"\uE737", 1, m_gfx->previewGlyphFmt.Get(), c.thumbRect, br.Get());
+            }
+        }
+    }
+
+    if (targetDc) {
+        m_gfx->previewSurface.EndAndBlit(targetDc);
+    } else {
+        HDC dc = GetDC(m_previewHwnd);
+        if (dc) {
+            m_gfx->previewSurface.EndAndBlit(dc);
+            ReleaseDC(m_previewHwnd, dc);
+        } else {
+            m_gfx->previewSurface.EndOnly();
+        }
+    }
+}
+
 int StandaloneDock::HitTestItem(int x, int y) const {
     float dipX = x / m_dpiScale;
     float dipY = y / m_dpiScale;
@@ -3537,10 +4006,29 @@ void StandaloneDock::OnMouseMove(int x, int y) {
     m_mouseX = x / m_dpiScale;
     m_hoverIdx = HitTestItem(x, y);
     StartAnimTimer();
-    if (m_hoverIdx >= 0) {
-        RenderTooltip();
-    } else {
+    if (m_hoverIdx >= 0 && m_hoverIdx < static_cast<int>(m_items.size()) &&
+        m_items[m_hoverIdx].windows.size() >= 2 && !m_dragging) {
         HideTooltip();
+        KillTimer(m_hwnd, kPreviewHideTimerId);
+        if (m_previewVisible && m_previewKey == m_items[m_hoverIdx].key) {
+            // Keep open
+        } else if (m_previewVisible) {
+            ShowWinPreview(m_hoverIdx);
+        } else if (m_previewPendingIdx != m_hoverIdx) {
+            m_previewPendingIdx = m_hoverIdx;
+            SetTimer(m_hwnd, kPreviewShowTimerId, 160, nullptr);
+        }
+    } else {
+        KillTimer(m_hwnd, kPreviewShowTimerId);
+        m_previewPendingIdx = -1;
+        if (m_previewVisible && !m_previewMouseInside) {
+            SetTimer(m_hwnd, kPreviewHideTimerId, 200, nullptr);
+        }
+        if (m_hoverIdx >= 0) {
+            RenderTooltip();
+        } else {
+            HideTooltip();
+        }
     }
 }
 
@@ -3553,7 +4041,13 @@ void StandaloneDock::OnMouseLeave() {
     m_hoverIdx = -1;
     m_mouseX = -10000.0f;
     HideTooltip();
+    KillTimer(m_hwnd, kPreviewShowTimerId);
+    m_previewPendingIdx = -1;
     StartAnimTimer();
+    if (m_previewVisible) {
+        SetTimer(m_hwnd, kPreviewHideTimerId, 240, nullptr);
+        return;
+    }
     if (!IsIslandPanelOpen() && QpcSeconds() >= m_startSummonUntil) {
         ScheduleHide();
     } else if (m_cfg.autoHide) {
@@ -3562,6 +4056,7 @@ void StandaloneDock::OnMouseLeave() {
 }
 
 void StandaloneDock::OnLButtonDown(int x, int y) {
+    HideWinPreview();
     m_lbuttonDown = false;
     m_dragging = false;
     m_dragItemIdx = -1;
@@ -3850,35 +4345,31 @@ void StandaloneDock::OnClick(int x, int y, bool middleButton) {
     }
     m_startSummonUntil = 0.0;
     if (middleButton || item.windows.empty()) {
+        HideWinPreview();
         LaunchTarget(item.target, item.args, idx);
         return;
     }
-    auto activateTarget = [](HWND target) {
-        DWORD pid = 0;
-        GetWindowThreadProcessId(target, &pid);
-        AllowSetForegroundWindow(pid ? pid : ASFW_ANY);
-        if (IsIconic(target)) {
-            GlobalWindowAnimator().NotifyDockRestore(target);
-            return;
-        }
-        SwitchToThisWindow(target, TRUE);
-        SetForegroundWindow(target);
-    };
     if (item.windows.size() == 1) {
+        HideWinPreview();
         HWND target = item.windows[0];
         if (GetForegroundWindow() == target && !IsIconic(target)) {
             GlobalWindowAnimator().NotifyDockMinimize(target);
         } else {
-            activateTarget(target);
+            ActivateDockWindow(target);
         }
         return;
     }
+    if (!m_previewVisible || m_previewKey != item.key) {
+        ShowWinPreview(idx);
+        return;
+    }
+    HideWinPreview();
     item.cycleIndex = (item.cycleIndex + 1) % item.windows.size();
-    HWND target = item.windows[item.cycleIndex];
-    activateTarget(target);
+    ActivateDockWindow(item.windows[item.cycleIndex]);
 }
 
 void StandaloneDock::OnRightClick(int x, int y) {
+    HideWinPreview();
     int idx = HitTestItem(x, y);
 
     enum Cmd {
@@ -4219,7 +4710,8 @@ LRESULT CALLBACK StandaloneDock::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
         case WM_TIMER:
             if (wParam == kHideDelayTimerId) {
                 KillTimer(hWnd, kHideDelayTimerId);
-                if (IsIslandPanelOpen() || QpcSeconds() < self->m_startSummonUntil) {
+                if (IsIslandPanelOpen() || QpcSeconds() < self->m_startSummonUntil ||
+                    (self->m_previewVisible && (self->m_previewMouseInside || self->IsCursorInPreviewOrBridge()))) {
                     if (self->m_cfg.autoHide) {
                         SetTimer(hWnd, kTriggerHidePollId, 180, nullptr);
                     }
@@ -4231,6 +4723,28 @@ LRESULT CALLBACK StandaloneDock::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
                 }
                 return 0;
             }
+            if (wParam == kPreviewShowTimerId) {
+                KillTimer(hWnd, kPreviewShowTimerId);
+                const int idx = self->m_previewPendingIdx;
+                self->m_previewPendingIdx = -1;
+                if (self->m_dockVisible && !self->m_dragging && !self->m_menuOpen &&
+                    self->m_hoverIdx == idx && idx >= 0 &&
+                    idx < static_cast<int>(self->m_items.size()) &&
+                    self->m_items[idx].windows.size() >= 2) {
+                    self->ShowWinPreview(idx);
+                }
+                return 0;
+            }
+            if (wParam == kPreviewHideTimerId) {
+                KillTimer(hWnd, kPreviewHideTimerId);
+                if (self->m_previewVisible && !self->m_previewMouseInside && !self->IsCursorInPreviewOrBridge()) {
+                    self->HideWinPreview();
+                    if (!self->m_mouseInside) {
+                        self->ScheduleHide();
+                    }
+                }
+                return 0;
+            }
             if (wParam == kRefreshDebounceTimerId) {
                 KillTimer(hWnd, kRefreshDebounceTimerId);
                 if (self->m_dragging) {
@@ -4239,7 +4753,7 @@ LRESULT CALLBACK StandaloneDock::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
                 }
                 if (!self->m_dockVisible) {
                     self->RebuildItems();
-                    self->m_dirtyLayout = false;
+                    self->m_dirtyLayout = true;
                     return 0;
                 }
                 self->RebuildItems();
@@ -4253,7 +4767,8 @@ LRESULT CALLBACK StandaloneDock::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
                 }
                 POINT pt{};
                 if (GetCursorPos(&pt) && self->m_dockVisible) {
-                    bool heldOpen = IsIslandPanelOpen() || QpcSeconds() < self->m_startSummonUntil;
+                    bool heldOpen = IsIslandPanelOpen() || QpcSeconds() < self->m_startSummonUntil ||
+                                    (self->m_previewVisible && (self->m_previewMouseInside || self->IsCursorInPreviewOrBridge()));
                     RECT activeRc{
                         self->m_winX + static_cast<int>(std::floor((self->m_pillLeft - 16.0f) * self->m_dpiScale)),
                         self->m_winY + static_cast<int>(std::floor((self->m_pillTop - 32.0f) * self->m_dpiScale)),
@@ -4304,5 +4819,103 @@ LRESULT CALLBACK StandaloneDock::TriggerWndProc(HWND hWnd, UINT msg, WPARAM wPar
 
 LRESULT CALLBACK StandaloneDock::TooltipWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    return DefWindowProcW(hWnd, msg, wParam, lParam);
+}
+
+LRESULT CALLBACK StandaloneDock::PreviewWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    StandaloneDock* self = g_dockInstance;
+    if (!self || !self->m_gfx) return DefWindowProcW(hWnd, msg, wParam, lParam);
+    switch (msg) {
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC hdc = BeginPaint(hWnd, &ps);
+            self->PaintWinPreview(hdc);
+            EndPaint(hWnd, &ps);
+            return 0;
+        }
+        case WM_MOUSEMOVE: {
+            if (!self->m_previewTracking) {
+                TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hWnd, 0};
+                TrackMouseEvent(&tme);
+                self->m_previewTracking = true;
+            }
+            self->m_previewMouseInside = true;
+            KillTimer(self->m_hwnd, kPreviewHideTimerId);
+            KillTimer(self->m_hwnd, kHideDelayTimerId);
+
+            const float dipX = macui::PxToDip(static_cast<int>(static_cast<short>(LOWORD(lParam))), self->m_dpiScale);
+            const float dipY = macui::PxToDip(static_cast<int>(static_cast<short>(HIWORD(lParam))), self->m_dpiScale);
+            int hovCard = -1;
+            int hovClose = -1;
+            for (int i = 0; i < static_cast<int>(self->m_gfx->previewCards.size()); i++) {
+                const auto& c = self->m_gfx->previewCards[i];
+                if (dipX >= c.cardRect.left && dipX <= c.cardRect.right &&
+                    dipY >= c.cardRect.top && dipY <= c.cardRect.bottom) {
+                    hovCard = i;
+                    if (dipX >= c.closeRect.left && dipX <= c.closeRect.right &&
+                        dipY >= c.closeRect.top && dipY <= c.closeRect.bottom) {
+                        hovClose = i;
+                    }
+                    break;
+                }
+            }
+            SetCursor(LoadCursorW(nullptr, hovCard >= 0 ? IDC_HAND : IDC_ARROW));
+            if (hovCard != self->m_previewHoverCard || hovClose != self->m_previewHoverClose) {
+                self->m_previewHoverCard = hovCard;
+                self->m_previewHoverClose = hovClose;
+                self->PaintWinPreview();
+                self->UpdatePreviewThumbOpacities();
+            }
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            self->m_previewTracking = false;
+            self->m_previewMouseInside = false;
+            if (self->m_previewHoverCard != -1 || self->m_previewHoverClose != -1) {
+                self->m_previewHoverCard = -1;
+                self->m_previewHoverClose = -1;
+                self->PaintWinPreview();
+                self->UpdatePreviewThumbOpacities();
+            }
+            SetTimer(self->m_hwnd, kPreviewHideTimerId, 220, nullptr);
+            return 0;
+        case WM_LBUTTONUP: {
+            const float dipX = macui::PxToDip(static_cast<int>(static_cast<short>(LOWORD(lParam))), self->m_dpiScale);
+            const float dipY = macui::PxToDip(static_cast<int>(static_cast<short>(HIWORD(lParam))), self->m_dpiScale);
+            for (const auto& c : self->m_gfx->previewCards) {
+                if (dipX >= c.closeRect.left && dipX <= c.closeRect.right &&
+                    dipY >= c.closeRect.top && dipY <= c.closeRect.bottom) {
+                    HWND target = c.hwnd;
+                    self->HideWinPreview();
+                    if (target && IsWindow(target)) {
+                        PostMessageW(target, WM_CLOSE, 0, 0);
+                    }
+                    SetTimer(self->m_hwnd, kRefreshDebounceTimerId, 200, nullptr);
+                    return 0;
+                }
+                if (dipX >= c.cardRect.left && dipX <= c.cardRect.right &&
+                    dipY >= c.cardRect.top && dipY <= c.cardRect.bottom) {
+                    HWND target = c.hwnd;
+                    self->HideWinPreview();
+                    self->ActivateDockWindow(target);
+                    if (self->m_cfg.autoHide && !self->m_mouseInside) {
+                        self->ScheduleHide();
+                    }
+                    return 0;
+                }
+            }
+            return 0;
+        }
+        case WM_KEYDOWN:
+            if (wParam == VK_ESCAPE) {
+                self->HideWinPreview();
+                return 0;
+            }
+            break;
+    }
     return DefWindowProcW(hWnd, msg, wParam, lParam);
 }

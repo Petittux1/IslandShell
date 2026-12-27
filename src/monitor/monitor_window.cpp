@@ -160,7 +160,7 @@ bool MacMonitorWindow::Create() {
     int y = mi.rcWork.top + (workH - winH) / 2;
 
     m_hwnd = CreateWindowExW(
-        0,
+        WS_EX_APPWINDOW,
         kMonitorWndClass,
         maci18n::T(L"Activity Monitor", L"Moniteur d'activit\u00e9", L"\u6d3b\u52a8\u76d1\u89c6\u5668"),
         WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN,
@@ -496,6 +496,20 @@ void MacMonitorWindow::UpdateLiquidGlassMargins(bool forceRefresh) {
 
 void MacMonitorWindow::SwitchTab(MonitorTab tab) {
     m_tab = tab;
+    if (m_hwnd) {
+        const maci18n::UiLang lang = maci18n::GetUiLang();
+        PCWSTR appLbl = maci18n::Pick(lang, L"Activity Monitor", L"Moniteur d'activit\u00e9", L"\u6d3b\u52a8\u76d1\u89c6\u5668");
+        PCWSTR tabLbl = (tab == MonitorTab::Performance)
+            ? maci18n::Pick(lang, L"Performance", L"Performances", L"\u6027\u80fd")
+            : (tab == MonitorTab::Startup
+                ? maci18n::Pick(lang, L"Startup", L"D\u00e9marrage", L"\u542f\u52a8\u9879")
+                : maci18n::Pick(lang, L"Processes", L"Processus", L"\u8fdb\u7a0b"));
+        std::wstring title = std::wstring(appLbl) + L" \u2014 " + tabLbl;
+        if (title != m_lastWindowTitle) {
+            m_lastWindowTitle = title;
+            SetWindowTextW(m_hwnd, title.c_str());
+        }
+    }
     UpdateLiquidGlassMargins();
     if (m_procTable) m_procTable->SetVisible(tab == MonitorTab::Processes);
     if (m_startupTable) m_startupTable->SetVisible(tab == MonitorTab::Startup);
@@ -1507,7 +1521,7 @@ LRESULT CALLBACK MacMonitorWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, L
         self = reinterpret_cast<MacMonitorWindow*>(cs->lpCreateParams);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
         self->m_hwnd = hwnd;
-        return TRUE;
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
     if (!self) return DefWindowProcW(hwnd, msg, wParam, lParam);
     return self->OnMessage(msg, wParam, lParam);
@@ -1527,8 +1541,19 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     if (msg == maci18n::GetLangChangedMessage()) {
         const maci18n::UiLang lang = maci18n::GetUiLang();
-        SetWindowTextW(m_hwnd, maci18n::Pick(
-            lang, L"Activity Monitor", L"Moniteur d'activit\u00e9", L"\u6d3b\u52a8\u76d1\u89c6\u5668"));
+        {
+            PCWSTR appLbl = maci18n::Pick(lang, L"Activity Monitor", L"Moniteur d'activit\u00e9", L"\u6d3b\u52a8\u76d1\u89c6\u5668");
+            PCWSTR tabLbl = (m_tab == MonitorTab::Performance)
+                ? maci18n::Pick(lang, L"Performance", L"Performances", L"\u6027\u80fd")
+                : (m_tab == MonitorTab::Startup
+                    ? maci18n::Pick(lang, L"Startup", L"D\u00e9marrage", L"\u542f\u52a8\u9879")
+                    : maci18n::Pick(lang, L"Processes", L"Processus", L"\u8fdb\u7a0b"));
+            std::wstring title = std::wstring(appLbl) + L" \u2014 " + tabLbl;
+            if (title != m_lastWindowTitle) {
+                m_lastWindowTitle = title;
+                SetWindowTextW(m_hwnd, title.c_str());
+            }
+        }
         if (m_searchEdit) {
             SendMessageW(m_searchEdit, EM_SETCUEBANNER, TRUE,
                          reinterpret_cast<LPARAM>(maci18n::Pick(

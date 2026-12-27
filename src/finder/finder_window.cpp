@@ -450,7 +450,7 @@ bool MacFinderWindow::Create(const std::wstring& initialPath, const std::wstring
     int y = mi.rcWork.top + (workH - winH) / 2;
 
     m_hwnd = CreateWindowExW(
-        WS_EX_ACCEPTFILES,
+        WS_EX_ACCEPTFILES | WS_EX_APPWINDOW,
         kFinderWndClass,
         maci18n::T(L"Finder - File Manager", L"Finder - Fichiers", L"\u8bbf\u8fbe - \u6587\u4ef6\u7ba1\u7406"),
         WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN,
@@ -1872,8 +1872,17 @@ void MacFinderWindow::SwitchToTab(int index, const std::wstring& initialSelectNa
 }
 
 void MacFinderWindow::SyncShellWindowLocation() {
-    if (!m_shellWindowHost) return;
     const FinderTab* tab = ActiveTab();
+    if (m_hwnd) {
+        std::wstring title = (tab && !tab->title.empty())
+            ? (tab->title + L" \u2014 Finder")
+            : std::wstring(maci18n::T(L"Finder", L"Finder", L"\u8bbf\u8fbe"));
+        if (title != m_lastWindowTitle) {
+            m_lastWindowTitle = title;
+            SetWindowTextW(m_hwnd, title.c_str());
+        }
+    }
+    if (!m_shellWindowHost) return;
     if (tab) {
         m_shellWindowHost->NotifyNavigated(tab->currentPath);
     }
@@ -4368,7 +4377,7 @@ LRESULT CALLBACK MacFinderWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LP
         self = reinterpret_cast<MacFinderWindow*>(cs->lpCreateParams);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
         self->m_hwnd = hwnd;
-        return TRUE;
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
     if (!self) return DefWindowProcW(hwnd, msg, wParam, lParam);
     return self->OnMessage(msg, wParam, lParam);
@@ -4410,6 +4419,7 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             for (auto& t : m_panes[pi].tabs) t.title = TitleForPath(t.currentPath);
             if (m_panes[pi].listView) SetupListViewColumns(pi, true);
         }
+        SyncShellWindowLocation();
         RefreshPane(0, L"", true, false);
         if (m_dualPane) RefreshPane(1, L"", false, false);
         if (m_previewWing) m_previewWing->RefreshVisuals();
