@@ -513,7 +513,7 @@ void MacRunDialog::Render() {
     HGDIOBJ old = SelectObject(memDc, hBmp);
     ComPtr<ID2D1DCRenderTarget> rt;
     D2D1_RENDER_TARGET_PROPERTIES rtp = D2D1::RenderTargetProperties(
-        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1_RENDER_TARGET_TYPE_SOFTWARE,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
         96.0f * m_dpiScale, 96.0f * m_dpiScale);
     if (SUCCEEDED(d2d->CreateDCRenderTarget(&rtp, &rt)) && rt) {

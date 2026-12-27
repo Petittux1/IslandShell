@@ -109,7 +109,7 @@ if ($Target -eq 'all' -or $Target -eq 'shell') {
     }
 
     $shellObjs = @($coreObj) + (Compile-CppUnits @(
-        'windhawk_shim.cpp', 'usn_index.cpp', 'file_search.cpp', 'mac_glass_menu.cpp', 'mac_gradient_theme.cpp', 'mac_icon_pack.cpp', 'shell_context_actions.cpp', 'window_animator.cpp', 'standalone_dock.cpp', 'alt_tab.cpp',
+        'windhawk_shim.cpp', 'shared_shell_gpu.cpp', 'usn_index.cpp', 'file_search.cpp', 'mac_glass_menu.cpp', 'mac_gradient_theme.cpp', 'mac_icon_pack.cpp', 'shell_context_actions.cpp', 'window_animator.cpp', 'standalone_dock.cpp', 'alt_tab.cpp',
         'desktop_icons.cpp', 'run_dialog.cpp', 'audio_interface_ctl.cpp', 'volume_osd.cpp', 'shell_host.cpp', 'main.cpp'
     ) 'shell_objs')
 

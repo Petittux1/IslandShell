@@ -113,6 +113,11 @@ constexpr int kAnimKindRestoreZoom = 9;
 constexpr int kAnimKindRestoreScale = 10;
 constexpr int kAnimKindRestoreGlide3D = 11;
 
+constexpr UINT WM_MACANIM_SCHED_IDLE_RELEASE = WM_APP + 313;
+constexpr UINT WM_MACANIM_CANCEL_IDLE_RELEASE = WM_APP + 314;
+constexpr UINT_PTR kGpuIdleReleaseTimerId = 9102;
+constexpr UINT kGpuIdleReleaseMs = 15000;
+
 constexpr int kGenieRows = 48;            // Silky C² curvature on 2K/4K displays
 constexpr size_t kCloseCacheCapacity = 3; // Trims ~75 MB vs 8 uncompressed BGRA snapshots
 constexpr ULONGLONG kCloseCacheMaxAgeMs = 12000;
@@ -1770,6 +1775,21 @@ LRESULT CALLBACK WindowAnimator::IpcWndProc(HWND hWnd, UINT msg, WPARAM wParam, 
             }
             return 0;
         }
+        if (msg == WM_MACANIM_CANCEL_IDLE_RELEASE) {
+            KillTimer(hWnd, kGpuIdleReleaseTimerId);
+            return 0;
+        }
+        if (msg == WM_MACANIM_SCHED_IDLE_RELEASE) {
+            SetTimer(hWnd, kGpuIdleReleaseTimerId, kGpuIdleReleaseMs, nullptr);
+            return 0;
+        }
+        if (msg == WM_TIMER && wParam == kGpuIdleReleaseTimerId) {
+            KillTimer(hWnd, kGpuIdleReleaseTimerId);
+            if (self->m_activeThreads.load(std::memory_order_acquire) == 0) {
+                SharedGpu().Release();
+            }
+            return 0;
+        }
         if (msg == WM_TIMER && wParam == 9101 /*kUncloakRetryTimerId*/) {
             self->ProcessPendingUncloaks();
             return 0;
@@ -2020,9 +2040,14 @@ bool WindowAnimator::GetTargetIconRect(HWND hWnd, const RECT& winRect, RECT* out
 }
 
 bool WindowAnimator::TryBeginAnim(HWND hWnd) {
-    std::lock_guard<std::mutex> lock(m_activeMutex);
-    if (m_activeHwnds.count(hWnd) > 0) return false;
-    m_activeHwnds.insert(hWnd);
+    {
+        std::lock_guard<std::mutex> lock(m_activeMutex);
+        if (m_activeHwnds.count(hWnd) > 0) return false;
+        m_activeHwnds.insert(hWnd);
+    }
+    if (m_ipcHwnd && IsWindow(m_ipcHwnd)) {
+        PostMessageW(m_ipcHwnd, WM_MACANIM_CANCEL_IDLE_RELEASE, 0, 0);
+    }
     return true;
 }
 
@@ -2031,9 +2056,12 @@ void WindowAnimator::EndAnim(HWND hWnd) {
         std::lock_guard<std::mutex> lock(m_activeMutex);
         m_activeHwnds.erase(hWnd);
     }
-    if (!m_enabled.load(std::memory_order_acquire) &&
-        m_activeThreads.load(std::memory_order_acquire) <= 1) {
-        SharedGpu().Release();
+    if (m_activeThreads.load(std::memory_order_acquire) <= 1) {
+        if (!m_enabled.load(std::memory_order_acquire)) {
+            SharedGpu().Release();
+        } else if (m_ipcHwnd && IsWindow(m_ipcHwnd)) {
+            PostMessageW(m_ipcHwnd, WM_MACANIM_SCHED_IDLE_RELEASE, 0, 0);
+        }
     }
 }
 

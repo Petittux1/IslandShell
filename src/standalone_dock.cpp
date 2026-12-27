@@ -13,6 +13,7 @@
 #include "mac_ui_theme.h"
 #include "windhawk_shim.h"
 #include "window_animator.h"
+#include "shared_shell_gpu.h"
 #include "island_core.h"
 
 #include <d3d11.h>
@@ -1525,30 +1526,17 @@ void StandaloneDock::RebuildItems() {
 
 bool StandaloneDock::InitDeviceResources() {
     if (!m_gfx) return false;
-    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-    D3D_FEATURE_LEVEL fl{};
-    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
-                                 nullptr, 0, D3D11_SDK_VERSION,
-                                 &m_gfx->d3dDevice, &fl, nullptr))) {
-        if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags,
-                                     nullptr, 0, D3D11_SDK_VERSION,
-                                     &m_gfx->d3dDevice, &fl, nullptr))) {
-            return false;
-        }
-    }
-    if (FAILED(m_gfx->d3dDevice.As(&m_gfx->dxgiDevice))) return false;
-    ComPtr<IDXGIAdapter> adapter;
-    if (FAILED(m_gfx->dxgiDevice->GetAdapter(&adapter))) return false;
-    if (FAILED(adapter->GetParent(IID_PPV_ARGS(&m_gfx->dxgiFactory)))) return false;
-
-    D2D1_FACTORY_OPTIONS fopts{};
-    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, fopts, m_gfx->d2dFactory.GetAddressOf()))) {
+    SharedShellGpuHandles sg;
+    if (!AcquireSharedShellGpu(sg)) {
         return false;
     }
-    if (FAILED(m_gfx->d2dFactory->CreateDevice(m_gfx->dxgiDevice.Get(), &m_gfx->d2dDevice))) return false;
+    m_gfx->d3dDevice = sg.d3dDevice;
+    m_gfx->dxgiDevice = sg.dxgiDevice;
+    m_gfx->dxgiFactory = sg.dxgiFactory;
+    m_gfx->d2dFactory = sg.d2dFactory;
+    m_gfx->d2dDevice = sg.d2dDevice;
+    m_gfx->dcompDevice = sg.dcompDevice;
     if (FAILED(m_gfx->d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &m_gfx->d2dCtx))) return false;
-
-    if (FAILED(DCompositionCreateDevice(m_gfx->dxgiDevice.Get(), IID_PPV_ARGS(&m_gfx->dcompDevice)))) return false;
     if (FAILED(m_gfx->dcompDevice->CreateTargetForHwnd(m_hwnd, TRUE, &m_gfx->dcompTarget))) return false;
     if (FAILED(m_gfx->dcompDevice->CreateVisual(&m_gfx->dcompVisual))) return false;
     if (FAILED(m_gfx->dcompTarget->SetRoot(m_gfx->dcompVisual.Get()))) return false;
@@ -3446,6 +3434,7 @@ void StandaloneDock::Render() {
     HRESULT hr = ctx->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET) {
         DiscardDeviceResources();
+        ResetSharedShellGpu();
         InitDeviceResources();
         return;
     }
@@ -3541,7 +3530,7 @@ void StandaloneDock::RenderTooltip() {
         m_gfx->tooltipBgBrush.Reset();
         m_gfx->tooltipDcRt.Reset();
         D2D1_RENDER_TARGET_PROPERTIES rtp = D2D1::RenderTargetProperties(
-            D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1_RENDER_TARGET_TYPE_SOFTWARE,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
             96.0f * m_dpiScale, 96.0f * m_dpiScale);
         if (FAILED(m_gfx->d2dFactory->CreateDCRenderTarget(&rtp, &m_gfx->tooltipDcRt)) || !m_gfx->tooltipDcRt) {

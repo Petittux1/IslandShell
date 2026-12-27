@@ -15,6 +15,7 @@
 #include "standalone_dock.h"
 #include "shell_host.h"
 #include "window_animator.h"
+#include "shared_shell_gpu.h"
 
 namespace {
 
@@ -308,6 +309,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     shell.Stop();
     g_activeShell = nullptr;
     StandaloneIslandUninit();
+    ResetSharedShellGpu();
 
     if (hCtrl) DestroyWindow(hCtrl);
     WhShim_Shutdown();
