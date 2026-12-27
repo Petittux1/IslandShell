@@ -218,8 +218,11 @@ try {
         }
     }
 
-    $srcIcons = Join-Path $root 'assets\icons\macos'
-    if (Test-Path $srcIcons) {
+    $srcIcons = @(
+        (Join-Path $root 'assets\icons\macos'),
+        (Join-Path $root 'icons\macos')
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($srcIcons) {
         $dstIcons = Join-Path $installDir 'icons\macos'
         New-Item -ItemType Directory -Path $dstIcons -Force | Out-Null
         Copy-Item -Path (Join-Path $srcIcons '*') -Destination $dstIcons -Recurse -Force
