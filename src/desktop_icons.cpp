@@ -1330,13 +1330,28 @@ void DesktopIcons::CopyPathToClipboard(const std::vector<int>& indices) {
 
 void DesktopIcons::ShowRecycleBinMenu(POINT screenPt) {
     const maci18n::UiLang lang = maci18n::GetUiLang();
+    auto makeIconItem = [](int id, PCWSTR label, WCHAR glyph,
+                           PCWSTR shortcut = L"", bool enabled = true,
+                           bool checked = false, bool isDefault = false,
+                           bool isDanger = false) {
+        macui::GlassMenuItem it{};
+        it.id = id;
+        it.label = label;
+        it.shortcut = shortcut;
+        it.enabled = enabled;
+        it.checked = checked;
+        it.isDefault = isDefault;
+        it.isDanger = isDanger;
+        it.iconGlyph = glyph;
+        return it;
+    };
     std::vector<macui::GlassMenuItem> items;
-    items.push_back({1, maci18n::Pick(
+    items.push_back(makeIconItem(1, maci18n::Pick(
         lang, L"Open Recycle Bin", L"Ouvrir la Corbeille", L"\u6253\u5f00\u56de\u6536\u7ad9"),
-        L"", false, true, false, true, false});
-    items.push_back({2, maci18n::Pick(
+        L'\uE8E5', L"", true, false, true, false));
+    items.push_back(makeIconItem(2, maci18n::Pick(
         lang, L"Empty Recycle Bin", L"Vider la Corbeille", L"\u6e05\u7a7a\u56de\u6536\u7ad9"),
-        L"", false, true, false, false, true});
+        L'\uE74D', L"", true, false, false, true));
 
     int cmd = macui::ShowMacGlassMenu(m_parent, screenPt, items);
     if (cmd == 1) {
@@ -1390,68 +1405,85 @@ void DesktopIcons::ShowItemContextMenu(const std::vector<int>& indices, POINT sc
         }
     }
 
+    auto makeIconItem = [](int id, PCWSTR label, WCHAR glyph,
+                           PCWSTR shortcut = L"", bool enabled = true,
+                           bool checked = false, bool isDefault = false,
+                           bool isDanger = false) {
+        macui::GlassMenuItem it{};
+        it.id = id;
+        it.label = label;
+        it.shortcut = shortcut;
+        it.enabled = enabled;
+        it.checked = checked;
+        it.isDefault = isDefault;
+        it.isDanger = isDanger;
+        it.iconGlyph = glyph;
+        return it;
+    };
+
     const maci18n::UiLang lang = maci18n::GetUiLang();
     std::vector<macui::GlassMenuItem> items;
-    items.push_back({kCmdOpen, maci18n::Pick(
-        lang, L"Open", L"Ouvrir", L"\u6253\u5f00"), L"", false, true, false, true, false});
+    items.push_back(makeIconItem(kCmdOpen, maci18n::Pick(
+        lang, L"Open", L"Ouvrir", L"\u6253\u5f00"), L'\uE8E5', L"", true, false, true, false));
     if (single && IsExecutableItem(lead)) {
-        items.push_back({kCmdAdmin, maci18n::Pick(
+        items.push_back(makeIconItem(kCmdAdmin, maci18n::Pick(
             lang,
             L"Run as administrator",
             L"Ex\u00e9cuter en tant qu'administrateur",
-            L"\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u8fd0\u884c")});
+            L"\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u8fd0\u884c"), L'\uE83D'));
     }
     if (single && !lead.isRecycleBin) {
-        items.push_back({kCmdOpenLocation, maci18n::Pick(
+        items.push_back(makeIconItem(kCmdOpenLocation, maci18n::Pick(
             lang,
             L"Open file location",
             L"Ouvrir l'emplacement du fichier",
-            L"\u6253\u5f00\u6587\u4ef6\u4f4d\u7f6e")});
+            L"\u6253\u5f00\u6587\u4ef6\u4f4d\u7f6e"), L'\uED25'));
         if (!lead.isFolder && shellact::IsWallpaperImageFile(lead.fullPath)) {
-            items.push_back({kCmdSetWallpaper, maci18n::Pick(
+            items.push_back(makeIconItem(kCmdSetWallpaper, maci18n::Pick(
                 lang,
                 L"Set as desktop background",
                 L"D\u00e9finir en tant qu'arri\u00e8re-plan du Bureau",
-                L"\u8bbe\u7f6e\u4e3a\u684c\u9762\u80cc\u666f")});
+                L"\u8bbe\u7f6e\u4e3a\u684c\u9762\u80cc\u666f"), L'\uEB9F'));
         }
     }
     items.push_back({0, L"", L"", true});
-    items.push_back({kCmdCut, maci18n::Pick(lang, L"Cut", L"Couper", L"\u526a\u5207"), L"Ctrl+X"});
-    items.push_back({kCmdCopy, maci18n::Pick(lang, L"Copy", L"Copier", L"\u590d\u5236"), L"Ctrl+C"});
-    items.push_back({kCmdCopyPath, maci18n::Pick(
-        lang, L"Copy as path", L"Copier en tant que chemin", L"\u590d\u5236\u6587\u4ef6\u8def\u5f84")});
+    items.push_back(makeIconItem(kCmdCut, maci18n::Pick(lang, L"Cut", L"Couper", L"\u526a\u5207"), L'\uE8C6', L"Ctrl+X"));
+    items.push_back(makeIconItem(kCmdCopy, maci18n::Pick(lang, L"Copy", L"Copier", L"\u590d\u5236"), L'\uE8C8', L"Ctrl+C"));
+    items.push_back(makeIconItem(kCmdCopyPath, maci18n::Pick(
+        lang, L"Copy as path", L"Copier en tant que chemin", L"\u590d\u5236\u6587\u4ef6\u8def\u5f84"), L'\uE71B'));
     const bool hasXiaomi = !selectedPaths.empty() && shellact::IsXiaomiShareAvailable();
     const bool hasDefender = !selectedPaths.empty() && shellact::IsMicrosoftDefenderScanAvailable();
     if (hasXiaomi || hasDefender) {
         items.push_back({0, L"", L"", true});
         if (hasXiaomi) {
-            items.push_back({kCmdXiaomiShare, maci18n::Pick(
+            items.push_back(makeIconItem(kCmdXiaomiShare, maci18n::Pick(
                 lang,
                 L"Send with Xiaomi Share",
                 L"Envoyer avec Xiaomi Share",
-                L"\u4f7f\u7528\u5c0f\u7c73\u4e92\u4f20\u53d1\u9001")});
+                L"\u4f7f\u7528\u5c0f\u7c73\u4e92\u4f20\u53d1\u9001"), L'\uE72D'));
         }
         if (hasDefender) {
-            items.push_back({kCmdDefenderScan, maci18n::Pick(
+            items.push_back(makeIconItem(kCmdDefenderScan, maci18n::Pick(
                 lang,
                 L"Scan with Microsoft Defender\u2026",
                 L"Analyser avec Microsoft Defender\u2026",
-                L"\u4f7f\u7528 Microsoft Defender \u626b\u63cf\u2026")});
+                L"\u4f7f\u7528 Microsoft Defender \u626b\u63cf\u2026"), L'\uEA18'));
         }
     }
     items.push_back({0, L"", L"", true});
     if (single && !lead.isRecycleBin) {
-        items.push_back({kCmdRename, maci18n::Pick(
-            lang, L"Rename", L"Renommer", L"\u91cd\u547d\u540d"), L"F2"});
+        items.push_back(makeIconItem(kCmdRename, maci18n::Pick(
+            lang, L"Rename", L"Renommer", L"\u91cd\u547d\u540d"), L'\uE8AC', L"F2"));
     }
-    items.push_back({kCmdDelete,
+    items.push_back(makeIconItem(kCmdDelete,
                      maci18n::Pick(lang, L"Delete", L"Supprimer", L"\u5220\u9664"),
+                     L'\uE74D',
                      maci18n::Pick(lang, L"Del", L"Suppr", L"Del"),
-                     false, true, false, false, true});
+                     true, false, false, true));
     if (single && !lead.isRecycleBin) {
         items.push_back({0, L"", L"", true});
-        items.push_back({kCmdProperties, maci18n::Pick(
-            lang, L"Properties", L"Propri\u00e9t\u00e9s", L"\u5c5e\u6027")});
+        items.push_back(makeIconItem(kCmdProperties, maci18n::Pick(
+            lang, L"Properties", L"Propri\u00e9t\u00e9s", L"\u5c5e\u6027"), L'\uE946'));
     }
 
     int cmd = macui::ShowMacGlassMenu(m_parent, screenPt, items);
@@ -1594,30 +1626,46 @@ void DesktopIcons::ShowBackgroundMenu(POINT screenPt) {
         kCmdPersonalize = 9,
     };
 
+    auto makeIconItem = [](int id, PCWSTR label, WCHAR glyph,
+                           PCWSTR shortcut = L"", bool enabled = true,
+                           bool checked = false, bool isDefault = false,
+                           bool isDanger = false) {
+        macui::GlassMenuItem it{};
+        it.id = id;
+        it.label = label;
+        it.shortcut = shortcut;
+        it.enabled = enabled;
+        it.checked = checked;
+        it.isDefault = isDefault;
+        it.isDanger = isDanger;
+        it.iconGlyph = glyph;
+        return it;
+    };
+
     const maci18n::UiLang lang = maci18n::GetUiLang();
     std::vector<macui::GlassMenuItem> items;
-    items.push_back({kCmdRefresh, maci18n::Pick(lang, L"Refresh", L"Actualiser", L"\u5237\u65b0"), L"F5"});
-    items.push_back({kCmdPaste, maci18n::Pick(lang, L"Paste", L"Coller", L"\u7c98\u8d34"), L"Ctrl+V", false, ClipboardHasFiles()});
-    items.push_back({kCmdPasteShortcut, maci18n::Pick(
+    items.push_back(makeIconItem(kCmdRefresh, maci18n::Pick(lang, L"Refresh", L"Actualiser", L"\u5237\u65b0"), L'\uE72C', L"F5"));
+    items.push_back(makeIconItem(kCmdPaste, maci18n::Pick(lang, L"Paste", L"Coller", L"\u7c98\u8d34"), L'\uE77F', L"Ctrl+V", ClipboardHasFiles()));
+    items.push_back(makeIconItem(kCmdPasteShortcut, maci18n::Pick(
         lang, L"Paste shortcut", L"Coller le raccourci", L"\u7c98\u8d34\u5feb\u6377\u65b9\u5f0f"),
-        L"", false, shellact::CanPasteShortcutFromClipboard(m_parent)});
+        L'\uE71B', L"", shellact::CanPasteShortcutFromClipboard(m_parent)));
     items.push_back({0, L"", L"", true});
-    items.push_back({kCmdNewFolder, maci18n::Pick(lang, L"New folder", L"Nouveau dossier", L"\u65b0\u5efa\u6587\u4ef6\u5939")});
-    items.push_back({kCmdNewText, maci18n::Pick(lang, L"New text document", L"Nouveau document texte", L"\u65b0\u5efa\u6587\u672c\u6587\u6863")});
+    items.push_back(makeIconItem(kCmdNewFolder, maci18n::Pick(lang, L"New folder", L"Nouveau dossier", L"\u65b0\u5efa\u6587\u4ef6\u5939"), L'\uE8F4'));
+    items.push_back(makeIconItem(kCmdNewText, maci18n::Pick(lang, L"New text document", L"Nouveau document texte", L"\u65b0\u5efa\u6587\u672c\u6587\u6863"), L'\uE8A5'));
     items.push_back({0, L"", L"", true});
-    items.push_back({kCmdToggleIcons, maci18n::Pick(
-        lang, L"Show desktop icons", L"Afficher les ic\u00f4nes du bureau", L"\u663e\u793a\u684c\u9762\u56fe\u6807"), L"", false, true, !m_iconsHidden});
-    items.push_back({kCmdToggleSnap, maci18n::Pick(
-        lang, L"Align icons to grid", L"Aligner sur la grille", L"\u5c06\u56fe\u6807\u4e0e\u7f51\u683c\u5bf9\u9f50"), L"", false, true, m_snapToGrid});
-    items.push_back({kCmdResetGrid, maci18n::Pick(
-        lang, L"Auto arrange icons", L"R\u00e9organiser les ic\u00f4nes automatiquement", L"\u81ea\u52a8\u6392\u5217\u684c\u9762\u56fe\u6807")});
+    items.push_back(makeIconItem(kCmdToggleIcons, maci18n::Pick(
+        lang, L"Show desktop icons", L"Afficher les ic\u00f4nes du bureau", L"\u663e\u793a\u684c\u9762\u56fe\u6807"), L'\uE890', L"", true, !m_iconsHidden));
+    items.push_back(makeIconItem(kCmdToggleSnap, maci18n::Pick(
+        lang, L"Align icons to grid", L"Aligner sur la grille", L"\u5c06\u56fe\u6807\u4e0e\u7f51\u683c\u5bf9\u9f50"), L'\uF0E2', L"", true, m_snapToGrid));
+    items.push_back(makeIconItem(kCmdResetGrid, maci18n::Pick(
+        lang, L"Auto arrange icons", L"R\u00e9organiser les ic\u00f4nes automatiquement", L"\u81ea\u52a8\u6392\u5217\u684c\u9762\u56fe\u6807"), L'\uE8CB'));
     items.push_back({0, L"", L"", true});
-    items.push_back({kCmdOpenDesktopFolder, maci18n::Pick(
-        lang, L"Open Desktop folder", L"Ouvrir le dossier Bureau", L"\u6253\u5f00\u684c\u9762\u6587\u4ef6\u5939")});
-    items.push_back({kCmdDisplaySettings, maci18n::Pick(
-        lang, L"Display settings", L"Param\u00e8tres d'affichage", L"\u663e\u793a\u8bbe\u7f6e")});
-    items.push_back({kCmdPersonalize, maci18n::Pick(
-        lang, L"Personalize", L"Personnaliser", L"\u4e2a\u6027\u5316")});
+    items.push_back(makeIconItem(kCmdOpenDesktopFolder, maci18n::Pick(
+        lang, L"Open Desktop folder", L"Ouvrir le dossier Bureau", L"\u6253\u5f00\u684c\u9762\u6587\u4ef6\u5939"), L'\uE8B7'));
+    items.push_back(makeIconItem(kCmdDisplaySettings, maci18n::Pick(
+        lang, L"Display settings", L"Param\u00e8tres d'affichage", L"\u663e\u793a\u8bbe\u7f6e"), L'\uE7F4'));
+    items.push_back(makeIconItem(kCmdPersonalize, maci18n::Pick(
+        lang, L"Personalize", L"Personnaliser", L"\u4e2a\u6027\u5316"), L'\uE790'));
 
     int cmd = macui::ShowMacGlassMenu(m_parent, screenPt, items);
 

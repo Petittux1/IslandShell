@@ -248,6 +248,10 @@ void PhotosViewControl::SetBounds(int x, int y, int w, int h) {
 
 void PhotosViewControl::SetVisible(bool visible) {
     if (!m_hwnd) return;
+    if (!visible) {
+        m_autoScroll.Stop(m_hwnd);
+        StopScrollTimer();
+    }
     ShowWindow(m_hwnd, visible ? SW_SHOW : SW_HIDE);
     if (visible) InvalidateRect(m_hwnd, nullptr, FALSE);
 }
@@ -343,6 +347,8 @@ void PhotosViewControl::SetItems(const std::vector<FinderItem>& allItems,
     });
 
     if (resetScroll) {
+        m_autoScroll.Stop(m_hwnd);
+        StopScrollTimer();
         m_scrollY = 0.0f;
         m_targetScrollY = 0.0f;
     }
@@ -965,6 +971,7 @@ void PhotosViewControl::Paint(HDC targetDc) {
                 }
             }
         }
+        m_autoScroll.DrawIndicator(rt, br.Get(), macui::GetEffectiveAccentRgb(m_theme));
     }
 
     bool ok = false;
@@ -1080,6 +1087,7 @@ LRESULT PhotosViewControl::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_ERASEBKGND:
             return 1;
         case WM_DESTROY:
+            m_autoScroll.Stop(m_hwnd);
             StopScrollTimer();
             m_scrollPacer.Shutdown();
             return 0;
@@ -1097,6 +1105,11 @@ LRESULT PhotosViewControl::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         case WM_MOUSEWHEEL: {
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                Paint();
+            }
             int delta = GET_WHEEL_DELTA_WPARAM(wParam);
             if ((GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) != 0) {
                 AdjustColumns(delta);
@@ -1117,6 +1130,61 @@ LRESULT PhotosViewControl::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
         }
+        case WM_MBUTTONDOWN: {
+            SetFocus(m_hwnd);
+            if (m_cb.onFocusAcquired) m_cb.onFocusAcquired();
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                Paint();
+                return 0;
+            }
+            RECT rc{};
+            GetClientRect(m_hwnd, &rc);
+            float vh = macui::PxToDip(rc.bottom - rc.top, m_dpiScale);
+            float maxScroll = std::max(0.0f, m_contentH - vh);
+            float dx = macui::PxToDip(GET_X_LPARAM(lParam), m_dpiScale);
+            float dy = macui::PxToDip(GET_Y_LPARAM(lParam), m_dpiScale);
+            if (m_autoScroll.Begin(m_hwnd, dx, dy, maxScroll)) {
+                m_scrollingActive = true;
+                StartScrollTimer();
+                Paint();
+            }
+            return 0;
+        }
+        case WM_MBUTTONUP: {
+            if (m_autoScroll.OnMiddleUp(m_hwnd)) {
+                StopScrollTimer();
+                SetTimer(m_hwnd, kScrubHideTimerId, 700, nullptr);
+                Paint();
+            }
+            return 0;
+        }
+        case WM_RBUTTONDOWN: {
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                Paint();
+                return 0;
+            }
+            break;
+        }
+        case WM_KILLFOCUS: {
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                Paint();
+            }
+            break;
+        }
+        case WM_CAPTURECHANGED: {
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            }
+            break;
+        }
         case WM_APP_PV_SCROLL_TICK: {
             if (!m_scrollTimerRunning) {
                 m_scrollPacer.AckTick();
@@ -1135,6 +1203,15 @@ LRESULT PhotosViewControl::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             GetClientRect(m_hwnd, &rc);
             float vh = macui::PxToDip(rc.bottom - rc.top, m_dpiScale);
             float maxScroll = std::max(0.0f, m_contentH - vh);
+            if (m_autoScroll.active) {
+                if (m_autoScroll.Step(m_hwnd, m_dpiScale, dtSec, m_scrollY, m_targetScrollY, maxScroll)) {
+                    m_scrollingActive = true;
+                    SetTimer(m_hwnd, kScrubHideTimerId, 950, nullptr);
+                }
+                Paint();
+                m_scrollPacer.AckTick();
+                return 0;
+            }
             float diff = m_targetScrollY - m_scrollY;
             if (std::fabs(diff) <= 0.35f) {
                 m_scrollY = m_targetScrollY;
@@ -1174,6 +1251,12 @@ LRESULT PhotosViewControl::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
         case WM_LBUTTONDOWN: {
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                Paint();
+                return 0;
+            }
             SetFocus(m_hwnd);
             if (m_cb.onFocusAcquired) m_cb.onFocusAcquired();
             float dx = macui::PxToDip(GET_X_LPARAM(lParam), m_dpiScale);
@@ -1280,6 +1363,10 @@ LRESULT PhotosViewControl::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         case WM_MOUSEMOVE: {
+            if (m_autoScroll.active) {
+                m_autoScroll.UpdateCursor(m_hwnd, m_dpiScale);
+                return 0;
+            }
             float dx = macui::PxToDip(GET_X_LPARAM(lParam), m_dpiScale);
             float dy = macui::PxToDip(GET_Y_LPARAM(lParam), m_dpiScale);
             RECT rc{};
@@ -1335,6 +1422,12 @@ LRESULT PhotosViewControl::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
         case WM_KEYDOWN: {
+            if (wParam == VK_ESCAPE && m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                Paint();
+                return 0;
+            }
             if (wParam == VK_SPACE) {
                 if (m_cb.onRequestQuickLook) m_cb.onRequestQuickLook();
                 return 0;

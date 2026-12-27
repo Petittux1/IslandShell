@@ -110,7 +110,11 @@ void FinderListView::SetBounds(int x, int y, int w, int h) {
 
 void FinderListView::SetVisible(bool visible) {
     if (!m_hwnd) return;
-    if (!visible) CancelInlineRename();
+    if (!visible) {
+        CancelInlineRename();
+        m_autoScroll.Stop(m_hwnd);
+        StopScrollTimer();
+    }
     ShowWindow(m_hwnd, visible ? SW_SHOW : SW_HIDE);
     if (visible) {
         m_packIconFailed.clear();
@@ -164,6 +168,7 @@ void FinderListView::SetDataSource(const std::vector<FinderItem>* items,
 
     if (resetScroll) {
         CancelInlineRename();
+        m_autoScroll.Stop(m_hwnd);
         m_scrollY = m_targetScrollY = 0.0f;
         StopScrollTimer();
         m_selectedRows.clear();
@@ -1298,6 +1303,7 @@ void FinderListView::Paint(HDC targetDc) {
                     2.25f, 2.25f),
                 br.Get());
         }
+        m_autoScroll.DrawIndicator(rt, br.Get(), macui::GetEffectiveAccentRgb(m_theme));
     }
 
     if (!m_surface.EndAndBlit(hdc)) {
@@ -1331,6 +1337,7 @@ LRESULT FinderListView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_ERASEBKGND:
             return 1;
         case WM_DESTROY:
+            m_autoScroll.Stop(m_hwnd);
             StopScrollTimer();
             m_scrollPacer.Shutdown();
             return 0;
@@ -1377,6 +1384,14 @@ LRESULT FinderListView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             GetClientRect(m_hwnd, &rc);
             float vw = macui::PxToDip(std::max(1, static_cast<int>(rc.right - rc.left)), m_dpiScale);
             float vh = macui::PxToDip(std::max(1, static_cast<int>(rc.bottom - rc.top)), m_dpiScale);
+            if (m_autoScroll.active) {
+                if (m_autoScroll.Step(m_hwnd, m_dpiScale, dtSec, m_scrollY, m_targetScrollY, MaxScrollY(vw, vh))) {
+                    ScheduleVisibleRangeNotify();
+                }
+                Paint();
+                m_scrollPacer.AckTick();
+                return 0;
+            }
             float diff = m_targetScrollY - m_scrollY;
             if (std::fabs(diff) <= 0.35f) {
                 m_scrollY = m_targetScrollY;
@@ -1398,6 +1413,12 @@ LRESULT FinderListView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
         case WM_MOUSEWHEEL: {
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                ScheduleVisibleRangeNotify();
+                Paint();
+            }
             int delta = GET_WHEEL_DELTA_WPARAM(wParam);
             if ((GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) != 0) {
                 if (m_cb.onAdjustZoom) m_cb.onAdjustZoom(delta);
@@ -1431,7 +1452,61 @@ LRESULT FinderListView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             else DragFinish(hDrop);
             return 0;
         }
+        case WM_MBUTTONDOWN: {
+            CancelInlineRename();
+            SetFocus(m_hwnd);
+            if (m_cb.onFocusAcquired) m_cb.onFocusAcquired();
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                ScheduleVisibleRangeNotify();
+                Paint();
+                return 0;
+            }
+            RECT rc{};
+            GetClientRect(m_hwnd, &rc);
+            float vw = macui::PxToDip(std::max(1, static_cast<int>(rc.right - rc.left)), m_dpiScale);
+            float vh = macui::PxToDip(std::max(1, static_cast<int>(rc.bottom - rc.top)), m_dpiScale);
+            float dipX = macui::PxToDip(GET_X_LPARAM(lParam), m_dpiScale);
+            float dipY = macui::PxToDip(GET_Y_LPARAM(lParam), m_dpiScale);
+            if (m_autoScroll.Begin(m_hwnd, dipX, dipY, MaxScrollY(vw, vh))) {
+                StartScrollTimer();
+                Paint();
+            }
+            return 0;
+        }
+        case WM_MBUTTONUP: {
+            if (m_autoScroll.OnMiddleUp(m_hwnd)) {
+                StopScrollTimer();
+                ScheduleVisibleRangeNotify();
+                Paint();
+            }
+            return 0;
+        }
+        case WM_RBUTTONDOWN: {
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                ScheduleVisibleRangeNotify();
+                Paint();
+                return 0;
+            }
+            break;
+        }
+        case WM_KILLFOCUS: {
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                ScheduleVisibleRangeNotify();
+                Paint();
+            }
+            break;
+        }
         case WM_MOUSEMOVE: {
+            if (m_autoScroll.active) {
+                m_autoScroll.UpdateCursor(m_hwnd, m_dpiScale);
+                return 0;
+            }
             if (!m_trackingMouse) {
                 TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, m_hwnd, 0};
                 TrackMouseEvent(&tme);
@@ -1518,6 +1593,13 @@ LRESULT FinderListView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
         case WM_LBUTTONDOWN: {
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                ScheduleVisibleRangeNotify();
+                Paint();
+                return 0;
+            }
             if (m_renameEdit) CommitInlineRename();
             SetFocus(m_hwnd);
             if (m_cb.onFocusAcquired) m_cb.onFocusAcquired();
@@ -1640,6 +1722,12 @@ LRESULT FinderListView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
         case WM_CAPTURECHANGED:
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                ScheduleVisibleRangeNotify();
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            }
             m_resizeCol = -1;
             m_dragCandidate = false;
             m_dragCollapseOnUp = false;
@@ -1701,6 +1789,13 @@ LRESULT FinderListView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         case WM_KEYDOWN: {
+            if (wParam == VK_ESCAPE && m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                ScheduleVisibleRangeNotify();
+                Paint();
+                return 0;
+            }
             if (m_renameEdit) return 0;
             const int count = ItemCount();
             if (count == 0) return 0;

@@ -177,7 +177,7 @@ if ($Target -eq 'all' -or $Target -eq 'finder') {
 
 if ($Target -eq 'all' -or $Target -eq 'monitor') {
     $monObjs = Compile-CppUnits @(
-        'monitor\perf_sampler.cpp', 'monitor\monitor_window.cpp', 'monitor\main_monitor.cpp', 'mac_d2d_table.cpp', 'mac_gradient_theme.cpp', 'run_dialog.cpp'
+        'monitor\perf_sampler.cpp', 'monitor\monitor_window.cpp', 'monitor\main_monitor.cpp', 'mac_d2d_table.cpp', 'mac_glass_menu.cpp', 'mac_gradient_theme.cpp', 'run_dialog.cpp'
     ) 'monitor_objs'
 
     $monDefault = Join-Path $buildDir 'MacActivityMonitor.exe'

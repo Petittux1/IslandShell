@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../mac_autoscroll.h"
 #include "../mac_gradient_theme.h"
 #include "../mac_ui_theme.h"
 
@@ -60,6 +61,13 @@ private:
 
     float m_scrollY = 0.0f;
     float m_contentH = 660.0f;
+    macui::AutoScrollState m_autoScroll;
+    macui::HighResFramePacer m_scrollPacer;
+    bool m_scrollTimerRunning = false;
+    LARGE_INTEGER m_lastScrollQpc{};
+    LARGE_INTEGER m_qpcFreq{};
+    void StartScrollTimer();
+    void StopScrollTimer();
     int m_selectedDot = 0;
     int m_dragMode = 0;  // 0=none, 1=padDot, 2=light, 3=intensity, 4=angle, 5=transparency
     int m_hoverId = 0;

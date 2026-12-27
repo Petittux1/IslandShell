@@ -1,4 +1,5 @@
 ﻿#include "monitor_window.h"
+#include "../mac_glass_menu.h"
 #include "../mac_i18n.h"
 #include "../mac_ui_theme.h"
 
@@ -1368,52 +1369,56 @@ void MacMonitorWindow::ShowProcessContextMenu(POINT screenPt) {
     const ProcessRow* p = SelectedProcess();
     if (!p) return;
 
-    HMENU hMenu = CreatePopupMenu();
-    if (!hMenu) return;
+    auto makeIconItem = [](int id, PCWSTR label, WCHAR glyph,
+                           PCWSTR shortcut = L"", bool enabled = true,
+                           bool checked = false, bool isDefault = false,
+                           bool isDanger = false) {
+        macui::GlassMenuItem it{};
+        it.id = id;
+        it.label = label;
+        it.shortcut = shortcut;
+        it.enabled = enabled;
+        it.checked = checked;
+        it.isDefault = isDefault;
+        it.isDanger = isDanger;
+        it.iconGlyph = glyph;
+        return it;
+    };
 
     const maci18n::UiLang lang = maci18n::GetUiLang();
     const bool canKill = (p->pid > 4);
     const bool hasPath = !p->exePath.empty();
-    AppendMenuW(hMenu, canKill ? MF_STRING : (MF_STRING | MF_GRAYED),
-                kCmdEndTask, maci18n::Pick(
-                    lang,
-                    L"End task (Del)",
-                    L"Fin de t\u00e2che (Suppr)",
-                    L"\u7ed3\u675f\u4efb\u52a1 (Del)"));
-    AppendMenuW(hMenu, canKill ? MF_STRING : (MF_STRING | MF_GRAYED),
-                kCmdEndTree, maci18n::Pick(
-                    lang,
-                    L"End process tree",
-                    L"Terminer l'arborescence",
-                    L"\u7ed3\u675f\u8fdb\u7a0b\u6811"));
-    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(hMenu, hasPath ? MF_STRING : (MF_STRING | MF_GRAYED),
-                kCmdOpenLoc, maci18n::Pick(
-                    lang,
-                    L"Open file location",
-                    L"Ouvrir l'emplacement du fichier",
-                    L"\u6253\u5f00\u6587\u4ef6\u4f4d\u7f6e"));
-    AppendMenuW(hMenu, MF_STRING, kCmdCopyPath, maci18n::Pick(
-                    lang,
-                    L"Copy path",
-                    L"Copier le chemin",
-                    L"\u590d\u5236\u8def\u5f84"));
-    AppendMenuW(hMenu, hasPath ? MF_STRING : (MF_STRING | MF_GRAYED),
-                kCmdRestartAdmin, maci18n::Pick(
-                    lang,
-                    L"Run as administrator",
-                    L"Ex\u00e9cuter en tant qu'administrateur",
-                    L"\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u542f\u52a8"));
-    AppendMenuW(hMenu, hasPath ? MF_STRING : (MF_STRING | MF_GRAYED),
-                kCmdProperties, maci18n::Pick(
-                    lang,
-                    L"Properties",
-                    L"Propri\u00e9t\u00e9s",
-                    L"\u5c5e\u6027"));
+    macui::SetGlassMenuAccentColor(macui::GetEffectiveAccentRgb(m_theme));
 
-    UINT cmd = TrackPopupMenuEx(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
-                                screenPt.x, screenPt.y, m_hwnd, nullptr);
-    DestroyMenu(hMenu);
+    std::vector<macui::GlassMenuItem> items;
+    items.push_back(makeIconItem(
+        kCmdEndTask,
+        maci18n::Pick(lang, L"End task", L"Fin de t\u00e2che", L"\u7ed3\u675f\u4efb\u52a1"),
+        L'\uE711', maci18n::Pick(lang, L"Del", L"Suppr", L"Del"),
+        canKill, false, false, true));
+    items.push_back(makeIconItem(
+        kCmdEndTree,
+        maci18n::Pick(lang, L"End process tree", L"Terminer l'arborescence", L"\u7ed3\u675f\u8fdb\u7a0b\u6811"),
+        L'\uE8BB', L"", canKill, false, false, true));
+    items.push_back({0, L"", L"", true});
+    items.push_back(makeIconItem(
+        kCmdOpenLoc,
+        maci18n::Pick(lang, L"Open file location", L"Ouvrir l'emplacement du fichier", L"\u6253\u5f00\u6587\u4ef6\u4f4d\u7f6e"),
+        L'\uED25', L"", hasPath));
+    items.push_back(makeIconItem(
+        kCmdCopyPath,
+        maci18n::Pick(lang, L"Copy path", L"Copier le chemin", L"\u590d\u5236\u8def\u5f84"),
+        L'\uE71B', L"", true));
+    items.push_back(makeIconItem(
+        kCmdRestartAdmin,
+        maci18n::Pick(lang, L"Run as administrator", L"Ex\u00e9cuter en tant qu'administrateur", L"\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u542f\u52a8"),
+        L'\uE83D', L"", hasPath));
+    items.push_back(makeIconItem(
+        kCmdProperties,
+        maci18n::Pick(lang, L"Properties", L"Propri\u00e9t\u00e9s", L"\u5c5e\u6027"),
+        L'\uE946', L"", hasPath));
+
+    int cmd = macui::ShowMacGlassMenu(m_hwnd, screenPt, items);
 
     switch (cmd) {
         case kCmdEndTask: EndSelectedProcess(false); break;

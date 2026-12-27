@@ -806,6 +806,9 @@ void StandaloneDock::ReloadSettings() {
     bool prevPack = m_cfg.macosIconPack;
     int prevIconTheme = m_cfg.iconTheme;
     LoadSettings();
+    if (m_gfx) {
+        m_gfx->iconCache.erase(L"__sys_recyclebin__");
+    }
     if ((prevSquircle != m_cfg.squircleIcons ||
          prevPack != m_cfg.macosIconPack ||
          prevIconTheme != m_cfg.iconTheme) && m_gfx) {
@@ -3892,85 +3895,103 @@ void StandaloneDock::OnRightClick(int x, int y) {
         kCmdQuit = 6
     };
 
+    auto makeIconItem = [](int id, const std::wstring& label, WCHAR glyph,
+                           PCWSTR shortcut = L"", bool enabled = true,
+                           bool checked = false, bool isDefault = false,
+                           bool isDanger = false) {
+        macui::GlassMenuItem it{};
+        it.id = id;
+        it.label = label;
+        it.shortcut = shortcut;
+        it.enabled = enabled;
+        it.checked = checked;
+        it.isDefault = isDefault;
+        it.isDanger = isDanger;
+        it.iconGlyph = glyph;
+        return it;
+    };
+
     const maci18n::UiLang lang = maci18n::GetUiLang();
     std::vector<macui::GlassMenuItem> items;
     if (idx >= 0 && idx < static_cast<int>(m_items.size()) && !m_items[idx].isStartButton) {
         const auto& item = m_items[idx];
-        items.push_back({kCmdLaunch, item.name, L"", false, true, false, true, false});
+        items.push_back(makeIconItem(kCmdLaunch, item.name, item.isRecycleBin ? L'\uE8E5' : L'\uE8A7',
+                                     L"", true, false, true, false));
         if (item.isRecycleBin) {
-            items.push_back({kCmdEmptyRecycleBin, maci18n::Pick(
+            items.push_back(makeIconItem(kCmdEmptyRecycleBin, maci18n::Pick(
                 lang,
                 L"Empty Recycle Bin",
                 L"Vider la corbeille",
-                L"\u6e05\u7a7a\u56de\u6536\u7ad9"), L"", false, true, false, false, true});
-            items.push_back({kCmdHideSystemShortcut, maci18n::Pick(
+                L"\u6e05\u7a7a\u56de\u6536\u7ad9"), L'\uE74D', L"", true, false, false, true));
+            items.push_back(makeIconItem(kCmdHideSystemShortcut, maci18n::Pick(
                 lang,
                 L"Remove from Dock",
                 L"Retirer du Dock",
-                L"\u4ece\u7a0b\u5e8f\u575e\u79fb\u9664")});
+                L"\u4ece\u7a0b\u5e8f\u575e\u79fb\u9664"), L'\uE738'));
         } else if (item.isSystemShortcut) {
-            items.push_back({kCmdLaunchAdmin, maci18n::Pick(
+            items.push_back(makeIconItem(kCmdLaunchAdmin, maci18n::Pick(
                 lang,
                 L"Run as administrator",
                 L"Ex\u00e9cuter en tant qu'administrateur",
-                L"\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u8fd0\u884c")});
+                L"\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u8fd0\u884c"), L'\uE83D'));
             if (!item.windows.empty()) {
-                items.push_back({kCmdCloseAll, maci18n::Pick(
+                items.push_back(makeIconItem(kCmdCloseAll, maci18n::Pick(
                     lang,
                     L"Close window",
                     L"Fermer la fen\u00eatre",
-                    L"\u5173\u95ed\u7a97\u53e3"), L"", false, true, false, false, true});
+                    L"\u5173\u95ed\u7a97\u53e3"), L'\uE8BB', L"", true, false, false, true));
             }
-            items.push_back({kCmdHideSystemShortcut, maci18n::Pick(
+            items.push_back(makeIconItem(kCmdHideSystemShortcut, maci18n::Pick(
                 lang,
                 L"Remove from Dock",
                 L"Retirer du Dock",
-                L"\u4ece\u7a0b\u5e8f\u575e\u79fb\u9664")});
+                L"\u4ece\u7a0b\u5e8f\u575e\u79fb\u9664"), L'\uE738'));
         } else {
-            items.push_back({kCmdLaunchAdmin, maci18n::Pick(
+            items.push_back(makeIconItem(kCmdLaunchAdmin, maci18n::Pick(
                 lang,
                 L"Run as administrator",
                 L"Ex\u00e9cuter en tant qu'administrateur",
-                L"\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u8fd0\u884c")});
-            items.push_back({kCmdTogglePin, item.isPinned
+                L"\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u8fd0\u884c"), L'\uE83D'));
+            items.push_back(makeIconItem(kCmdTogglePin, item.isPinned
                 ? maci18n::Pick(lang, L"Unpin from Dock", L"D\u00e9tacher du Dock", L"\u4ece\u7a0b\u5e8f\u575e\u53d6\u6d88\u56fa\u5b9a")
-                : maci18n::Pick(lang, L"Pin to Dock", L"\u00c9pingler au Dock", L"\u56fa\u5b9a\u5230\u7a0b\u5e8f\u575e")});
+                : maci18n::Pick(lang, L"Pin to Dock", L"\u00c9pingler au Dock", L"\u56fa\u5b9a\u5230\u7a0b\u5e8f\u575e"),
+                item.isPinned ? L'\uE77A' : L'\uE718'));
             if (!item.windows.empty()) {
-                items.push_back({kCmdCloseAll, maci18n::Pick(
+                items.push_back(makeIconItem(kCmdCloseAll, maci18n::Pick(
                     lang,
                     L"Close window",
                     L"Fermer la fen\u00eatre",
-                    L"\u5173\u95ed\u7a97\u53e3"), L"", false, true, false, false, true});
+                    L"\u5173\u95ed\u7a97\u53e3"), L'\uE8BB', L"", true, false, false, true));
             }
         }
         items.push_back({0, L"", L"", true});
     }
-    items.push_back({kCmdAutoHide, maci18n::Pick(
+    items.push_back(makeIconItem(kCmdAutoHide, maci18n::Pick(
         lang,
         L"Auto-hide Dock",
         L"Masquer automatiquement le Dock",
-        L"\u81ea\u52a8\u9690\u85cf\u7a0b\u5e8f\u575e"), L"", false, true, m_cfg.autoHide});
-    items.push_back({kCmdLockDock, maci18n::Pick(
+        L"\u81ea\u52a8\u9690\u85cf\u7a0b\u5e8f\u575e"), L'\uED1A', L"", true, m_cfg.autoHide));
+    items.push_back(makeIconItem(kCmdLockDock, maci18n::Pick(
         lang,
         L"Lock Dock",
         L"Verrouiller le Dock",
-        L"\u9501\u5b9a\u7a0b\u5e8f\u575e"), L"", false, true, m_cfg.locked});
-    items.push_back({kCmdSquircleIcons, maci18n::Pick(
+        L"\u9501\u5b9a\u7a0b\u5e8f\u575e"), L'\uE72E', L"", true, m_cfg.locked));
+    items.push_back(makeIconItem(kCmdSquircleIcons, maci18n::Pick(
         lang,
         L"macOS Squircle Icons",
         L"Ic\u00f4nes Squircle macOS",
-        L"macOS \u5706\u89d2\u56fe\u6807"), L"", false, true, m_cfg.squircleIcons});
-    items.push_back({kCmdReload, maci18n::Pick(
+        L"macOS \u5706\u89d2\u56fe\u6807"), L'\uE80A', L"", true, m_cfg.squircleIcons));
+    items.push_back(makeIconItem(kCmdReload, maci18n::Pick(
         lang,
         L"Reload settings",
         L"Recharger les param\u00e8tres",
-        L"\u91cd\u65b0\u52a0\u8f7d\u8bbe\u7f6e")});
+        L"\u91cd\u65b0\u52a0\u8f7d\u8bbe\u7f6e"), L'\uE72C'));
     items.push_back({0, L"", L"", true});
-    items.push_back({kCmdQuit, maci18n::Pick(
+    items.push_back(makeIconItem(kCmdQuit, maci18n::Pick(
         lang,
         L"Quit MacIslandDock",
         L"Quitter MacIslandDock",
-        L"\u9000\u51fa MacIslandDock"), L"", false, true, false, false, true});
+        L"\u9000\u51fa MacIslandDock"), L'\uE7E8', L"", true, false, false, true));
 
     POINT pt{x, y};
     ClientToScreen(m_hwnd, &pt);
@@ -4070,13 +4091,18 @@ void StandaloneDock::OnRightClick(int x, int y) {
             StartAnimTimer();
             UpdateGeometryAndRender(false);
             break;
-        case kCmdEmptyRecycleBin:
-            SHEmptyRecycleBinW(m_hwnd, nullptr, 0);
-            if (m_gfx) {
-                m_gfx->iconCache.erase(L"__sys_recyclebin__");
-            }
-            UpdateGeometryAndRender(true);
+        case kCmdEmptyRecycleBin: {
+            HWND hwnd = m_hwnd;
+            std::thread([hwnd]() {
+                CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+                SHEmptyRecycleBinW(nullptr, nullptr, 0);
+                if (hwnd && IsWindow(hwnd)) {
+                    PostMessageW(hwnd, WM_APP_DOCK_RELOAD, 0, 0);
+                }
+                CoUninitialize();
+            }).detach();
             break;
+        }
         case kCmdHideSystemShortcut:
             if (idx >= 0 && idx < static_cast<int>(m_items.size())) {
                 const auto& key = m_items[idx].key;

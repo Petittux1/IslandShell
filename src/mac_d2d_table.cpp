@@ -82,6 +82,10 @@ void D2DTableView::SetBounds(int x, int y, int w, int h) {
 
 void D2DTableView::SetVisible(bool visible) {
     if (!m_hwnd) return;
+    if (!visible) {
+        m_autoScroll.Stop(m_hwnd);
+        StopScrollTimer();
+    }
     ShowWindow(m_hwnd, visible ? SW_SHOW : SW_HIDE);
     if (visible) {
         RECT rc{};
@@ -151,6 +155,7 @@ void D2DTableView::RefreshData(bool resetScroll) {
     const int count = m_cb.getRowCount ? m_cb.getRowCount() : 0;
     if (m_selectedRow >= count) m_selectedRow = (count > 0) ? (count - 1) : -1;
     if (resetScroll) {
+        m_autoScroll.Stop(m_hwnd);
         m_scrollY = m_targetScrollY = 0.0f;
         StopScrollTimer();
     } else {
@@ -558,6 +563,7 @@ void D2DTableView::Paint(HDC targetDc) {
                     2.25f, 2.25f),
                 br.Get());
         }
+        m_autoScroll.DrawIndicator(rt, br.Get(), GetEffectiveAccentRgb(m_theme));
     }
 
     if (!m_surface.EndAndBlit(hdc)) {
@@ -585,6 +591,7 @@ LRESULT D2DTableView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_ERASEBKGND:
             return 1;
         case WM_DESTROY:
+            m_autoScroll.Stop(m_hwnd);
             StopScrollTimer();
             m_scrollPacer.Shutdown();
             return 0;
@@ -620,6 +627,12 @@ LRESULT D2DTableView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             RECT rc{};
             GetClientRect(m_hwnd, &rc);
             float viewH = PxToDip(std::max(1, static_cast<int>(rc.bottom - rc.top)), m_dpiScale);
+            if (m_autoScroll.active) {
+                m_autoScroll.Step(m_hwnd, m_dpiScale, dtSec, m_scrollY, m_targetScrollY, MaxScrollY(viewH));
+                Paint();
+                m_scrollPacer.AckTick();
+                return 0;
+            }
             float diff = m_targetScrollY - m_scrollY;
             if (std::fabs(diff) <= 0.35f) {
                 m_scrollY = m_targetScrollY;
@@ -634,6 +647,11 @@ LRESULT D2DTableView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         case WM_MOUSEWHEEL: {
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                if (m_onDragEnd) m_onDragEnd();
+            }
             RECT rc{};
             GetClientRect(m_hwnd, &rc);
             float viewH = PxToDip(std::max(1, static_cast<int>(rc.bottom - rc.top)), m_dpiScale);
@@ -652,7 +670,59 @@ LRESULT D2DTableView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
         }
+        case WM_MBUTTONDOWN: {
+            SetFocus(m_hwnd);
+            if (m_cb.onFocusAcquired) m_cb.onFocusAcquired();
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                Paint();
+                if (m_onDragEnd) m_onDragEnd();
+                return 0;
+            }
+            RECT rc{};
+            GetClientRect(m_hwnd, &rc);
+            float viewH = PxToDip(std::max(1, static_cast<int>(rc.bottom - rc.top)), m_dpiScale);
+            float dipX = PxToDip(GET_X_LPARAM(lParam), m_dpiScale);
+            float dipY = PxToDip(GET_Y_LPARAM(lParam), m_dpiScale);
+            if (m_autoScroll.Begin(m_hwnd, dipX, dipY, MaxScrollY(viewH))) {
+                StartScrollTimer();
+                Paint();
+            }
+            return 0;
+        }
+        case WM_MBUTTONUP: {
+            if (m_autoScroll.OnMiddleUp(m_hwnd)) {
+                StopScrollTimer();
+                Paint();
+                if (m_onDragEnd) m_onDragEnd();
+            }
+            return 0;
+        }
+        case WM_RBUTTONDOWN: {
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                Paint();
+                if (m_onDragEnd) m_onDragEnd();
+                return 0;
+            }
+            break;
+        }
+        case WM_KILLFOCUS: {
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                Paint();
+                if (m_onDragEnd) m_onDragEnd();
+            }
+            break;
+        }
         case WM_MOUSEMOVE: {
+            if (m_autoScroll.active) {
+                m_autoScroll.UpdateCursor(m_hwnd, m_dpiScale);
+                return 0;
+            }
             if (!m_trackingMouse) {
                 TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, m_hwnd, 0};
                 TrackMouseEvent(&tme);
@@ -721,6 +791,13 @@ LRESULT D2DTableView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
         case WM_LBUTTONDOWN: {
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                Paint();
+                if (m_onDragEnd) m_onDragEnd();
+                return 0;
+            }
             SetFocus(m_hwnd);
             if (m_cb.onFocusAcquired) m_cb.onFocusAcquired();
 
@@ -785,6 +862,12 @@ LRESULT D2DTableView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
         case WM_CAPTURECHANGED:
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+                if (m_onDragEnd) m_onDragEnd();
+            }
             m_resizeCol = -1;
             if (m_draggingSb) {
                 m_draggingSb = false;
@@ -824,6 +907,13 @@ LRESULT D2DTableView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         case WM_KEYDOWN: {
+            if (wParam == VK_ESCAPE && m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                Paint();
+                if (m_onDragEnd) m_onDragEnd();
+                return 0;
+            }
             const int count = m_cb.getRowCount ? m_cb.getRowCount() : 0;
             if (count > 0) {
                 RECT rc{};

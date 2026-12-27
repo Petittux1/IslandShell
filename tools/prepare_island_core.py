@@ -6048,6 +6048,16 @@ text = replace_exact(
     "Panel_LayerFor_CacheOnGpu"
 )
 
+text = replace_exact(
+    text,
+    f"    if (redraw && m_open > 0) {{{nl}"
+    f"        if (DeferInputDraw()) {{",
+    f"    if (redraw && m_open > 0) {{{nl}"
+    f"        m_snapValid = false;{nl}"
+    f"        if (DeferInputDraw()) {{",
+    "Panel_HandleMessage_InvalidateSnapOnRedraw"
+)
+
 idx = text.find(marker)
 assert idx != -1, "Could not find Windhawk tool-mod launcher block"
 text = text[:idx] + standalone_tail

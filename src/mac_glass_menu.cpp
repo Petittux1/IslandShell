@@ -133,6 +133,7 @@ struct GlassMenuState {
     std::unique_ptr<GlassMenuState> submenu;
     int openSubmenuIdx = -1;
     bool hasAnySubmenu = false;
+    bool hasRightCheck = false;
 
     float dpiScale = 1.0f;
     float dipW = 220.0f;
@@ -355,15 +356,6 @@ struct GlassMenuState {
                         rt->DrawLine(D2D1::Point2F(rx - 1.2f, cy + 3.2f),
                                      D2D1::Point2F(rx + 4.3f, cy - 3.0f), brush.Get(), 1.6f);
                     }
-                } else if (it.checked) {
-                    float cx = 16.0f;
-                    float cy = (ly.top + ly.bottom) * 0.5f;
-                    brush->SetColor(it.enabled ? D2DColor(0xFFFFFF, 0.98f)
-                                               : D2DColor(0x8E95A6, 0.8f));
-                    rt->DrawLine(D2D1::Point2F(cx - 4.0f, cy + 0.2f),
-                                 D2D1::Point2F(cx - 1.2f, cy + 3.2f), brush.Get(), 1.6f);
-                    rt->DrawLine(D2D1::Point2F(cx - 1.2f, cy + 3.2f),
-                                 D2D1::Point2F(cx + 4.3f, cy - 3.0f), brush.Get(), 1.6f);
                 } else if (it.iconGlyph != 0 && sh.fmtIcon) {
                     D2D1_COLOR_F icColor = D2DColor(0xFFFFFF, 0.86f);
                     if (!it.enabled) {
@@ -377,6 +369,25 @@ struct GlassMenuState {
                     D2D1_RECT_F icRect = D2D1::RectF(7.0f, ly.top, kLeftGutter - 2.0f, ly.bottom);
                     rt->DrawText(&it.iconGlyph, 1, sh.fmtIcon.Get(), icRect, brush.Get(),
                                  D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    if (it.checked) {
+                        float rx = dipW - kRightPad - 5.0f;
+                        float cy = (ly.top + ly.bottom) * 0.5f;
+                        brush->SetColor(it.enabled ? D2DColor(0xFFFFFF, 0.98f)
+                                                   : D2DColor(0x8E95A6, 0.8f));
+                        rt->DrawLine(D2D1::Point2F(rx - 4.0f, cy + 0.2f),
+                                     D2D1::Point2F(rx - 1.2f, cy + 3.2f), brush.Get(), 1.6f);
+                        rt->DrawLine(D2D1::Point2F(rx - 1.2f, cy + 3.2f),
+                                     D2D1::Point2F(rx + 4.3f, cy - 3.0f), brush.Get(), 1.6f);
+                    }
+                } else if (it.checked) {
+                    float cx = 16.0f;
+                    float cy = (ly.top + ly.bottom) * 0.5f;
+                    brush->SetColor(it.enabled ? D2DColor(0xFFFFFF, 0.98f)
+                                               : D2DColor(0x8E95A6, 0.8f));
+                    rt->DrawLine(D2D1::Point2F(cx - 4.0f, cy + 0.2f),
+                                 D2D1::Point2F(cx - 1.2f, cy + 3.2f), brush.Get(), 1.6f);
+                    rt->DrawLine(D2D1::Point2F(cx - 1.2f, cy + 3.2f),
+                                 D2D1::Point2F(cx + 4.3f, cy - 3.0f), brush.Get(), 1.6f);
                 }
 
                 D2D1_COLOR_F textColor = D2DColor(0xFFFFFF, 0.98f);
@@ -387,7 +398,7 @@ struct GlassMenuState {
                 }
 
                 float textRight = dipW - kRightPad;
-                if (hasAnySubmenu) {
+                if (hasAnySubmenu || hasRightCheck) {
                     textRight -= 20.0f;
                 }
                 if (hasSub) {
@@ -637,6 +648,7 @@ void MeasureAndLayout(GlassMenuState& state, float dpiScale, const std::vector<G
     state.items = &items;
     state.layout.resize(items.size());
     state.hasAnySubmenu = false;
+    state.hasRightCheck = false;
 
     float curY = kPadY;
     float maxLabelW = 0.0f;
@@ -644,6 +656,7 @@ void MeasureAndLayout(GlassMenuState& state, float dpiScale, const std::vector<G
     for (size_t i = 0; i < items.size(); i++) {
         const auto& it = items[i];
         if (!it.children.empty()) state.hasAnySubmenu = true;
+        if (it.checked && (it.iconGlyph != 0 || it.dotColorRgb != 0)) state.hasRightCheck = true;
         state.layout[i].top = curY;
         if (it.isSeparator) {
             curY += kSepH;
@@ -679,7 +692,7 @@ void MeasureAndLayout(GlassMenuState& state, float dpiScale, const std::vector<G
     }
     curY += kPadY;
 
-    float extraRight = state.hasAnySubmenu ? 20.0f : 0.0f;
+    float extraRight = (state.hasAnySubmenu || state.hasRightCheck) ? 20.0f : 0.0f;
     float contentW = kLeftGutter + maxLabelW +
                      (maxShortcutW > 0.0f ? (kShortcutGap + maxShortcutW) : 12.0f) +
                      extraRight + kRightPad;

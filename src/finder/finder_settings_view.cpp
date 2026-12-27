@@ -14,6 +14,7 @@ namespace finder {
 namespace {
 
 constexpr PCWSTR kSettingsViewClass = L"MacFinder_SettingsView";
+constexpr UINT WM_APP_SET_SCROLL_TICK = WM_APP + 52;
 
 bool PtIn(const D2D1_RECT_F& r, float x, float y) {
     return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
@@ -22,10 +23,29 @@ bool PtIn(const D2D1_RECT_F& r, float x, float y) {
 }  // namespace
 
 FinderSettingsView::~FinderSettingsView() {
+    m_autoScroll.Stop(m_hwnd);
+    StopScrollTimer();
+    m_scrollPacer.Shutdown();
     DiscardD2D();
     if (m_hwnd && IsWindow(m_hwnd)) {
         DestroyWindow(m_hwnd);
         m_hwnd = nullptr;
+    }
+}
+
+void FinderSettingsView::StartScrollTimer() {
+    if (m_hwnd && !m_scrollTimerRunning) {
+        if (m_qpcFreq.QuadPart <= 0) QueryPerformanceFrequency(&m_qpcFreq);
+        QueryPerformanceCounter(&m_lastScrollQpc);
+        m_scrollTimerRunning = true;
+        m_scrollPacer.Start(m_hwnd, WM_APP_SET_SCROLL_TICK);
+    }
+}
+
+void FinderSettingsView::StopScrollTimer() {
+    if (m_scrollTimerRunning) {
+        m_scrollTimerRunning = false;
+        m_scrollPacer.Stop();
     }
 }
 
@@ -67,6 +87,10 @@ void FinderSettingsView::SetBounds(int x, int y, int w, int h) {
 
 void FinderSettingsView::SetVisible(bool visible) {
     if (!m_hwnd) return;
+    if (!visible) {
+        m_autoScroll.Stop(m_hwnd);
+        StopScrollTimer();
+    }
     ShowWindow(m_hwnd, visible ? SW_SHOW : SW_HIDE);
     if (visible) {
         m_theme = macui::LoadGradientTheme();
@@ -652,6 +676,7 @@ void FinderSettingsView::Paint(HDC targetDc) {
             rt->FillRoundedRectangle(D2D1::RoundedRect(
                 D2D1::RectF(viewW - 8.0f, thumbY + 4.0f, viewW - 3.5f, thumbY + thumbH - 4.0f), 2.5f, 2.5f), br.Get());
         }
+        m_autoScroll.DrawIndicator(rt, br.Get(), effAccentRgb);
     }
 
     bool ok = false;
@@ -705,10 +730,41 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_ERASEBKGND:
             return 1;
-        case WM_SIZE:
+        case WM_DESTROY:
+            m_autoScroll.Stop(m_hwnd);
+            StopScrollTimer();
+            m_scrollPacer.Shutdown();
+            return 0;
+        case WM_SIZE: {
             ComputeLayout(macui::PxToDip(LOWORD(lParam), m_dpiScale));
+            float vh = macui::PxToDip(HIWORD(lParam), m_dpiScale);
+            m_scrollY = std::clamp(m_scrollY, 0.0f, std::max(0.0f, m_contentH - vh));
             InvalidateRect(m_hwnd, nullptr, FALSE);
             return 0;
+        }
+        case WM_APP_SET_SCROLL_TICK: {
+            if (!m_scrollTimerRunning || !m_autoScroll.active) {
+                StopScrollTimer();
+                m_scrollPacer.AckTick();
+                return 0;
+            }
+            if (m_qpcFreq.QuadPart <= 0) QueryPerformanceFrequency(&m_qpcFreq);
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            float dtSec = (m_lastScrollQpc.QuadPart > 0 && m_qpcFreq.QuadPart > 0)
+                ? static_cast<float>(now.QuadPart - m_lastScrollQpc.QuadPart) / static_cast<float>(m_qpcFreq.QuadPart)
+                : (1.0f / 60.0f);
+            m_lastScrollQpc = now;
+            dtSec = std::clamp(dtSec, 0.001f, 0.050f);
+            RECT rc{};
+            GetClientRect(m_hwnd, &rc);
+            float vh = macui::PxToDip(rc.bottom - rc.top, m_dpiScale);
+            float target = m_scrollY;
+            m_autoScroll.Step(m_hwnd, m_dpiScale, dtSec, m_scrollY, target, std::max(0.0f, m_contentH - vh));
+            Paint();
+            m_scrollPacer.AckTick();
+            return 0;
+        }
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             HDC hdc = BeginPaint(m_hwnd, &ps);
@@ -717,6 +773,10 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         case WM_MOUSEWHEEL: {
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+            }
             int delta = GET_WHEEL_DELTA_WPARAM(wParam);
             RECT rc{};
             GetClientRect(m_hwnd, &rc);
@@ -725,7 +785,64 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             InvalidateRect(m_hwnd, nullptr, FALSE);
             return 0;
         }
+        case WM_MBUTTONDOWN: {
+            SetFocus(m_hwnd);
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                Paint();
+                return 0;
+            }
+            RECT rc{};
+            GetClientRect(m_hwnd, &rc);
+            float vh = macui::PxToDip(rc.bottom - rc.top, m_dpiScale);
+            float dx = macui::PxToDip(GET_X_LPARAM(lParam), m_dpiScale);
+            float dy = macui::PxToDip(GET_Y_LPARAM(lParam), m_dpiScale);
+            if (m_autoScroll.Begin(m_hwnd, dx, dy, std::max(0.0f, m_contentH - vh))) {
+                StartScrollTimer();
+                Paint();
+            }
+            return 0;
+        }
+        case WM_MBUTTONUP: {
+            if (m_autoScroll.OnMiddleUp(m_hwnd)) {
+                StopScrollTimer();
+                Paint();
+            }
+            return 0;
+        }
+        case WM_RBUTTONDOWN: {
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                Paint();
+                return 0;
+            }
+            break;
+        }
+        case WM_KILLFOCUS: {
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                Paint();
+            }
+            break;
+        }
+        case WM_CAPTURECHANGED: {
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            }
+            break;
+        }
         case WM_LBUTTONDOWN: {
+            if (m_autoScroll.active) {
+                m_autoScroll.Stop(m_hwnd);
+                StopScrollTimer();
+                Paint();
+                return 0;
+            }
             SetFocus(m_hwnd);
             float dx = macui::PxToDip(GET_X_LPARAM(lParam), m_dpiScale);
             float dy = macui::PxToDip(GET_Y_LPARAM(lParam), m_dpiScale) + m_scrollY;
@@ -771,6 +888,10 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         case WM_MOUSEMOVE: {
+            if (m_autoScroll.active) {
+                m_autoScroll.UpdateCursor(m_hwnd, m_dpiScale);
+                return 0;
+            }
             float dx = macui::PxToDip(GET_X_LPARAM(lParam), m_dpiScale);
             float dy = macui::PxToDip(GET_Y_LPARAM(lParam), m_dpiScale) + m_scrollY;
             if (m_dragMode == 1) { UpdateDotFromPad(dx, dy); return 0; }
@@ -923,6 +1044,12 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         case WM_KEYDOWN:
             if (wParam == VK_ESCAPE) {
+                if (m_autoScroll.active) {
+                    m_autoScroll.Stop(m_hwnd);
+                    StopScrollTimer();
+                    Paint();
+                    return 0;
+                }
                 if (m_cb.onCloseRequested) m_cb.onCloseRequested();
                 return 0;
             }

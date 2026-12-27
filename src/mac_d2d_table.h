@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mac_autoscroll.h"
 #include "mac_gradient_theme.h"
 #include "mac_ui_theme.h"
 
@@ -67,7 +68,7 @@ public:
     void SetSelectedRow(int row, bool ensureVisible = false);
     int SelectedRow() const { return m_selectedRow; }
 
-    bool IsDraggingScrollbar() const { return m_draggingSb; }
+    bool IsDraggingScrollbar() const { return m_draggingSb || m_autoScroll.active; }
     ULONGLONG LastWheelTick() const { return m_lastWheelTick; }
     void SetOnDragEnd(std::function<void()> cb) { m_onDragEnd = std::move(cb); }
 
@@ -124,6 +125,7 @@ private:
 
     float m_scrollY = 0.0f;
     float m_targetScrollY = 0.0f;
+    AutoScrollState m_autoScroll;
     bool m_scrollTimerRunning = false;
     HighResFramePacer m_scrollPacer;
     LARGE_INTEGER m_lastScrollQpc{};

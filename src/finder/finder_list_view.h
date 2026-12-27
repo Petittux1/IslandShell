@@ -1,6 +1,7 @@
 #pragma once
 
 #include "finder_shell.h"
+#include "../mac_autoscroll.h"
 #include "../mac_gradient_theme.h"
 #include "../mac_ui_theme.h"
 
@@ -213,6 +214,7 @@ private:
 
     float m_scrollY = 0.0f;
     float m_targetScrollY = 0.0f;
+    macui::AutoScrollState m_autoScroll;
     bool m_scrollTimerRunning = false;
     macui::HighResFramePacer m_scrollPacer;
     LARGE_INTEGER m_lastScrollQpc{};
