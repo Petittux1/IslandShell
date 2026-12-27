@@ -4304,10 +4304,36 @@ void StandaloneDock::LaunchTarget(const std::wstring& target, const std::wstring
             }
         }
     }
-    // Run ShellExecuteExW off the UI thread so clicking a Dock icon never stalls
-    // the message loop or delays the WindowAnimator open animation.
+    // Launch off the UI thread so clicking a Dock icon never stalls the message loop
+    // or delays the WindowAnimator open animation. Prefer CreateProcessW for local
+    // .exe targets to avoid Zone.Identifier security prompts.
     std::thread([file = effectiveTarget, params = effectiveArgs, asAdmin]() {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        if (!asAdmin && file.size() >= 4) {
+            std::wstring ext = ToLower(file.substr(file.size() - 4));
+            DWORD attr = GetFileAttributesW(file.c_str());
+            if (ext == L".exe" && attr != INVALID_FILE_ATTRIBUTES &&
+                (attr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                std::wstring cmd = L"\"" + file + L"\"";
+                if (!params.empty()) {
+                    cmd += L" ";
+                    cmd += params;
+                }
+                std::wstring dir;
+                size_t slash = file.find_last_of(L"\\/");
+                if (slash != std::wstring::npos) dir = file.substr(0, slash + 1);
+                STARTUPINFOW si{sizeof(si)};
+                PROCESS_INFORMATION pi{};
+                if (CreateProcessW(file.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                                   CREATE_DEFAULT_ERROR_MODE, nullptr,
+                                   dir.empty() ? nullptr : dir.c_str(), &si, &pi)) {
+                    CloseHandle(pi.hProcess);
+                    CloseHandle(pi.hThread);
+                    CoUninitialize();
+                    return;
+                }
+            }
+        }
         SHELLEXECUTEINFOW sei{sizeof(sei)};
         sei.fMask = SEE_MASK_HMONITOR;
         sei.hMonitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);

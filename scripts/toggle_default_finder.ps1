@@ -5,11 +5,18 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $PSScriptRoot
+$parentDir = Split-Path -Parent $PSScriptRoot
+$root = if ((Test-Path (Join-Path $PSScriptRoot 'MacIslandDock.exe')) -or
+            (Test-Path (Join-Path $PSScriptRoot 'MacIslandDock_uiaccess.exe')) -or
+            (Test-Path (Join-Path $PSScriptRoot 'MacFinder.exe'))) {
+    $PSScriptRoot
+} else {
+    $parentDir
+}
 $candidates = @(
     (Join-Path $root 'MacFinder.exe'),
     (Join-Path $root 'build\MacFinder.exe'),
-    'C:\Program Files\MacIslandDock\MacFinder.exe'
+    (Join-Path $env:ProgramFiles 'MacIslandDock\MacFinder.exe')
 )
 $exe = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $exe) {

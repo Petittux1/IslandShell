@@ -104,7 +104,8 @@
 ## 快速上手
 
 ### 1. 下载与解压
-前往 [**Releases**](https://github.com/Petittux1/IslandShell/releases) 下载最新的 `IslandShell-v*-win64.zip`，解压至固定目录（例如 `C:\Tools\IslandShell\`）。压缩包内包含：
+前往 [**Releases**](https://github.com/Petittux1/IslandShell/releases) 下载最新的 `IslandShell-v*-win64.zip`，**右键 → 全部解压缩**到固定目录（例如 `C:\Tools\IslandShell\`）。压缩包内包含：
+- **`Install-IslandShell.cmd`** 与 **`Restore-Windows.cmd`** *（一键安装 / 一键还原）*
 - `MacIslandDock.exe`、`MacIslandDock_uiaccess.exe`、`MacIslandLauncher.exe`、`MacAnimHook.dll`
 - `MacFinder.exe`、`MacActivityMonitor.exe`
 - `icons\macos\` *（可选 macOS 浅色与深色图标包）*
@@ -113,30 +114,42 @@
 ### 2. 选择运行模式
 
 #### 方式 A — 10 秒安全体验 *（保留 `explorer.exe`）*
-直接双击 **`MacIslandDock.exe`**，或在解压目录中运行以下指令以隐藏原生任务栏：
+直接双击解压目录中的 **`MacIslandDock.exe`**（或运行 `.\MacIslandDock.exe --hide-taskbar` 以隐藏原生任务栏）。
+
+#### 方式 B — 完整 Shell 模式 *（推荐，替换 `explorer.exe` —— 无需敲命令）*
+1. 双击 **`Install-IslandShell.cmd`** 并允许管理员权限。
+   *（自动解除下载文件锁定、创建本地受信任自签名证书、签名并安装**全部 5 个程序文件**及 macOS 图标包至 `$env:ProgramFiles\MacIslandDock\`，写入 `Winlogon\Shell`，并可选将 MacFinder 设为默认文件夹管理器。）*
+2. 按提示**注销并重新登录** *（或重启）*，以便彻底替换 `explorer.exe`。
+
+> **首次进入 `--shell` 模式提示：**
+> - **`Ctrl + Shift + Esc`** 会打开 **MacActivityMonitor**（而 `Ctrl + Alt + Del` 会刻意保留原生任务管理器用于紧急救援）。
+> - 首次切换至 `--shell` 模式时，桌面图标将使用全新布局——右键桌面 → **重新排列** 或自由拖动即可，位置会自动保存。
+
+### 3. 恢复原生 Windows / 紧急救援
+- **常规恢复：** 双击 **`Restore-Windows.cmd`**，然后注销并重新登录。
+- **紧急救援：** 按 **`Ctrl + Shift + Esc`** → **文件 → 运行新任务** → 输入 **`explorer.exe`**。此外内置看门狗：若 60 秒内连续崩溃 5 次，将自动拉起 `explorer.exe` 并把日志写入 `%LOCALAPPDATA%\MacIslandDock\crash.log`。
+
+<details>
+<summary><b>⚙️ 可选 PowerShell 命令（自启、精简、CLI 安装）</b></summary>
+
+<br>
+
 ```powershell
-.\MacIslandDock.exe --hide-taskbar
-```
-可选：设置随系统自启（不替换桌面外壳）：
-```powershell
+# 随系统自启（应用模式，保留 explorer.exe）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_shell.ps1 -Mode app
-```
 
-#### 方式 B — 完整 Shell 模式 *（推荐，替换 `explorer.exe`）*
-1. 在解压目录中打开 **管理员 PowerShell**，运行：
-   ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild
-   ```
-   *（自动创建本地受信任自签名证书，将已签名程序及 macOS 图标包安装至 `C:\Program Files\MacIslandDock\`，并写入 `Winlogon\Shell`。）*
-2. **注销并重新登录** *（最简单）* —— 或者在 **普通（非管理员）PowerShell** 中立即启动：
-   ```powershell
-   Start-Process "C:\Program Files\MacIslandDock\MacIslandLauncher.exe" -ArgumentList '--shell', '--no-startup'
-   ```
+# 手动安装完整 Shell（与 Install-IslandShell.cmd 相同，管理员 PowerShell）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild
 
-*（无 UIAccess 替代方案：`powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_shell.ps1 -Mode shell`，然后注销并重新登录。）*
+# 无 UIAccess 替代方案（执行后需注销并重新登录）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_shell.ps1 -Mode shell
 
-### 3. 可选扩展
-```powershell
+# 手动恢复原生 Windows（与 Restore-Windows.cmd 相同）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_shell.ps1 -Mode stock
+
+# 不注销直接启动（普通非管理员 PowerShell；仍建议注销/重启）
+Start-Process "$env:ProgramFiles\MacIslandDock\MacIslandLauncher.exe" -ArgumentList '--shell', '--no-startup'
+
 # 将 MacFinder 设为或取消默认文件夹打开程序（当前用户级，完全可逆）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_default_finder.ps1 -Mode register
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_default_finder.ps1 -Mode unregister
@@ -149,9 +162,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Apply
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Undo
 ```
 
-### 4. 恢复原生 Windows / 紧急救援
-- **常规恢复：** 运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_shell.ps1 -Mode stock`，然后注销并重新登录。
-- **紧急救援：** 按 **`Ctrl + Shift + Esc`** → **文件 → 运行新任务** → 输入 **`explorer.exe`**。此外内置看门狗：若 60 秒内连续崩溃 5 次，将自动拉起 `explorer.exe` 并把日志写入 `%LOCALAPPDATA%\MacIslandDock\crash.log`。
+</details>
 
 ---
 
@@ -215,7 +226,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Undo
 .\build.ps1 -Target finder
 .\build.ps1 -Target monitor
 
-# 将签名后的 UIAccess 版本部署到 C:\Program Files\MacIslandDock\
+# 将签名后的 UIAccess 版本部署到 $env:ProgramFiles\MacIslandDock\
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild
 
 # 非 UIAccess 模式下热替换 *_new.exe

@@ -151,7 +151,20 @@ void LaunchSiblingOrFallback(PCWSTR siblingExe, PCWSTR args, PCWSTR fallbackExe,
             *(slash + 1) = L'\0';
             std::wstring cand = std::wstring(mod) + siblingExe;
             if (GetFileAttributesW(cand.c_str()) != INVALID_FILE_ATTRIBUTES) {
-                ShellExecuteW(nullptr, L"open", cand.c_str(), args, nullptr, SW_SHOWNORMAL);
+                std::wstring cmd = L"\"" + cand + L"\"";
+                if (args && args[0]) {
+                    cmd += L" ";
+                    cmd += args;
+                }
+                STARTUPINFOW si{sizeof(si)};
+                PROCESS_INFORMATION pi{};
+                if (CreateProcessW(cand.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                                   CREATE_DEFAULT_ERROR_MODE, nullptr, mod, &si, &pi)) {
+                    CloseHandle(pi.hProcess);
+                    CloseHandle(pi.hThread);
+                    return;
+                }
+                ShellExecuteW(nullptr, L"open", cand.c_str(), args, mod, SW_SHOWNORMAL);
                 return;
             }
         }

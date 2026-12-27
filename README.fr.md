@@ -104,7 +104,8 @@ Mesurés en direct et simultanément sous **Windows 11 x64 (`v3.10.0`, 24T Ryzen
 ## Démarrage rapide
 
 ### 1. Télécharger et extraire
-Récupérez la dernière archive `IslandShell-v*-win64.zip` sur [**Releases**](https://github.com/Petittux1/IslandShell/releases) et extrayez-la dans un dossier fixe (ex. `C:\Tools\IslandShell\`). Contenu inclus :
+Récupérez la dernière archive `IslandShell-v*-win64.zip` sur [**Releases**](https://github.com/Petittux1/IslandShell/releases), faites **clic droit → Tout extraire** dans un dossier fixe (ex. `C:\Tools\IslandShell\`). Contenu inclus :
+- **`Install-IslandShell.cmd`** & **`Restore-Windows.cmd`** *(installation / restauration en 1 clic)*
 - `MacIslandDock.exe`, `MacIslandDock_uiaccess.exe`, `MacIslandLauncher.exe`, `MacAnimHook.dll`
 - `MacFinder.exe`, `MacActivityMonitor.exe`
 - `icons\macos\` *(pack d'icônes macOS clair & sombre optionnel)*
@@ -113,30 +114,42 @@ Récupérez la dernière archive `IslandShell-v*-win64.zip` sur [**Releases**](h
 ### 2. Choisir votre mode
 
 #### Option A — Tester sans risque en 10 secondes *(conserve `explorer.exe`)*
-Double-cliquez sur **`MacIslandDock.exe`**, ou lancez-le depuis le dossier extrait pour masquer la barre des tâches Windows :
+Double-cliquez sur **`MacIslandDock.exe`** depuis le dossier extrait (ou lancez `.\MacIslandDock.exe --hide-taskbar` pour masquer la barre des tâches Windows).
+
+#### Option B — Mode Shell complet *(Recommandé, remplace `explorer.exe` — aucun terminal requis)*
+1. Double-cliquez sur **`Install-IslandShell.cmd`** et acceptez la demande Administrateur.
+   *(Débloque automatiquement les fichiers téléchargés, crée un certificat local de confiance, signe et installe **les 5 binaires** + les icônes macOS dans `$env:ProgramFiles\MacIslandDock\`, configure `Winlogon\Shell` et propose de définir MacFinder par défaut.)*
+2. **Déconnectez-vous puis reconnectez-vous** *(ou redémarrez)* lorsque l'installateur vous le propose, afin de remplacer proprement `explorer.exe`.
+
+> **À savoir au premier lancement en mode `--shell` :**
+> - **`Ctrl + Maj + Échap`** ouvre **MacActivityMonitor** (tandis que `Ctrl + Alt + Suppr` conserve volontairement le Gestionnaire des tâches Windows pour le secours d'urgence).
+> - Les icônes du bureau démarrent avec une disposition neuve au premier passage en mode `--shell` — faites clic droit sur le bureau → **Réorganiser** ou déplacez-les librement ; leurs positions sont enregistrées automatiquement.
+
+### 3. Revenir à Windows stock / Récupération d'urgence
+- **Retour normal :** Double-cliquez sur **`Restore-Windows.cmd`** puis déconnectez-vous / reconnectez-vous.
+- **Urgence :** Appuyez sur **`Ctrl + Maj + Échap`** → **Fichier → Exécuter une nouvelle tâche** → tapez **`explorer.exe`**. Un superviseur automatique relance aussi `explorer.exe` après 5 plantages en 60 secondes (`%LOCALAPPDATA%\MacIslandDock\crash.log`).
+
+<details>
+<summary><b>⚙️ Commandes PowerShell optionnelles (Démarrage auto, Debloat, CLI)</b></summary>
+
+<br>
+
 ```powershell
-.\MacIslandDock.exe --hide-taskbar
-```
-Démarrage automatique optionnel aux côtés de Windows :
-```powershell
+# Démarrage automatique aux côtés de Windows (mode app, conserve explorer.exe)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_shell.ps1 -Mode app
-```
 
-#### Option B — Mode Shell complet *(Recommandé, remplace `explorer.exe`)*
-1. Ouvrez **PowerShell en Administrateur** dans le dossier extrait et exécutez :
-   ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild
-   ```
-   *(Crée un certificat local auto-signé de confiance, installe les binaires signés + les icônes macOS dans `C:\Program Files\MacIslandDock\`, et configure `Winlogon\Shell`.)*
-2. **Déconnectez-vous puis reconnectez-vous** *(le plus simple)* — ou démarrez immédiatement depuis un **PowerShell normal (non-Admin)** :
-   ```powershell
-   Start-Process "C:\Program Files\MacIslandDock\MacIslandLauncher.exe" -ArgumentList '--shell', '--no-startup'
-   ```
+# Installation manuelle mode Shell complet (identique à Install-IslandShell.cmd, PowerShell Admin)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild
 
-*(Alternative sans UIAccess : `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_shell.ps1 -Mode shell`, puis déconnexion/reconnexion.)*
+# Alternative sans UIAccess (déconnexion/reconnexion ensuite)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_shell.ps1 -Mode shell
 
-### 3. Options complémentaires
-```powershell
+# Retour manuel vers Windows stock (identique à Restore-Windows.cmd)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_shell.ps1 -Mode stock
+
+# Lancement immédiat sans se déconnecter (PowerShell non-Admin ; redémarrage recommandé)
+Start-Process "$env:ProgramFiles\MacIslandDock\MacIslandLauncher.exe" -ArgumentList '--shell', '--no-startup'
+
 # Définir ou retirer MacFinder comme gestionnaire de dossiers par défaut (utilisateur courant)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_default_finder.ps1 -Mode register
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_default_finder.ps1 -Mode unregister
@@ -149,9 +162,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Apply
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Undo
 ```
 
-### 4. Revenir à Windows stock / Récupération d'urgence
-- **Retour normal :** `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_shell.ps1 -Mode stock`, puis déconnexion et reconnexion.
-- **Urgence :** Appuyez sur **`Ctrl + Maj + Échap`** → **Fichier → Exécuter une nouvelle tâche** → tapez **`explorer.exe`**. Un superviseur automatique relance aussi `explorer.exe` après 5 plantages en 60 secondes (`%LOCALAPPDATA%\MacIslandDock\crash.log`).
+</details>
 
 ---
 
@@ -215,7 +226,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Undo
 .\build.ps1 -Target finder
 .\build.ps1 -Target monitor
 
-# Installer la version UIAccess signée dans C:\Program Files\MacIslandDock\
+# Installer la version UIAccess signée dans $env:ProgramFiles\MacIslandDock\
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild
 
 # Remplacement à chaud des binaires *_new.exe (mode sans UIAccess)

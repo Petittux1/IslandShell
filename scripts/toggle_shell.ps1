@@ -5,9 +5,17 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $PSScriptRoot
-$pfLauncher = 'C:\Program Files\MacIslandDock\MacIslandLauncher.exe'
-$pfExe = 'C:\Program Files\MacIslandDock\MacIslandDock.exe'
+$parentDir = Split-Path -Parent $PSScriptRoot
+$root = if ((Test-Path (Join-Path $PSScriptRoot 'MacIslandDock.exe')) -or
+            (Test-Path (Join-Path $PSScriptRoot 'MacIslandDock_uiaccess.exe')) -or
+            (Test-Path (Join-Path $PSScriptRoot 'MacFinder.exe'))) {
+    $PSScriptRoot
+} else {
+    $parentDir
+}
+$pfDir = Join-Path $env:ProgramFiles 'MacIslandDock'
+$pfLauncher = Join-Path $pfDir 'MacIslandLauncher.exe'
+$pfExe = Join-Path $pfDir 'MacIslandDock.exe'
 
 $candidates = @(
     $pfExe,

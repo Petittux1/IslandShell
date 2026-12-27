@@ -104,7 +104,8 @@ Measured live and simultaneously on **Windows 11 x64 (`v3.10.0`, 24T Ryzen AI 9 
 ## Quick Start
 
 ### 1. Download & Extract
-Grab the latest `IslandShell-v*-win64.zip` from [**Releases**](https://github.com/Petittux1/IslandShell/releases) and extract it to a permanent folder (e.g., `C:\Tools\IslandShell\`). Included contents:
+Grab the latest `IslandShell-v*-win64.zip` from [**Releases**](https://github.com/Petittux1/IslandShell/releases), **right-click → Extract All** into a permanent folder (e.g., `C:\Tools\IslandShell\`). Included contents:
+- **`Install-IslandShell.cmd`** & **`Restore-Windows.cmd`** *(1-click install / revert)*
 - `MacIslandDock.exe`, `MacIslandDock_uiaccess.exe`, `MacIslandLauncher.exe`, `MacAnimHook.dll`
 - `MacFinder.exe`, `MacActivityMonitor.exe`
 - `icons\macos\` *(optional macOS Light & Dark icon pack)*
@@ -113,30 +114,42 @@ Grab the latest `IslandShell-v*-win64.zip` from [**Releases**](https://github.co
 ### 2. Choose Your Mode
 
 #### Option A — Try safely in 10 seconds *(keeps `explorer.exe`)*
-Double-click **`MacIslandDock.exe`**, or run it from the extracted folder to hide the Windows taskbar:
+Double-click **`MacIslandDock.exe`** from the extracted folder (or run `.\MacIslandDock.exe --hide-taskbar` to hide the Windows taskbar).
+
+#### Option B — Full Shell Mode *(Recommended, replaces `explorer.exe` — no terminal needed)*
+1. Double-click **`Install-IslandShell.cmd`** and accept the Administrator prompt.
+   *(Automatically unblocks downloaded files, creates a trusted local certificate, signs & installs **all 5 binaries** + macOS icons to `$env:ProgramFiles\MacIslandDock\`, sets `Winlogon\Shell`, and optionally sets MacFinder as default.)*
+2. **Sign out and sign back in** *(or reboot)* when prompted so `explorer.exe` is cleanly replaced.
+
+> **Good to know on first boot in `--shell` mode:**
+> - **`Ctrl + Shift + Esc`** opens **MacActivityMonitor** (while `Ctrl + Alt + Del` intentionally keeps stock Windows Task Manager for emergency recovery).
+> - Desktop icons start in a fresh layout the first time you switch to `--shell` mode — right-click the Desktop → **Rearrange** or drag them freely; positions are saved automatically.
+
+### 3. Revert to Stock Windows / Emergency Recovery
+- **Normal revert:** Double-click **`Restore-Windows.cmd`** and sign out/back in.
+- **Emergency recovery:** Press **`Ctrl + Shift + Esc`** → **File → Run new task** → run **`explorer.exe`**. An automatic watchdog also restarts `explorer.exe` after 5 crashes within 60 seconds and writes diagnostics to `%LOCALAPPDATA%\MacIslandDock\crash.log`.
+
+<details>
+<summary><b>⚙️ Optional PowerShell Commands (Auto-start, Debloat, CLI Install)</b></summary>
+
+<br>
+
 ```powershell
-.\MacIslandDock.exe --hide-taskbar
-```
-Optional auto-start alongside stock Windows:
-```powershell
+# Auto-start alongside stock Windows (app mode, keeps explorer.exe)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_shell.ps1 -Mode app
-```
 
-#### Option B — Full Shell Mode *(Recommended, replaces `explorer.exe`)*
-1. Open **PowerShell as Administrator** inside the extracted folder and run:
-   ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild
-   ```
-   *(Creates a local trusted self-signed certificate, installs signed binaries + macOS icon pack into `C:\Program Files\MacIslandDock\`, and registers `Winlogon\Shell`.)*
-2. **Sign out and sign back in** *(easiest)* — or launch immediately from a **normal (non-Admin) PowerShell**:
-   ```powershell
-   Start-Process "C:\Program Files\MacIslandDock\MacIslandLauncher.exe" -ArgumentList '--shell', '--no-startup'
-   ```
+# Manual Full Shell install (same as Install-IslandShell.cmd, Administrator PowerShell)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild
 
-*(Alternative without UIAccess: `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_shell.ps1 -Mode shell`, then sign out and back in.)*
+# Alternative Full Shell mode without UIAccess (sign out and back in after)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_shell.ps1 -Mode shell
 
-### 3. Optional Extras
-```powershell
+# Manual revert to stock Windows (same as Restore-Windows.cmd)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_shell.ps1 -Mode stock
+
+# Launch immediately without signing out (non-Admin PowerShell; sign out/reboot still recommended)
+Start-Process "$env:ProgramFiles\MacIslandDock\MacIslandLauncher.exe" -ArgumentList '--shell', '--no-startup'
+
 # Register or restore MacFinder as the default folder handler (per-user)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_default_finder.ps1 -Mode register
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_default_finder.ps1 -Mode unregister
@@ -149,9 +162,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Apply
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Undo
 ```
 
-### 4. Revert to Stock Windows / Emergency Recovery
-- **Normal revert:** `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_shell.ps1 -Mode stock`, then sign out and back in.
-- **Emergency recovery:** Press **`Ctrl + Shift + Esc`** → **File → Run new task** → run **`explorer.exe`**. An automatic watchdog also restarts `explorer.exe` after 5 crashes within 60 seconds and writes diagnostics to `%LOCALAPPDATA%\MacIslandDock\crash.log`.
+</details>
 
 ---
 
@@ -215,7 +226,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Undo
 .\build.ps1 -Target finder
 .\build.ps1 -Target monitor
 
-# Install signed UIAccess build to C:\Program Files\MacIslandDock\
+# Install signed UIAccess build to $env:ProgramFiles\MacIslandDock\
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild
 
 # Hot-swap updated *_new.exe binaries (non-UIAccess mode)

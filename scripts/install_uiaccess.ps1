@@ -1,5 +1,6 @@
 param(
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$Interactive
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,9 +12,17 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     exit 1
 }
 
-$root = Split-Path -Parent $PSScriptRoot
+$parentDir = Split-Path -Parent $PSScriptRoot
+$root = if ((Test-Path (Join-Path $PSScriptRoot 'MacIslandDock.exe')) -or
+            (Test-Path (Join-Path $PSScriptRoot 'MacIslandDock_uiaccess.exe')) -or
+            (Test-Path (Join-Path $PSScriptRoot 'MacFinder.exe'))) {
+    $PSScriptRoot
+} else {
+    $parentDir
+}
+Get-ChildItem -Path $root -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
 $buildDir = Join-Path $root 'build'
-$installDir = 'C:\Program Files\MacIslandDock'
+$installDir = Join-Path $env:ProgramFiles 'MacIslandDock'
 $certSubject = 'CN=MacIslandDock Local UIAccess'
 
 function Install-TrustCert {
@@ -122,9 +131,13 @@ Install-TrustCert -CertObj $cert
 
 # 3. Stage & Authenticode-sign BEFORE stopping the running shell or touching Program Files
 $stageShell = Join-Path $env:TEMP 'MacIslandDock_staged.exe'
+$stageLauncher = Join-Path $env:TEMP 'MacIslandLauncher_staged.exe'
 $stageHookDll = Join-Path $env:TEMP 'MacAnimHook_staged.dll'
+$stageFinder = Join-Path $env:TEMP 'MacFinder_staged.exe'
+$stageMonitor = Join-Path $env:TEMP 'MacActivityMonitor_staged.exe'
 try {
     Copy-Item -Path $builtShell -Destination $stageShell -Force
+    Unblock-File -Path $stageShell -ErrorAction SilentlyContinue
     Write-Host "Staging and signing $stageShell..."
     $res = Test-SignFile -FilePath $stageShell -CertObj $cert
 
@@ -140,6 +153,7 @@ try {
         Write-Host "Created replacement certificate $($cert.Thumbprint)."
         Install-TrustCert -CertObj $cert
         Copy-Item -Path $builtShell -Destination $stageShell -Force
+        Unblock-File -Path $stageShell -ErrorAction SilentlyContinue
         $res = Test-SignFile -FilePath $stageShell -CertObj $cert
     }
 
@@ -148,15 +162,25 @@ try {
     }
     Write-Host "Staged shell signature verified: Status=$($res.Verified.Status), Thumbprint=$($res.Verified.SignerCertificate.Thumbprint)"
 
-    $haveHookDll = Test-Path $builtHookDll
-    if ($haveHookDll) {
-        Copy-Item -Path $builtHookDll -Destination $stageHookDll -Force
-        Write-Host "Staging and signing $stageHookDll..."
-        $hookRes = Test-SignFile -FilePath $stageHookDll -CertObj $cert
-        if (-not $hookRes.Ok) {
-            throw "Authenticode signing failed for MacAnimHook.dll. SetStatus=$($hookRes.Sig.Status) ($($hookRes.Sig.StatusMessage)); VerifyStatus=$($hookRes.Verified.Status) ($($hookRes.Verified.StatusMessage)). Program Files and Winlogon\Shell were NOT modified."
+    $stagedExtras = @(
+        @{ Name = 'MacIslandLauncher.exe'; Src = $builtLauncher; Stage = $stageLauncher; Required = $true },
+        @{ Name = 'MacAnimHook.dll'; Src = $builtHookDll; Stage = $stageHookDll; Required = $false },
+        @{ Name = 'MacFinder.exe'; Src = (Join-Path $binDir 'MacFinder.exe'); Stage = $stageFinder; Required = $false },
+        @{ Name = 'MacActivityMonitor.exe'; Src = (Join-Path $binDir 'MacActivityMonitor.exe'); Stage = $stageMonitor; Required = $false }
+    )
+    foreach ($item in $stagedExtras) {
+        if (-not (Test-Path $item.Src)) {
+            if ($item.Required) { throw "Missing $($item.Src)" }
+            continue
         }
-        Write-Host "Staged hook DLL signature verified: Status=$($hookRes.Verified.Status), Thumbprint=$($hookRes.Verified.SignerCertificate.Thumbprint)"
+        Copy-Item -Path $item.Src -Destination $item.Stage -Force
+        Unblock-File -Path $item.Stage -ErrorAction SilentlyContinue
+        Write-Host "Staging and signing $($item.Stage)..."
+        $signRes = Test-SignFile -FilePath $item.Stage -CertObj $cert
+        if (-not $signRes.Ok) {
+            throw "Authenticode signing failed for $($item.Name). SetStatus=$($signRes.Sig.Status) ($($signRes.Sig.StatusMessage)); VerifyStatus=$($signRes.Verified.Status) ($($signRes.Verified.StatusMessage)). Program Files and Winlogon\Shell were NOT modified."
+        }
+        Write-Host "Staged $($item.Name) signature verified: Status=$($signRes.Verified.Status), Thumbprint=$($signRes.Verified.SignerCertificate.Thumbprint)"
     }
 
     # 4. Stop running MacIslandDock / helper processes before replacing Program Files binaries
@@ -188,7 +212,7 @@ try {
         Start-Sleep -Milliseconds 300
     }
 
-    # 5. Deploy verified signed shell + launcher + hook DLL + helpers to C:\Program Files\MacIslandDock\
+    # 5. Deploy verified signed shell + launcher + hook DLL + helpers to Program Files\MacIslandDock\
     if (-not (Test-Path $installDir)) {
         New-Item -ItemType Directory -Path $installDir -Force | Out-Null
     }
@@ -196,26 +220,19 @@ try {
     $destShell = Join-Path $installDir 'MacIslandDock.exe'
     $destLauncher = Join-Path $installDir 'MacIslandLauncher.exe'
     Replace-InstalledFile -SourcePath $stageShell -DestPath $destShell
-    Replace-InstalledFile -SourcePath $builtLauncher -DestPath $destLauncher
+    Unblock-File -Path $destShell -ErrorAction SilentlyContinue
 
-    if ($haveHookDll) {
-        $destHookDll = Join-Path $installDir 'MacAnimHook.dll'
-        Replace-InstalledFile -SourcePath $stageHookDll -DestPath $destHookDll
-        $finalHookVerified = Get-AuthenticodeSignature -FilePath $destHookDll
-        if ($finalHookVerified.Status -ne 'Valid') {
-            throw "Installed signature verification failed for $destHookDll (Status=$($finalHookVerified.Status))."
+    foreach ($item in $stagedExtras) {
+        if (-not (Test-Path $item.Stage)) { continue }
+        $dstPath = Join-Path $installDir $item.Name
+        Replace-InstalledFile -SourcePath $item.Stage -DestPath $dstPath
+        Unblock-File -Path $dstPath -ErrorAction SilentlyContinue
+        $finalItemVerified = Get-AuthenticodeSignature -FilePath $dstPath
+        if ($finalItemVerified.Status -ne 'Valid') {
+            throw "Installed signature verification failed for $dstPath (Status=$($finalItemVerified.Status))."
         }
-        Write-Host "Installed MacAnimHook.dll signature verified: Status=$($finalHookVerified.Status)"
-    }
-
-    foreach ($extra in @('MacFinder.exe', 'MacActivityMonitor.exe')) {
-        $srcExtra = Join-Path $binDir $extra
-        if (Test-Path $srcExtra) {
-            $dstExtra = Join-Path $installDir $extra
-            Replace-InstalledFile -SourcePath $srcExtra -DestPath $dstExtra
-            $kb = [math]::Round((Get-Item $dstExtra).Length / 1KB, 1)
-            Write-Host "Installed $extra ($kb KB)"
-        }
+        $kb = [math]::Round((Get-Item $dstPath).Length / 1KB, 1)
+        Write-Host "Installed $($item.Name) ($kb KB, Signature=$($finalItemVerified.Status))"
     }
 
     $srcIcons = @(
@@ -236,8 +253,9 @@ try {
     }
     Write-Host "Installed signature verified: Status=$($finalVerified.Status), Thumbprint=$($finalVerified.SignerCertificate.Thumbprint)"
 } finally {
-    if (Test-Path $stageShell) { Remove-Item $stageShell -Force -ErrorAction SilentlyContinue }
-    if (Test-Path $stageHookDll) { Remove-Item $stageHookDll -Force -ErrorAction SilentlyContinue }
+    foreach ($tmp in @($stageShell, $stageLauncher, $stageHookDll, $stageFinder, $stageMonitor)) {
+        if (Test-Path $tmp) { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
+    }
 }
 
 # 7. Update HKCU Winlogon\Shell to MacIslandLauncher.exe --shell
@@ -250,5 +268,30 @@ Write-Host "Updated HKCU\...\Winlogon\Shell = `"$destLauncher`" --shell"
 
 Write-Host ""
 Write-Host "Installation complete!"
-Write-Host "To start the UIAccess shell right now from a NON-elevated PowerShell (so it runs at Medium + UIAccess):"
+if ($Interactive) {
+    $finderScript = @(
+        (Join-Path $PSScriptRoot 'toggle_default_finder.ps1'),
+        (Join-Path $root 'scripts\toggle_default_finder.ps1'),
+        (Join-Path $root 'toggle_default_finder.ps1')
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($finderScript) {
+        Write-Host ""
+        $ansFinder = Read-Host "Also set MacFinder as your default folder opener? [Y/n]"
+        if ([string]::IsNullOrWhiteSpace($ansFinder) -or $ansFinder -match '^(y|yes|o|oui)$') {
+            try {
+                & $finderScript -Mode register
+            } catch {
+                Write-Warning "Could not register MacFinder as default folder handler: $_"
+            }
+        }
+    }
+    Write-Host ""
+    $ansLogoff = Read-Host "Sign out now to start IslandShell cleanly? [y/N]"
+    if ($ansLogoff -match '^(y|yes|o|oui)$') {
+        Start-Process -FilePath 'logoff.exe'
+        exit 0
+    }
+}
+Write-Host "Recommended: SIGN OUT and sign back in (or reboot) so explorer.exe is cleanly replaced."
+Write-Host "Or start immediately from a NON-elevated PowerShell:"
 Write-Host "  Start-Process `"$destLauncher`" -ArgumentList '--shell', '--no-startup'"

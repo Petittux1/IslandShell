@@ -1,7 +1,14 @@
 $ErrorActionPreference = 'Stop'
 
-$root = Split-Path -Parent $PSScriptRoot
-$pfDir = 'C:\Program Files\MacIslandDock'
+$parentDir = Split-Path -Parent $PSScriptRoot
+$root = if ((Test-Path (Join-Path $PSScriptRoot 'MacIslandDock.exe')) -or
+            (Test-Path (Join-Path $PSScriptRoot 'MacIslandDock_uiaccess.exe')) -or
+            (Test-Path (Join-Path $PSScriptRoot 'MacFinder.exe'))) {
+    $PSScriptRoot
+} else {
+    $parentDir
+}
+$pfDir = Join-Path $env:ProgramFiles 'MacIslandDock'
 $pfExe = Join-Path $pfDir 'MacIslandDock.exe'
 $winlogonKey = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Winlogon'
 $configuredShell = ''
