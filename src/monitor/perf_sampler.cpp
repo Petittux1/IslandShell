@@ -19,8 +19,10 @@
 #include <chrono>
 #include <cwchar>
 #include <cwctype>
+#include <map>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 
 using Microsoft::WRL::ComPtr;
 
@@ -116,7 +118,100 @@ struct CachedProcStatic {
     LONGLONG createTime = 0;
     std::wstring exePath;
     int iconIndex = -1;
+    DWORD priorityClass = NORMAL_PRIORITY_CLASS;
+    bool efficiencyMode = false;
 };
+
+#ifndef PROCESS_POWER_THROTTLING_CURRENT_VERSION
+#define PROCESS_POWER_THROTTLING_CURRENT_VERSION 1
+#endif
+#ifndef PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+#define PROCESS_POWER_THROTTLING_EXECUTION_SPEED 0x1
+#endif
+
+struct LocalPowerThrottlingState {
+    ULONG Version;
+    ULONG ControlMask;
+    ULONG StateMask;
+};
+
+std::wstring ToLowerCopy(std::wstring s) {
+    for (auto& c : s) c = static_cast<WCHAR>(std::towlower(c));
+    return s;
+}
+
+std::wstring GetMonitorConfigDir(bool ensureDir) {
+    PWSTR appData = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &appData)) || !appData) {
+        return L"";
+    }
+    std::wstring dir = std::wstring(appData) + L"\\MacIslandDock";
+    CoTaskMemFree(appData);
+    if (ensureDir) CreateDirectoryW(dir.c_str(), nullptr);
+    return dir;
+}
+
+bool QueryProcessPowerMeta(uint32_t pid, DWORD& outPrio, bool& outEco) {
+    outPrio = NORMAL_PRIORITY_CLASS;
+    outEco = false;
+    if (pid <= 4) return false;
+    HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!hp) return false;
+    DWORD pc = GetPriorityClass(hp);
+    if (pc != 0) outPrio = pc;
+    LocalPowerThrottlingState pts{};
+    pts.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    if (GetProcessInformation(hp, ProcessPowerThrottling, &pts, sizeof(pts))) {
+        outEco = (pts.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED) != 0;
+    }
+    if (!outEco && pc == IDLE_PRIORITY_CLASS) {
+        // IDLE without execution-speed flag is not strictly EcoQoS, keep exact flag
+    }
+    CloseHandle(hp);
+    return true;
+}
+
+void DetectHybridCpuCoreClasses(uint32_t logicalCores, std::vector<uint8_t>& outClasses, bool& outHybrid) {
+    outClasses.assign(logicalCores, 0);
+    outHybrid = false;
+    using GetSysCpuSet_t = BOOL(WINAPI*)(PSYSTEM_CPU_SET_INFORMATION, ULONG, PULONG, HANDLE, ULONG);
+    HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+    auto fn = k32 ? reinterpret_cast<GetSysCpuSet_t>(GetProcAddress(k32, "GetSystemCpuSetInformation")) : nullptr;
+    if (!fn) return;
+    ULONG needed = 0;
+    fn(nullptr, 0, &needed, nullptr, 0);
+    if (needed == 0) return;
+    std::vector<BYTE> buf(needed);
+    if (!fn(reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>(buf.data()), needed, &needed, nullptr, 0)) {
+        return;
+    }
+    std::vector<BYTE> effByCore(logicalCores, 0);
+    std::set<BYTE> distinctEff;
+    ULONG offset = 0;
+    while (offset < needed) {
+        const auto* info = reinterpret_cast<const SYSTEM_CPU_SET_INFORMATION*>(buf.data() + offset);
+        if (info->Size == 0) break;
+        if (info->Type == CpuSetInformation) {
+            uint32_t lpIdx = info->CpuSet.LogicalProcessorIndex;
+            if (lpIdx < logicalCores) {
+                effByCore[lpIdx] = info->CpuSet.EfficiencyClass;
+                distinctEff.insert(info->CpuSet.EfficiencyClass);
+            }
+        }
+        offset += info->Size;
+    }
+    if (distinctEff.size() <= 1) return;
+    outHybrid = true;
+    std::vector<BYTE> sorted(distinctEff.begin(), distinctEff.end());
+    // Higher EfficiencyClass = faster P-Core; lower = E-Core / LP-E Core
+    const BYTE maxEff = sorted.back();
+    const BYTE minEff = sorted.front();
+    for (uint32_t c = 0; c < logicalCores; c++) {
+        if (effByCore[c] == maxEff) outClasses[c] = 1;       // P-Core
+        else if (distinctEff.size() >= 3 && effByCore[c] == minEff) outClasses[c] = 3; // LP-E Core
+        else outClasses[c] = 2;                              // E-Core
+    }
+}
 
 struct PrevProcDynamic {
     LONGLONG kernelUserTime = 0;
@@ -266,6 +361,7 @@ PerfSampler::~PerfSampler() {
 
 void PerfSampler::Start(HWND notifyWnd) {
     Stop();
+    LoadQuietSettings();
     m_notifyWnd = notifyWnd;
     m_stop.store(false, std::memory_order_release);
     m_thread = std::thread([this]() { WorkerLoop(); });
@@ -277,10 +373,147 @@ void PerfSampler::Stop() {
     if (m_thread.joinable()) {
         m_thread.join();
     }
+    RestoreAllQuietPids();
 }
 
 void PerfSampler::SetMinimized(bool minimized) {
     m_minimized.store(minimized, std::memory_order_release);
+}
+
+void PerfSampler::LoadQuietSettings() {
+    std::wstring dir = GetMonitorConfigDir(false);
+    bool enabled = false;
+    if (!dir.empty()) {
+        std::wstring ini = dir + L"\\monitor_settings.ini";
+        enabled = GetPrivateProfileIntW(L"Monitor", L"quietBackground", 0, ini.c_str()) != 0;
+    }
+    m_quietEnabled.store(enabled, std::memory_order_release);
+
+    std::lock_guard<std::mutex> lock(m_quietMu);
+    m_quietNames.clear();
+    if (!dir.empty()) {
+        std::wstring path = dir + L"\\quiet_apps.txt";
+        HANDLE hf = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hf != INVALID_HANDLE_VALUE) {
+            DWORD sz = GetFileSize(hf, nullptr);
+            if (sz > 0 && sz < 128 * 1024) {
+                std::string raw(sz, '\0');
+                DWORD got = 0;
+                if (ReadFile(hf, raw.data(), sz, &got, nullptr) && got > 0) {
+                    int wl = MultiByteToWideChar(CP_UTF8, 0, raw.data(), static_cast<int>(got), nullptr, 0);
+                    if (wl > 0) {
+                        std::wstring text(wl, L'\0');
+                        MultiByteToWideChar(CP_UTF8, 0, raw.data(), static_cast<int>(got), text.data(), wl);
+                        size_t pos = 0;
+                        while (pos < text.size()) {
+                            size_t eol = text.find(L'\n', pos);
+                            if (eol == std::wstring::npos) eol = text.size();
+                            std::wstring line = text.substr(pos, eol - pos);
+                            while (!line.empty() && (line.back() == L'\r' || line.back() == L' ' || line.back() == L'\t')) line.pop_back();
+                            size_t start = line.find_first_not_of(L" \t");
+                            if (start != std::wstring::npos) {
+                                line = ToLowerCopy(line.substr(start));
+                                if (!line.empty() && line[0] != L'#') m_quietNames.push_back(std::move(line));
+                            }
+                            pos = (eol < text.size()) ? (eol + 1) : text.size();
+                        }
+                    }
+                }
+            }
+            CloseHandle(hf);
+            return;
+        }
+    }
+    // Seed sensible defaults when quiet_apps.txt does not exist yet
+    for (PCWSTR def : {
+        L"chrome.exe", L"msedge.exe", L"firefox.exe", L"discord.exe",
+        L"slack.exe", L"teams.exe", L"ms-teams.exe", L"spotify.exe",
+        L"code.exe", L"steamwebhelper.exe", L"epicgameslauncher.exe",
+        L"wechat.exe", L"qq.exe"
+    }) {
+        m_quietNames.emplace_back(def);
+    }
+}
+
+void PerfSampler::SaveQuietEnabled(bool enabled) {
+    std::wstring dir = GetMonitorConfigDir(true);
+    if (dir.empty()) return;
+    std::wstring ini = dir + L"\\monitor_settings.ini";
+    WritePrivateProfileStringW(L"Monitor", L"quietBackground", enabled ? L"1" : L"0", ini.c_str());
+}
+
+void PerfSampler::SaveQuietListLocked() const {
+    std::wstring dir = GetMonitorConfigDir(true);
+    if (dir.empty()) return;
+    std::wstring path = dir + L"\\quiet_apps.txt";
+    std::string out;
+    for (const auto& name : m_quietNames) {
+        int ul = WideCharToMultiByte(CP_UTF8, 0, name.c_str(), static_cast<int>(name.size()), nullptr, 0, nullptr, nullptr);
+        if (ul > 0) {
+            std::string u(ul, '\0');
+            WideCharToMultiByte(CP_UTF8, 0, name.c_str(), static_cast<int>(name.size()), u.data(), ul, nullptr, nullptr);
+            out += u + "\r\n";
+        }
+    }
+    HANDLE hf = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf != INVALID_HANDLE_VALUE) {
+        DWORD wr = 0;
+        WriteFile(hf, out.data(), static_cast<DWORD>(out.size()), &wr, nullptr);
+        CloseHandle(hf);
+    }
+}
+
+void PerfSampler::RestoreAllQuietPids() {
+    std::vector<uint32_t> pids;
+    {
+        std::lock_guard<std::mutex> lock(m_quietMu);
+        pids.swap(m_quietAppliedPids);
+    }
+    for (uint32_t pid : pids) {
+        SetProcessEfficiencyMode(pid, false, nullptr);
+    }
+}
+
+void PerfSampler::SetQuietBackgroundEnabled(bool enabled) {
+    m_quietEnabled.store(enabled, std::memory_order_release);
+    SaveQuietEnabled(enabled);
+    if (!enabled) {
+        RestoreAllQuietPids();
+    }
+    RequestImmediateRefresh();
+}
+
+bool PerfSampler::IsProcessQuietListed(const std::wstring& exeName) const {
+    std::wstring low = ToLowerCopy(exeName);
+    std::lock_guard<std::mutex> lock(m_quietMu);
+    return std::find(m_quietNames.begin(), m_quietNames.end(), low) != m_quietNames.end();
+}
+
+bool PerfSampler::ToggleProcessQuietListed(const std::wstring& exeName) {
+    std::wstring low = ToLowerCopy(exeName);
+    if (low.empty()) return false;
+    bool nowListed = false;
+    {
+        std::lock_guard<std::mutex> lock(m_quietMu);
+        auto it = std::find(m_quietNames.begin(), m_quietNames.end(), low);
+        if (it != m_quietNames.end()) {
+            m_quietNames.erase(it);
+            nowListed = false;
+        } else {
+            m_quietNames.push_back(low);
+            nowListed = true;
+        }
+        SaveQuietListLocked();
+    }
+    RequestImmediateRefresh();
+    return nowListed;
+}
+
+void PerfSampler::RequestImmediateRefresh() {
+    m_forceMetaRefresh.store(true, std::memory_order_release);
+    m_cv.notify_all();
 }
 
 std::shared_ptr<const SystemSnapshot> PerfSampler::Latest() const {
@@ -347,9 +580,12 @@ void PerfSampler::WorkerLoop() {
     persistent.logicalCores = logicalCores;
     persistent.baseMhz = cpuBaseMhz;
     persistent.corePercents.assign(logicalCores, 0.0f);
+    DetectHybridCpuCoreClasses(logicalCores, persistent.coreClasses, persistent.isHybridCpu);
     for (const auto& ga : dxgAdapters) {
         persistent.gpus.push_back(ga.info);
     }
+
+    uint32_t tickCounter = 0;
 
     std::vector<PrevCoreTimes> prevCores(logicalCores);
     bool hasPrevCores = false;
@@ -559,6 +795,22 @@ void PerfSampler::WorkerLoop() {
         PushHistory(persistent.netSendHistory, static_cast<float>(persistent.netSendBps * 8.0 / 1000000.0));
 
         // 5. Process list via NtQuerySystemInformation(5)
+        const bool refreshMetaThisTick = firstTick || m_forceMetaRefresh.exchange(false, std::memory_order_acq_rel) || ((tickCounter % 2) == 0);
+        tickCounter++;
+        const bool quietOn = m_quietEnabled.load(std::memory_order_acquire);
+        DWORD fgPid = 0;
+        if (quietOn) {
+            HWND fg = GetForegroundWindow();
+            if (fg) GetWindowThreadProcessId(fg, &fgPid);
+        }
+        std::unordered_set<std::wstring> quietSet;
+        std::unordered_set<uint32_t> quietAppliedSet;
+        {
+            std::lock_guard<std::mutex> ql(m_quietMu);
+            quietSet.insert(m_quietNames.begin(), m_quietNames.end());
+            quietAppliedSet.insert(m_quietAppliedPids.begin(), m_quietAppliedPids.end());
+        }
+        std::unordered_set<uint32_t> livePids;
         persistent.processes.clear();
         if (ntQuerySysInfo) {
             ULONG need = 0;
@@ -631,11 +883,15 @@ void PerfSampler::WorkerLoop() {
 
                     // Cache executable path + system icon index per (pid, createTime)
                     if (pid > 4) {
+                        livePids.insert(pid);
                         auto& cached = staticCache[pid];
-                        if (cached.createTime != spi->CreateTime.QuadPart) {
+                        bool isNewProc = (cached.createTime != spi->CreateTime.QuadPart);
+                        if (isNewProc) {
                             cached.createTime = spi->CreateTime.QuadPart;
                             cached.exePath.clear();
                             cached.iconIndex = -1;
+                            cached.priorityClass = NORMAL_PRIORITY_CLASS;
+                            cached.efficiencyMode = false;
                             if (HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
                                 WCHAR pathBuf[MAX_PATH * 2]{};
                                 DWORD pathLen = ARRAYSIZE(pathBuf);
@@ -647,11 +903,47 @@ void PerfSampler::WorkerLoop() {
                                         cached.iconIndex = sfi.iIcon;
                                     }
                                 }
+                                DWORD pc = GetPriorityClass(hp);
+                                if (pc != 0) cached.priorityClass = pc;
+                                LocalPowerThrottlingState pts{};
+                                pts.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+                                if (GetProcessInformation(hp, ProcessPowerThrottling, &pts, sizeof(pts))) {
+                                    cached.efficiencyMode = (pts.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED) != 0;
+                                }
                                 CloseHandle(hp);
                             }
+                        } else if (refreshMetaThisTick) {
+                            QueryProcessPowerMeta(pid, cached.priorityClass, cached.efficiencyMode);
                         }
                         row.exePath = cached.exePath;
                         row.iconIndex = cached.iconIndex;
+                        row.priorityClass = cached.priorityClass;
+                        row.efficiencyMode = cached.efficiencyMode;
+                        std::wstring lowName = ToLowerCopy(row.name);
+                        row.isQuietListed = (quietSet.count(lowName) > 0);
+                        if (quietOn && row.isQuietListed) {
+                            if (pid == fgPid) {
+                                if (quietAppliedSet.count(pid)) {
+                                    if (SetProcessEfficiencyMode(pid, false, nullptr)) {
+                                        quietAppliedSet.erase(pid);
+                                        cached.efficiencyMode = false;
+                                        cached.priorityClass = NORMAL_PRIORITY_CLASS;
+                                        row.efficiencyMode = false;
+                                        row.priorityClass = NORMAL_PRIORITY_CLASS;
+                                    }
+                                }
+                            } else {
+                                if (!quietAppliedSet.count(pid)) {
+                                    if (SetProcessEfficiencyMode(pid, true, nullptr)) {
+                                        quietAppliedSet.insert(pid);
+                                        cached.efficiencyMode = true;
+                                        cached.priorityClass = IDLE_PRIORITY_CLASS;
+                                        row.efficiencyMode = true;
+                                        row.priorityClass = IDLE_PRIORITY_CLASS;
+                                    }
+                                }
+                            }
+                        }
                     }
                     if (row.iconIndex < 0) {
                         static int s_defaultExeIcon = -1;
@@ -670,7 +962,7 @@ void PerfSampler::WorkerLoop() {
                     offset += spi->NextEntryOffset;
                 }
 
-                // Prune dead PIDs from delta & static caches
+                // Prune dead PIDs from delta, static, and quiet-applied caches
                 for (auto it = prevProcs.begin(); it != prevProcs.end();) {
                     if (!it->second.seenThisTick) {
                         staticCache.erase(it->first);
@@ -679,6 +971,15 @@ void PerfSampler::WorkerLoop() {
                         ++it;
                     }
                 }
+                for (auto it = quietAppliedSet.begin(); it != quietAppliedSet.end();) {
+                    if (!livePids.count(*it)) it = quietAppliedSet.erase(it);
+                    else ++it;
+                }
+                {
+                    std::lock_guard<std::mutex> ql(m_quietMu);
+                    m_quietAppliedPids.assign(quietAppliedSet.begin(), quietAppliedSet.end());
+                }
+                persistent.quietActiveCount = static_cast<uint32_t>(quietAppliedSet.size());
             }
         }
 
@@ -784,6 +1085,76 @@ bool TerminateProcessTree(uint32_t rootPid, const std::vector<ProcessRow>& rows,
     }
     if (errOut) *errOut = lastErr;
     return allOk;
+}
+
+bool SetProcessEfficiencyMode(uint32_t pid, bool enable, DWORD* errOut) {
+    if (errOut) *errOut = ERROR_SUCCESS;
+    if (pid <= 4) {
+        if (errOut) *errOut = ERROR_ACCESS_DENIED;
+        return false;
+    }
+    HANDLE hProc = OpenProcess(PROCESS_SET_INFORMATION, FALSE, pid);
+    if (!hProc) {
+        if (errOut) *errOut = GetLastError();
+        return false;
+    }
+    LocalPowerThrottlingState pts{};
+    pts.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    pts.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    pts.StateMask = enable ? PROCESS_POWER_THROTTLING_EXECUTION_SPEED : 0;
+    BOOL ok1 = SetProcessInformation(hProc, ProcessPowerThrottling, &pts, sizeof(pts));
+    BOOL ok2 = SetPriorityClass(hProc, enable ? IDLE_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS);
+    DWORD err = (ok1 || ok2) ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(hProc);
+    if (errOut) *errOut = err;
+    return (ok1 || ok2) != FALSE;
+}
+
+bool SetProcessPriorityByPid(uint32_t pid, DWORD priorityClass, DWORD* errOut) {
+    if (errOut) *errOut = ERROR_SUCCESS;
+    if (pid <= 4) {
+        if (errOut) *errOut = ERROR_ACCESS_DENIED;
+        return false;
+    }
+    HANDLE hProc = OpenProcess(PROCESS_SET_INFORMATION, FALSE, pid);
+    if (!hProc) {
+        if (errOut) *errOut = GetLastError();
+        return false;
+    }
+    BOOL ok = SetPriorityClass(hProc, priorityClass);
+    DWORD err = ok ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(hProc);
+    if (errOut) *errOut = err;
+    return ok != FALSE;
+}
+
+bool GetProcessAffinityByPid(uint32_t pid, DWORD_PTR& procMaskOut, DWORD_PTR& sysMaskOut) {
+    procMaskOut = 0;
+    sysMaskOut = 0;
+    if (pid <= 4) return false;
+    HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!hProc) return false;
+    BOOL ok = GetProcessAffinityMask(hProc, &procMaskOut, &sysMaskOut);
+    CloseHandle(hProc);
+    return ok != FALSE;
+}
+
+bool SetProcessAffinityByPid(uint32_t pid, DWORD_PTR mask, DWORD* errOut) {
+    if (errOut) *errOut = ERROR_SUCCESS;
+    if (pid <= 4 || mask == 0) {
+        if (errOut) *errOut = ERROR_INVALID_PARAMETER;
+        return false;
+    }
+    HANDLE hProc = OpenProcess(PROCESS_SET_INFORMATION, FALSE, pid);
+    if (!hProc) {
+        if (errOut) *errOut = GetLastError();
+        return false;
+    }
+    BOOL ok = SetProcessAffinityMask(hProc, mask);
+    DWORD err = ok ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(hProc);
+    if (errOut) *errOut = err;
+    return ok != FALSE;
 }
 
 bool RestartProcessAsAdmin(const std::wstring& exePath) {

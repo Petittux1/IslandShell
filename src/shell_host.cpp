@@ -3,6 +3,7 @@
 #include "mac_gradient_theme.h"
 #include "mac_i18n.h"
 #include "shell_context_actions.h"
+#include "windhawk_shim.h"
 #include "window_animator.h"
 
 #include <shlobj.h>
@@ -57,6 +58,8 @@ constexpr UINT WM_APP_SYNC_WALLPAPER = WM_APP + 222;
 constexpr UINT WM_APP_OPEN_MONITOR = WM_APP + 223;
 constexpr UINT WM_APP_RELOAD_WALLPAPER = WM_APP + 224;
 constexpr UINT WM_APP_PREPARE_CLOSE_ANIM = WM_APP + 225;
+constexpr UINT WM_APP_WIN_SNAP = WM_APP + 226;
+constexpr UINT WM_APP_MINIMIZE_ALL = WM_APP + 227;
 
 bool IsWallpaperSettingChange(WPARAM wParam, LPARAM lParam) {
     if (wParam == SPI_SETDESKWALLPAPER) return true;
@@ -1245,6 +1248,147 @@ void ShellHost::ToggleDesktop() {
     }
 }
 
+void ShellHost::SnapForegroundWindow(int dir) {
+    HWND fg = GetForegroundWindow();
+    if (!fg || !IsWindow(fg) || !IsWindowVisible(fg)) return;
+    if (GetAncestor(fg, GA_ROOT) != fg) return;
+    LONG_PTR ex = GetWindowLongPtrW(fg, GWL_EXSTYLE);
+    if ((ex & WS_EX_TOOLWINDOW) && !(ex & WS_EX_APPWINDOW)) return;
+    WCHAR cls[64]{};
+    GetClassNameW(fg, cls, ARRAYSIZE(cls));
+    if (_wcsicmp(cls, L"Progman") == 0 || _wcsicmp(cls, L"WorkerW") == 0 ||
+        _wcsicmp(cls, L"Shell_TrayWnd") == 0 || _wcsicmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
+        _wcsicmp(cls, L"Windows.UI.Core.CoreWindow") == 0 ||
+        wcsncmp(cls, L"MacIslandDock", 13) == 0 ||
+        wcsncmp(cls, L"WindhawkMacIslandDock", 21) == 0) {
+        return;
+    }
+
+    // Prune dead HWNDs from snap state map
+    for (auto it = m_snapStates.begin(); it != m_snapStates.end();) {
+        if (!IsWindow(it->first)) it = m_snapStates.erase(it);
+        else ++it;
+    }
+
+    HMONITOR mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(mon, &mi)) return;
+
+    int cur = 0;
+    if (auto it = m_snapStates.find(fg); it != m_snapStates.end()) {
+        cur = it->second;
+    }
+    const bool zoomed = IsZoomed(fg) != FALSE;
+
+    // 0=None, 1=Left, 2=Right, 3=TopLeft, 4=BottomLeft, 5=TopRight, 6=BottomRight
+    int next = cur;
+    auto applyRect = [&](const RECT& target) {
+        if (zoomed || IsIconic(fg)) ShowWindow(fg, SW_RESTORE);
+        RECT wr{}, ext{};
+        int padL = 0, padT = 0, padR = 0, padB = 0;
+        if (GetWindowRect(fg, &wr) &&
+            SUCCEEDED(DwmGetWindowAttribute(fg, DWMWA_EXTENDED_FRAME_BOUNDS, &ext, sizeof(ext)))) {
+            padL = ext.left - wr.left;
+            padT = ext.top - wr.top;
+            padR = wr.right - ext.right;
+            padB = wr.bottom - ext.bottom;
+        }
+        SetWindowPos(fg, nullptr,
+                     target.left - padL,
+                     target.top - padT,
+                     (target.right - target.left) + padL + padR,
+                     (target.bottom - target.top) + padT + padB,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+    };
+
+    const RECT wa = mi.rcWork;
+    const int midX = (wa.left + wa.right) / 2;
+    const int midY = (wa.top + wa.bottom) / 2;
+
+    if (dir == 0) {  // Win+Left
+        if (cur == 2 || cur == 5 || cur == 6) {
+            ShowWindow(fg, SW_RESTORE);
+            m_snapStates[fg] = 0;
+            return;
+        }
+        if (cur == 1) {
+            // Move to monitor on the left if available
+            POINT probe{mi.rcMonitor.left - 16, (mi.rcMonitor.top + mi.rcMonitor.bottom) / 2};
+            HMONITOR prevMon = MonitorFromPoint(probe, MONITOR_DEFAULTTONULL);
+            if (prevMon && prevMon != mon) {
+                MONITORINFO pmi{sizeof(pmi)};
+                if (GetMonitorInfoW(prevMon, &pmi)) {
+                    int pmx = (pmi.rcWork.left + pmi.rcWork.right) / 2;
+                    applyRect({pmx, pmi.rcWork.top, pmi.rcWork.right, pmi.rcWork.bottom});
+                    m_snapStates[fg] = 2;
+                    return;
+                }
+            }
+        }
+        applyRect({wa.left, wa.top, midX, wa.bottom});
+        m_snapStates[fg] = 1;
+    } else if (dir == 1) {  // Win+Right
+        if (cur == 1 || cur == 3 || cur == 4) {
+            ShowWindow(fg, SW_RESTORE);
+            m_snapStates[fg] = 0;
+            return;
+        }
+        if (cur == 2) {
+            POINT probe{mi.rcMonitor.right + 16, (mi.rcMonitor.top + mi.rcMonitor.bottom) / 2};
+            HMONITOR nextMon = MonitorFromPoint(probe, MONITOR_DEFAULTTONULL);
+            if (nextMon && nextMon != mon) {
+                MONITORINFO nmi{sizeof(nmi)};
+                if (GetMonitorInfoW(nextMon, &nmi)) {
+                    int nmx = (nmi.rcWork.left + nmi.rcWork.right) / 2;
+                    applyRect({nmi.rcWork.left, nmi.rcWork.top, nmx, nmi.rcWork.bottom});
+                    m_snapStates[fg] = 1;
+                    return;
+                }
+            }
+        }
+        applyRect({midX, wa.top, wa.right, wa.bottom});
+        m_snapStates[fg] = 2;
+    } else if (dir == 2) {  // Win+Up
+        if (cur == 1) { applyRect({wa.left, wa.top, midX, midY}); next = 3; }
+        else if (cur == 2) { applyRect({midX, wa.top, wa.right, midY}); next = 5; }
+        else if (cur == 4) { applyRect({wa.left, wa.top, midX, wa.bottom}); next = 1; }
+        else if (cur == 6) { applyRect({midX, wa.top, wa.right, wa.bottom}); next = 2; }
+        else { ShowWindow(fg, SW_MAXIMIZE); next = 0; }
+        m_snapStates[fg] = next;
+    } else if (dir == 3) {  // Win+Down
+        if (zoomed) { ShowWindow(fg, SW_RESTORE); next = 0; }
+        else if (cur == 1) { applyRect({wa.left, midY, midX, wa.bottom}); next = 4; }
+        else if (cur == 2) { applyRect({midX, midY, wa.right, wa.bottom}); next = 6; }
+        else if (cur == 3) { applyRect({wa.left, wa.top, midX, wa.bottom}); next = 1; }
+        else if (cur == 5) { applyRect({midX, wa.top, wa.right, wa.bottom}); next = 2; }
+        else { ShowWindowAsync(fg, SW_MINIMIZE); next = 0; }
+        m_snapStates[fg] = next;
+    }
+}
+
+void ShellHost::MinimizeAllWindows() {
+    EnumWindows([](HWND h, LPARAM) -> BOOL {
+        if (!IsWindowVisible(h) || IsIconic(h)) return TRUE;
+        if (GetAncestor(h, GA_ROOT) != h) return TRUE;
+        LONG_PTR style = GetWindowLongPtrW(h, GWL_STYLE);
+        if (!(style & WS_MINIMIZEBOX)) return TRUE;
+        LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        if ((ex & WS_EX_TOOLWINDOW) && !(ex & WS_EX_APPWINDOW)) return TRUE;
+        if (GetWindow(h, GW_OWNER) && !(ex & WS_EX_APPWINDOW)) return TRUE;
+        DWORD cloaked = 0;
+        if (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0) return TRUE;
+        WCHAR cls[64]{};
+        GetClassNameW(h, cls, ARRAYSIZE(cls));
+        if (_wcsicmp(cls, L"Progman") == 0 || _wcsicmp(cls, L"WorkerW") == 0 ||
+            _wcsicmp(cls, L"Shell_TrayWnd") == 0 || _wcsicmp(cls, L"Windows.UI.Core.CoreWindow") == 0 ||
+            wcsncmp(cls, L"MacIslandDock", 13) == 0 || wcsncmp(cls, L"WindhawkMacIslandDock", 21) == 0) {
+            return TRUE;
+        }
+        ShowWindowAsync(h, SW_MINIMIZE);
+        return TRUE;
+    }, 0);
+}
+
 void ShellHost::CycleKeyboardLayout(bool backwards) {
     HKL list[32]{};
     int n = GetKeyboardLayoutList(ARRAYSIZE(list), list);
@@ -1648,6 +1792,27 @@ LRESULT CALLBACK ShellHost::LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARA
                         }
                         return 1;
                     }
+                    if (!shiftHeld && WhShim_GetSettingInt(L"shell.winSnap", 1) != 0) {
+                        if (kb->vkCode == 'M') {
+                            if (down) {
+                                SendDummyKey();
+                                PostMessageW(tray, WM_APP_MINIMIZE_ALL, 0, 0);
+                            }
+                            return 1;
+                        }
+                        int snapDir = -1;
+                        if (kb->vkCode == VK_LEFT) snapDir = 0;
+                        else if (kb->vkCode == VK_RIGHT) snapDir = 1;
+                        else if (kb->vkCode == VK_UP) snapDir = 2;
+                        else if (kb->vkCode == VK_DOWN) snapDir = 3;
+                        if (snapDir >= 0) {
+                            if (down) {
+                                SendDummyKey();
+                                PostMessageW(tray, WM_APP_WIN_SNAP, static_cast<WPARAM>(snapDir), 0);
+                            }
+                            return 1;
+                        }
+                    }
                 }
             }
         }
@@ -1722,6 +1887,12 @@ LRESULT CALLBACK ShellHost::TrayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
             return 0;
         case WM_APP_TOGGLE_DESKTOP:
             self->ToggleDesktop();
+            return 0;
+        case WM_APP_WIN_SNAP:
+            self->SnapForegroundWindow(static_cast<int>(wParam));
+            return 0;
+        case WM_APP_MINIMIZE_ALL:
+            self->MinimizeAllWindows();
             return 0;
         case WM_APP_OPEN_SNIP:
             ShellExecuteW(nullptr, L"open", L"ms-screenclip:", nullptr, nullptr, SW_SHOWNORMAL);

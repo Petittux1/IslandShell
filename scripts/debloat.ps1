@@ -130,72 +130,8 @@ if (-not (Test-IsAdmin)) {
     throw "Administrator privileges are required for -Apply or -Undo."
 }
 
-if ($Apply) {
-    if (-not (Test-Path $backupDir)) {
-        New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
-    }
-    if (Test-Path $backupFile) {
-        Write-Host "Backup already exists at $backupFile (already applied). Run -Undo first if you want a fresh snapshot."
-        exit 0
-    }
-
-    $svcBackups = @()
-    foreach ($s in $services) {
-        $info = Get-ServiceStartInfo $s.Name
-        if ($info) { $svcBackups += $info }
-    }
-
-    $regBackups = @()
-    foreach ($r in $regPolicies) {
-        $regBackups += (Get-RegValueInfo $r.Path $r.Name)
-    }
-
-    $snapshot = [PSCustomObject]@{
-        CreatedAt = (Get-Date).ToString('o')
-        Services  = $svcBackups
-        Registry  = $regBackups
-    }
-    $snapshot | ConvertTo-Json -Depth 5 | Set-Content -Path $backupFile -Encoding UTF8
-    Write-Host "Saved full pre-debloat snapshot to $backupFile"
-
-    $svcOk = 0
-    foreach ($s in $services) {
-        $info = Get-ServiceStartInfo $s.Name
-        if (-not $info) { continue }
-        try {
-            Stop-Service -Name $s.Name -Force -ErrorAction SilentlyContinue
-            & sc.exe config $s.Name start= disabled | Out-Null
-            if ($LASTEXITCODE -eq 0) { $svcOk++ }
-        } catch {
-            Write-Warning "Failed disabling service $($s.Name): $($_.Exception.Message)"
-        }
-    }
-
-    $regOk = 0
-    foreach ($r in $regPolicies) {
-        try {
-            if (-not (Test-Path $r.Path)) {
-                New-Item -Path $r.Path -Force | Out-Null
-            }
-            Set-ItemProperty -Path $r.Path -Name $r.Name -Value ([int]$r.Value) -Type DWord -Force
-            $regOk++
-        } catch {
-            Write-Warning "Failed setting $($r.Path)\$($r.Name): $($_.Exception.Message)"
-        }
-    }
-
-    Write-Host "Debloat applied: $svcOk/$($svcBackups.Count) services disabled, $regOk/$($regPolicies.Count) policies set."
-    Write-Host "To completely revert: powershell -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Undo"
-    exit 0
-}
-
-if ($Undo) {
-    if (-not (Test-Path $backupFile)) {
-        Write-Host "No backup found at $backupFile. Nothing to undo."
-        exit 0
-    }
-
-    $snapshot = Get-Content -Path $backupFile -Raw -Encoding UTF8 | ConvertFrom-Json
+function Invoke-DebloatRollback([string]$BackupPath) {
+    $snapshot = Get-Content -Path $BackupPath -Raw -Encoding UTF8 | ConvertFrom-Json
 
     $svcRestored = 0
     foreach ($sb in $snapshot.Services) {
@@ -225,7 +161,7 @@ if ($Undo) {
                     New-Item -Path $rb.Path -Force | Out-Null
                 }
                 $vk = if ($rb.Kind) { $rb.Kind } else { 'DWord' }
-                Set-ItemProperty -Path $rb.Path -Name $rb.Name -Value $rb.Value -Type $vk -Force
+                Set-ItemProperty -Path $rb.Path -Name $rb.Name -Value $rb.Value -Type $vk -Force -ErrorAction Stop
             } else {
                 if (Test-Path $rb.Path) {
                     Remove-ItemProperty -Path $rb.Path -Name $rb.Name -ErrorAction SilentlyContinue
@@ -233,11 +169,110 @@ if ($Undo) {
             }
             $regRestored++
         } catch {
-            Write-Warning "Failed restoring $($rb.Path)\$($rb.Name): $($_.Exception.Message)"
+            $msg = $_.Exception.Message
+            if ($msg -match 'Access|Denied|unauthorized|UCPD') {
+                Write-Warning "[UCPD/Protected - skipped] restoring $($rb.Path)\$($rb.Name): $msg"
+            } else {
+                Write-Warning "Failed restoring $($rb.Path)\$($rb.Name): $msg"
+            }
         }
     }
 
-    Remove-Item -Path $backupFile -Force
+    Remove-Item -Path $BackupPath -Force -ErrorAction SilentlyContinue
     Write-Host "Debloat reverted cleanly: $svcRestored services restored, $regRestored registry values restored, backup cleared."
+}
+
+function Set-SafeRegPolicy([string]$Path, [string]$Name, [int]$Value) {
+    try {
+        if (-not (Test-Path $Path)) {
+            New-Item -Path $Path -Force -ErrorAction Stop | Out-Null
+        }
+        Set-ItemProperty -Path $Path -Name $Name -Value $Value -Type DWord -Force -ErrorAction Stop
+        return $true
+    } catch [System.UnauthorizedAccessException] {
+        Write-Warning "[UCPD/Protected - skipped] $Path\$Name"
+        return $false
+    } catch {
+        $msg = $_.Exception.Message
+        if ($msg -match 'Access|Denied|unauthorized|not allowed|UCPD|TaskbarDa|UserChoice') {
+            Write-Warning "[UCPD/Protected - skipped] $Path\$Name : $msg"
+        } else {
+            Write-Warning "Failed setting $Path\$Name : $msg"
+        }
+        return $false
+    }
+}
+
+if ($Apply) {
+    if (-not (Test-Path $backupDir)) {
+        New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
+    }
+    if (Test-Path $backupFile) {
+        Write-Host "Backup already exists at $backupFile (already applied). Run -Undo first if you want a fresh snapshot."
+        exit 0
+    }
+
+    $svcBackups = @()
+    foreach ($s in $services) {
+        $info = Get-ServiceStartInfo $s.Name
+        if ($info) { $svcBackups += $info }
+    }
+
+    $regBackups = @()
+    foreach ($r in $regPolicies) {
+        $regBackups += (Get-RegValueInfo $r.Path $r.Name)
+    }
+
+    $snapshot = [PSCustomObject]@{
+        CreatedAt = (Get-Date).ToString('o')
+        Services  = $svcBackups
+        Registry  = $regBackups
+    }
+    $snapshot | ConvertTo-Json -Depth 5 | Set-Content -Path $backupFile -Encoding UTF8
+    Write-Host "Saved full pre-debloat snapshot to $backupFile"
+
+    try {
+        $svcOk = 0
+        foreach ($s in $services) {
+            $info = Get-ServiceStartInfo $s.Name
+            if (-not $info) { continue }
+            try {
+                Stop-Service -Name $s.Name -Force -ErrorAction SilentlyContinue
+                & sc.exe config $s.Name start= disabled | Out-Null
+                if ($LASTEXITCODE -eq 0) { $svcOk++ }
+            } catch {
+                Write-Warning "Failed disabling service $($s.Name): $($_.Exception.Message)"
+            }
+        }
+
+        $regOk = 0
+        $regSkipped = 0
+        foreach ($r in $regPolicies) {
+            if (Set-SafeRegPolicy -Path $r.Path -Name $r.Name -Value ([int]$r.Value)) {
+                $regOk++
+            } else {
+                $regSkipped++
+            }
+        }
+
+        Write-Host "Debloat applied: $svcOk/$($svcBackups.Count) services disabled, $regOk/$($regPolicies.Count) policies set ($regSkipped skipped/protected)."
+        Write-Host "To completely revert: powershell -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Undo"
+        exit 0
+    } catch {
+        Write-Warning "Fatal error during -Apply ($($_.Exception.Message)); rolling back from snapshot..."
+        if (Test-Path $backupFile) {
+            Invoke-DebloatRollback -BackupPath $backupFile
+        }
+        throw
+    }
+}
+
+if ($Undo) {
+    if (-not (Test-Path $backupFile)) {
+        Write-Host "No backup found at $backupFile. Nothing to undo."
+        exit 0
+    }
+
+    Invoke-DebloatRollback -BackupPath $backupFile
     exit 0
 }

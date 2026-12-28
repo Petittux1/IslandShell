@@ -907,6 +907,7 @@ void StandaloneDock::LoadSettings() {
     m_cfg.showDurationMs = std::clamp(WhShim_GetSettingInt(L"hiding.showDuration", 260), 0, 1000);
     m_cfg.hideDurationMs = std::clamp(WhShim_GetSettingInt(L"hiding.hideDuration", 220), 0, 1000);
     m_cfg.fullscreenGuard = WhShim_GetSettingInt(L"hiding.fullscreenGuard", 1) != 0;
+    m_cfg.hideOverBorderlessFullscreen = WhShim_GetSettingInt(L"dock.hideOverBorderlessFullscreen", 1) != 0;
     m_cfg.locked = WhShim_GetSettingInt(L"dock.locked", 0) != 0;
     m_cfg.squircleIcons = WhShim_GetSettingInt(L"dock.squircleIcons", 1) != 0;
     m_cfg.macosIconPack = WhShim_GetSettingInt(L"dock.macosIconPack", 0) != 0;
@@ -2773,7 +2774,7 @@ void StandaloneDock::ApplyMonitorFrameRate(HMONITOR mon) {
 }
 
 bool StandaloneDock::IsFullscreenOnMonitor(HMONITOR mon) const {
-    if (!m_cfg.fullscreenGuard || !mon) return false;
+    if ((!m_cfg.fullscreenGuard && !m_cfg.hideOverBorderlessFullscreen) || !mon) return false;
     if (IsIslandPanelOpen()) return false;
 
     HWND fg = GetForegroundWindow();
@@ -2788,6 +2789,13 @@ bool StandaloneDock::IsFullscreenOnMonitor(HMONITOR mon) const {
 
     MONITORINFO mi{sizeof(mi)};
     if (!GetMonitorInfoW(mon, &mi)) return false;
+
+    if (m_cfg.fullscreenGuard && fg && MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) == mon) {
+        QUERY_USER_NOTIFICATION_STATE qns = QUNS_ACCEPTS_NOTIFICATIONS;
+        if (SUCCEEDED(SHQueryUserNotificationState(&qns)) && qns == QUNS_RUNNING_D3D_FULL_SCREEN) {
+            return true;
+        }
+    }
 
     auto isFullscreenCandidate = [&](HWND w) -> bool {
         if (!w || !IsWindowVisible(w) || IsIconic(w) || w == m_hwnd || w == m_tooltipHwnd) {
@@ -2807,8 +2815,24 @@ bool StandaloneDock::IsFullscreenOnMonitor(HMONITOR mon) const {
         if (MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) != mon) return false;
         RECT wr{};
         if (!GetWindowRect(w, &wr)) return false;
-        return wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top &&
-               wr.right >= mi.rcMonitor.right && wr.bottom >= mi.rcMonitor.bottom;
+        const LONG_PTR style = GetWindowLongPtrW(w, GWL_STYLE);
+        const bool hasCaption = (style & WS_CAPTION) == WS_CAPTION;
+        const bool isBorderless = !hasCaption || (style & WS_POPUP) != 0;
+        const int tol = isBorderless ? 2 : 0;
+        const bool coversMonitor =
+            wr.left <= mi.rcMonitor.left + tol && wr.top <= mi.rcMonitor.top + tol &&
+            wr.right >= mi.rcMonitor.right - tol && wr.bottom >= mi.rcMonitor.bottom - tol;
+        if (!coversMonitor) return false;
+        if (isBorderless && !m_cfg.hideOverBorderlessFullscreen) return false;
+        if (!isBorderless && !m_cfg.fullscreenGuard) return false;
+        // Normal zoomed app with caption should not trigger borderless game guard
+        if (hasCaption && IsZoomed(w)) {
+            const bool coversStrictly =
+                wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top &&
+                wr.right >= mi.rcMonitor.right && wr.bottom >= mi.rcMonitor.bottom;
+            if (!coversStrictly) return false;
+        }
+        return true;
     };
 
     if (isFullscreenCandidate(fg)) return true;

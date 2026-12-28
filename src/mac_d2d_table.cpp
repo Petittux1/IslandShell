@@ -497,11 +497,34 @@ void D2DTableView::Paint(HDC targetDc) {
                     cell.text.clear();
                     cell.useCustomColor = false;
                     cell.color = kTextPrimaryRef;
+                    cell.ecoBadge = false;
                     if (m_cb.getCell) m_cb.getCell(r, static_cast<int>(c), cell);
                     if (cell.text.empty()) continue;
 
                     float left = m_colLefts[c] + kPadX + (c == 0 ? iconReserve : 0.0f);
                     float right = m_colLefts[c] + m_colWidths[c] - kPadX;
+                    if (c == 0 && cell.ecoBadge && right - left > 58.0f) {
+                        const float badgeW = 32.0f;
+                        const float badgeH = 15.0f;
+                        const float bx = right - badgeW;
+                        const float by = y + (kRowDip - badgeH) * 0.5f;
+                        D2D1_ROUNDED_RECT ecoRr = D2D1::RoundedRect(
+                            D2D1::RectF(bx, by, bx + badgeW, by + badgeH), 7.5f, 7.5f);
+                        br->SetColor(D2DColor(0x30D158, 0.20f));
+                        rt->FillRoundedRectangle(ecoRr, br.Get());
+                        br->SetColor(D2DColor(0x30D158, 0.65f));
+                        rt->DrawRoundedRectangle(ecoRr, br.Get(), 0.8f);
+                        if (m_fontGlyph) {
+                            // Draw crisp mini leaf + "E" label using cell font
+                            ComPtr<IDWriteTextFormat> prevFmt;
+                            m_fontHdr->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                            br->SetColor(D2DColor(0x52E078, 0.98f));
+                            rt->DrawTextW(L"Eco", 3, m_fontHdr.Get(),
+                                          D2D1::RectF(bx, by - 0.5f, bx + badgeW, by + badgeH),
+                                          br.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        }
+                        right = bx - 6.0f;
+                    }
                     if (right <= left + 4.0f) continue;
 
                     br->SetColor(cell.useCustomColor ? ColorFromRef(cell.color, 1.0f)

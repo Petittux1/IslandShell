@@ -78,6 +78,7 @@ class StandaloneDock {
         int showDurationMs = 260;
         int hideDurationMs = 220;
         bool fullscreenGuard = true;
+        bool hideOverBorderlessFullscreen = true;
         bool locked = false;
         bool squircleIcons = true;
         bool macosIconPack = false;

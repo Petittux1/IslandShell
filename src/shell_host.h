@@ -37,6 +37,8 @@ class ShellHost {
     void EnsureInputMethodHostAsync();
     void OpenRunDialog();
     void ToggleDesktop();
+    void SnapForegroundWindow(int dir);
+    void MinimizeAllWindows();
     void CycleKeyboardLayout(bool backwards);
     void AdjustSystemVolume(int action);
     void HandleVolumeAction(int action, int source);
@@ -74,6 +76,7 @@ class ShellHost {
     bool m_taskbarBroadcastDone = false;
     std::vector<HWND> m_hiddenTaskbars;
     std::vector<HWND> m_desktopMinimized;
+    std::unordered_map<HWND, int> m_snapStates;  // 0=None,1=L,2=R,3=TL,4=BL,5=TR,6=BR
     AltTabSwitcher m_altTab;
     AudioInterfaceCtl m_audioIfaceCtl;
     MacRunDialog m_runDialog;

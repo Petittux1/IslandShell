@@ -63,6 +63,7 @@ private:
         ProcEndTask,
         ProcOpenLocation,
         ProcNewTask,
+        ProcQuietToggle,
         PerfNavCard,
         StartupToggle,
         StartupOpenLoc,
@@ -153,6 +154,7 @@ private:
     D2D1_RECT_F m_segPerfRect{};
     D2D1_RECT_F m_segStartRect{};
     D2D1_RECT_F m_searchRect{};
+    D2D1_RECT_F m_quietBtnRect{};
     D2D1_RECT_F m_themeBtnRect{};
     D2D1_RECT_F m_taskmgrRect{};
     D2D1_RECT_F m_procEndRect{};

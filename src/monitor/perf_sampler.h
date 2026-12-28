@@ -30,6 +30,9 @@ struct ProcessRow {
     uint32_t handleCount = 0;
     int iconIndex = -1;
     bool isSuspended = false;
+    DWORD priorityClass = NORMAL_PRIORITY_CLASS;
+    bool efficiencyMode = false;
+    bool isQuietListed = false;
 };
 
 struct GpuAdapterSnapshot {
@@ -54,6 +57,9 @@ struct SystemSnapshot {
     uint32_t baseMhz = 0;
     double cpuTotalPercent = 0.0;
     std::vector<float> corePercents;
+    std::vector<uint8_t> coreClasses;  // 0=uniform, 1=P-Core, 2=E-Core, 3=LP-E Core
+    bool isHybridCpu = false;
+    uint32_t quietActiveCount = 0;
     std::array<float, kHistoryLen> cpuHistory{};
     uint32_t processCount = 0;
     uint32_t threadCount = 0;
@@ -122,14 +128,29 @@ public:
     void Stop();
     void SetMinimized(bool minimized);
 
+    void SetQuietBackgroundEnabled(bool enabled);
+    bool IsQuietBackgroundEnabled() const { return m_quietEnabled.load(std::memory_order_acquire); }
+    bool IsProcessQuietListed(const std::wstring& exeName) const;
+    bool ToggleProcessQuietListed(const std::wstring& exeName);
+    void RequestImmediateRefresh();
+
     std::shared_ptr<const SystemSnapshot> Latest() const;
 
 private:
     void WorkerLoop();
+    void LoadQuietSettings();
+    void SaveQuietEnabled(bool enabled);
+    void SaveQuietListLocked() const;
+    void RestoreAllQuietPids();
 
     HWND m_notifyWnd = nullptr;
     std::atomic<bool> m_stop{false};
     std::atomic<bool> m_minimized{false};
+    std::atomic<bool> m_quietEnabled{false};
+    std::atomic<bool> m_forceMetaRefresh{true};
+    mutable std::mutex m_quietMu;
+    std::vector<std::wstring> m_quietNames;       // lowercase exe names
+    std::vector<uint32_t> m_quietAppliedPids;     // PIDs currently throttled by Quiet mode
     std::mutex m_cvMu;
     std::condition_variable m_cv;
     std::thread m_thread;
@@ -143,6 +164,10 @@ bool SetStartupItemEnabled(const StartupItem& item, bool enable, DWORD* lastErrO
 
 bool TerminateProcessByPid(uint32_t pid, DWORD* errOut = nullptr);
 bool TerminateProcessTree(uint32_t rootPid, const std::vector<ProcessRow>& rows, DWORD* errOut = nullptr);
+bool SetProcessEfficiencyMode(uint32_t pid, bool enable, DWORD* errOut = nullptr);
+bool SetProcessPriorityByPid(uint32_t pid, DWORD priorityClass, DWORD* errOut = nullptr);
+bool GetProcessAffinityByPid(uint32_t pid, DWORD_PTR& procMaskOut, DWORD_PTR& sysMaskOut);
+bool SetProcessAffinityByPid(uint32_t pid, DWORD_PTR mask, DWORD* errOut = nullptr);
 bool RestartProcessAsAdmin(const std::wstring& exePath);
 void OpenProcessFileLocation(const std::wstring& exePath);
 void ShowFilePropertiesDialog(HWND owner, const std::wstring& exePath);

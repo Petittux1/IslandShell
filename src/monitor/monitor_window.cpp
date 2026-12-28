@@ -32,6 +32,10 @@ constexpr UINT_PTR kScrollFlushTimerId = 11;
 enum {
     kCmdEndTask = 41001,
     kCmdEndTree,
+    kCmdEcoToggle,
+    kCmdQuietToggle,
+    kCmdPriorityMenu,
+    kCmdAffinityMenu,
     kCmdOpenLoc,
     kCmdCopyPath,
     kCmdRestartAdmin,
@@ -213,6 +217,7 @@ void MacMonitorWindow::CreateChildControls() {
                     out.text = pr.name;
                     out.color = RGB(240, 243, 250);
                     out.useCustomColor = true;
+                    out.ecoBadge = pr.efficiencyMode;
                     break;
                 case 1:
                     swprintf_s(buf, L"%u", pr.pid);
@@ -421,6 +426,7 @@ void MacMonitorWindow::ComputeGeometry(float winW, float winH) {
     m_taskmgrRect = D2D1::RectF(winW - 42.0f, 10.0f, winW - 12.0f, 38.0f);
     m_themeBtnRect = D2D1::RectF(winW - 78.0f, 10.0f, winW - 48.0f, 38.0f);
     m_searchRect = D2D1::RectF(cardL + kCardRadius, kTitlebarH + 8.0f, std::min(cardL + 332.0f, cardR - kCardRadius), kTitlebarH + kFilterBarH - 4.0f);
+    m_quietBtnRect = D2D1::RectF(cardR - kCardRadius - 176.0f, kTitlebarH + 8.0f, cardR - kCardRadius, kTitlebarH + kFilterBarH - 4.0f);
 
     // Footer buttons inside floating rounded card
     const float fTop = winH - kFrameInset - kFooterH + 7.0f;
@@ -679,6 +685,28 @@ void MacMonitorWindow::Render(HDC targetDc) {
                         D2D1::RectF(m_searchRect.left + 4.0f, m_searchRect.top,
                                     m_searchRect.left + 26.0f, m_searchRect.bottom),
                         brush.Get());
+
+        // Quiet background pill in Processes toolbar
+        if (m_quietBtnRect.left > m_searchRect.right + 12.0f) {
+            const bool qOn = m_sampler.IsQuietBackgroundEnabled();
+            const bool qHov = (m_hoverHit.kind == HitKind::ProcQuietToggle);
+            D2D1_ROUNDED_RECT qrr = D2D1::RoundedRect(m_quietBtnRect, 8.0f, 8.0f);
+            brush->SetColor(qOn ? macui::D2DColor(0x30D158, qHov ? 0.28f : 0.20f)
+                                : (qHov ? macui::kSurfaceHoverD2D() : surfaceD2D));
+            m_rt->FillRoundedRectangle(qrr, brush.Get());
+            brush->SetColor(qOn ? macui::D2DColor(0x30D158, 0.65f) : macui::D2DColor(0xFFFFFF, 0.065f));
+            m_rt->DrawRoundedRectangle(qrr, brush.Get(), 1.0f);
+
+            std::wstring qLbl = maci18n::Pick(lang, L"Quiet background", L"Arri\u00e8re-plan discret", L"\u9759\u9ed8\u540e\u53f0");
+            if (qOn && m_snap && m_snap->quietActiveCount > 0) {
+                qLbl += L" \u00b7 " + std::to_wstring(m_snap->quietActiveCount);
+            }
+            brush->SetColor(qOn ? macui::D2DColor(0x5AE67E, 1.0f) : macui::kTextSecondaryD2D());
+            m_fontUi11->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            m_rt->DrawTextW(qLbl.c_str(), static_cast<UINT32>(qLbl.size()), m_fontUi11.Get(),
+                            m_quietBtnRect, brush.Get());
+            m_fontUi11->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        }
     }
 
     // Theme & Accent palette button + fallback Taskmgr button on top right
@@ -1130,6 +1158,24 @@ void MacMonitorWindow::RenderPerformanceView(float winW, float winH, ID2D1SolidC
         // Per-core mini utilization bars across up to 12 columns
         const int cores = static_cast<int>(m_snap->corePercents.size());
         if (cores > 0) {
+            if (m_snap->isHybridCpu) {
+                int pCnt = 0, eCnt = 0, lpeCnt = 0;
+                for (uint8_t cls : m_snap->coreClasses) {
+                    if (cls == 1) pCnt++;
+                    else if (cls == 3) lpeCnt++;
+                    else if (cls == 2) eCnt++;
+                }
+                WCHAR hbuf[96]{};
+                if (lpeCnt > 0) {
+                    swprintf_s(hbuf, L"P-Cores: %d  \u00b7  E-Cores: %d  \u00b7  LP-E: %d", pCnt, eCnt, lpeCnt);
+                } else {
+                    swprintf_s(hbuf, L"P-Cores: %d  \u00b7  E-Cores: %d", pCnt, eCnt);
+                }
+                brush->SetColor(macui::kTextSecondaryD2D());
+                m_rt->DrawTextW(hbuf, static_cast<UINT32>(wcslen(hbuf)), m_fontUi11.Get(),
+                                D2D1::RectF(pLeft, pTop - 2.0f, pRight, pTop + 14.0f), brush);
+                pTop += 16.0f;
+            }
             const int cols = std::min(12, cores);
             const int rows = (cores + cols - 1) / cols;
             const float gapX = 6.0f;
@@ -1142,6 +1188,7 @@ void MacMonitorWindow::RenderPerformanceView(float winW, float winH, ID2D1SolidC
                 float bx = pLeft + cIdx * (barW + gapX);
                 float by = pTop + rIdx * (barH + gapY);
                 D2D1_RECT_F tr = D2D1::RectF(bx, by, bx + barW, by + barH);
+                const uint8_t cls = (c < static_cast<int>(m_snap->coreClasses.size())) ? m_snap->coreClasses[c] : 0;
                 brush->SetColor(macui::kSurfaceD2D());
                 m_rt->FillRoundedRectangle(D2D1::RoundedRect(tr, 4.0f, 4.0f), brush);
 
@@ -1149,8 +1196,10 @@ void MacMonitorWindow::RenderPerformanceView(float winW, float winH, ID2D1SolidC
                 if (pct > 0.01f) {
                     float fh = std::max(3.0f, barH * pct);
                     D2D1_RECT_F fr = D2D1::RectF(bx, by + (barH - fh), bx + barW, by + barH);
+                    D2D1_COLOR_F baseCol = (cls == 2) ? macui::kNetTealD2D()
+                        : ((cls == 3) ? macui::kMemGreenD2D() : accentD2D);
                     brush->SetColor(pct > 0.85f ? macui::kDangerRedD2D()
-                        : (pct > 0.60f ? macui::kDiskOrangeD2D() : accentD2D));
+                        : (pct > 0.60f ? macui::kDiskOrangeD2D() : baseCol));
                     m_rt->FillRoundedRectangle(D2D1::RoundedRect(fr, 4.0f, 4.0f), brush);
                 }
             }
@@ -1420,6 +1469,23 @@ void MacMonitorWindow::ShowProcessContextMenu(POINT screenPt) {
         L'\uE8BB', L"", canKill, false, false, true));
     items.push_back({0, L"", L"", true});
     items.push_back(makeIconItem(
+        kCmdEcoToggle,
+        maci18n::Pick(lang, L"Efficiency Mode (EcoQoS)", L"Mode Efficacit\u00e9 (EcoQoS)", L"\u6548\u7387\u6a21\u5f0f (EcoQoS)"),
+        L'\uEC0A', L"", canKill, p->efficiencyMode));
+    items.push_back(makeIconItem(
+        kCmdQuietToggle,
+        maci18n::Pick(lang, L"Quiet in background", L"Discret en arri\u00e8re-plan", L"\u540e\u53f0\u9759\u9ed8\u964d\u9891"),
+        L'\uE708', L"", canKill, p->isQuietListed));
+    items.push_back(makeIconItem(
+        kCmdPriorityMenu,
+        maci18n::Pick(lang, L"Set priority\u2026", L"D\u00e9finir la priorit\u00e9\u2026", L"\u8bbe\u7f6e\u4f18\u5148\u7ea7\u2026"),
+        L'\uE9D9', L"", canKill));
+    items.push_back(makeIconItem(
+        kCmdAffinityMenu,
+        maci18n::Pick(lang, L"Set affinity\u2026", L"D\u00e9finir l'affinit\u00e9\u2026", L"\u8bbe\u7f6e\u76f8\u5173\u6027\u2026"),
+        L'\uE950', L"", canKill));
+    items.push_back({0, L"", L"", true});
+    items.push_back(makeIconItem(
         kCmdOpenLoc,
         maci18n::Pick(lang, L"Open file location", L"Ouvrir l'emplacement du fichier", L"\u6253\u5f00\u6587\u4ef6\u4f4d\u7f6e"),
         L'\uED25', L"", hasPath));
@@ -1436,11 +1502,120 @@ void MacMonitorWindow::ShowProcessContextMenu(POINT screenPt) {
         maci18n::Pick(lang, L"Properties", L"Propri\u00e9t\u00e9s", L"\u5c5e\u6027"),
         L'\uE946', L"", hasPath));
 
+    const uint32_t targetPid = p->pid;
+    const std::wstring targetName = p->name;
+    const bool wasEco = p->efficiencyMode;
+    const DWORD curPrio = p->priorityClass;
+
     int cmd = macui::ShowMacGlassMenu(m_hwnd, screenPt, items);
 
     switch (cmd) {
         case kCmdEndTask: EndSelectedProcess(false); break;
         case kCmdEndTree: EndSelectedProcess(true); break;
+        case kCmdEcoToggle: {
+            DWORD err = ERROR_SUCCESS;
+            if (!SetProcessEfficiencyMode(targetPid, !wasEco, &err) && err == ERROR_ACCESS_DENIED) {
+                MessageBoxW(m_hwnd,
+                            maci18n::Pick(lang, L"Administrator privileges required.",
+                                          L"Droits administrateur requis.",
+                                          L"\u9700\u8981\u7ba1\u7406\u5458\u6743\u9650\u3002"),
+                            maci18n::Pick(lang, L"Activity Monitor", L"Moniteur d'activit\u00e9", L"\u6d3b\u52a8\u76d1\u89c6\u5668"),
+                            MB_OK | MB_ICONWARNING);
+            } else {
+                m_sampler.RequestImmediateRefresh();
+            }
+            break;
+        }
+        case kCmdQuietToggle:
+            m_sampler.ToggleProcessQuietListed(targetName);
+            break;
+        case kCmdPriorityMenu: {
+            struct PrioOpt { int id; DWORD cls; PCWSTR en; PCWSTR fr; PCWSTR zh; };
+            static const PrioOpt kPrios[] = {
+                {1, REALTIME_PRIORITY_CLASS, L"Realtime", L"Temps r\u00e9el", L"\u5b9e\u65f6"},
+                {2, HIGH_PRIORITY_CLASS, L"High", L"Haute", L"\u9ad8"},
+                {3, ABOVE_NORMAL_PRIORITY_CLASS, L"Above normal", L"Sup\u00e9rieure \u00e0 la normale", L"\u9ad8\u4e8e\u6b63\u5e38"},
+                {4, NORMAL_PRIORITY_CLASS, L"Normal", L"Normale", L"\u6b63\u5e38"},
+                {5, BELOW_NORMAL_PRIORITY_CLASS, L"Below normal", L"Inf\u00e9rieure \u00e0 la normale", L"\u4f4e\u4e8e\u6b63\u5e38"},
+                {6, IDLE_PRIORITY_CLASS, L"Low", L"Basse", L"\u4f4e"},
+            };
+            std::vector<macui::GlassMenuItem> pm;
+            for (const auto& po : kPrios) {
+                pm.push_back(makeIconItem(po.id, maci18n::Pick(lang, po.en, po.fr, po.zh),
+                                          L'\uE915', L"", true, curPrio == po.cls));
+            }
+            int pc = macui::ShowMacGlassMenu(m_hwnd, screenPt, pm);
+            for (const auto& po : kPrios) {
+                if (po.id == pc) {
+                    DWORD err = ERROR_SUCCESS;
+                    if (!SetProcessPriorityByPid(targetPid, po.cls, &err) && err == ERROR_ACCESS_DENIED) {
+                        MessageBoxW(m_hwnd,
+                                    maci18n::Pick(lang, L"Administrator privileges required.",
+                                                  L"Droits administrateur requis.",
+                                                  L"\u9700\u8981\u7ba1\u7406\u5458\u6743\u9650\u3002"),
+                                    maci18n::Pick(lang, L"Activity Monitor", L"Moniteur d'activit\u00e9", L"\u6d3b\u52a8\u76d1\u89c6\u5668"),
+                                    MB_OK | MB_ICONWARNING);
+                    } else {
+                        m_sampler.RequestImmediateRefresh();
+                    }
+                    break;
+                }
+            }
+            break;
+        }
+        case kCmdAffinityMenu: {
+            DWORD_PTR procMask = 0, sysMask = 0;
+            if (!GetProcessAffinityByPid(targetPid, procMask, sysMask) || sysMask == 0) break;
+            std::vector<macui::GlassMenuItem> am;
+            am.push_back(makeIconItem(1, maci18n::Pick(lang, L"All cores", L"Tous les c\u0153urs", L"\u5168\u90e8\u6838\u5fc3"),
+                                      L'\uE950', L"", true, procMask == sysMask));
+            DWORD_PTR pMask = 0, eMask = 0;
+            if (m_snap && m_snap->isHybridCpu) {
+                for (size_t c = 0; c < m_snap->coreClasses.size() && c < 64; c++) {
+                    if (m_snap->coreClasses[c] == 1) pMask |= (DWORD_PTR{1} << c);
+                    else if (m_snap->coreClasses[c] >= 2) eMask |= (DWORD_PTR{1} << c);
+                }
+                pMask &= sysMask;
+                eMask &= sysMask;
+                if (pMask) {
+                    am.push_back(makeIconItem(2, maci18n::Pick(lang, L"P-Cores only", L"C\u0153urs P uniquement", L"\u4ec5 P \u6838"),
+                                              L'\uE945', L"", true, procMask == pMask));
+                }
+                if (eMask) {
+                    am.push_back(makeIconItem(3, maci18n::Pick(lang, L"E-Cores only", L"C\u0153urs E uniquement", L"\u4ec5 E \u6838"),
+                                              L'\uEC0A', L"", true, procMask == eMask));
+                }
+            }
+            am.push_back({0, L"", L"", true});
+            std::vector<std::wstring> coreLabels;
+            coreLabels.reserve(32);
+            for (int c = 0; c < 32; c++) {
+                if (!(sysMask & (DWORD_PTR{1} << c))) continue;
+                std::wstring lbl = L"CPU " + std::to_wstring(c);
+                if (m_snap && c < static_cast<int>(m_snap->coreClasses.size())) {
+                    if (m_snap->coreClasses[c] == 1) lbl += L" (P)";
+                    else if (m_snap->coreClasses[c] == 3) lbl += L" (LP-E)";
+                    else if (m_snap->coreClasses[c] == 2) lbl += L" (E)";
+                }
+                coreLabels.push_back(std::move(lbl));
+                am.push_back(makeIconItem(100 + c, coreLabels.back().c_str(), L'\uE950', L"", true,
+                                          (procMask & (DWORD_PTR{1} << c)) != 0));
+            }
+            int ac = macui::ShowMacGlassMenu(m_hwnd, screenPt, am);
+            DWORD_PTR nextMask = 0;
+            if (ac == 1) nextMask = sysMask;
+            else if (ac == 2 && pMask) nextMask = pMask;
+            else if (ac == 3 && eMask) nextMask = eMask;
+            else if (ac >= 100 && ac < 132) {
+                DWORD_PTR bit = DWORD_PTR{1} << (ac - 100);
+                nextMask = procMask ^ bit;
+                if (nextMask == 0) nextMask = bit;
+            }
+            if (nextMask != 0) {
+                SetProcessAffinityByPid(targetPid, nextMask, nullptr);
+            }
+            break;
+        }
         case kCmdOpenLoc: OpenSelectedProcessLocation(); break;
         case kCmdCopyPath: CopySelectedProcessPath(); break;
         case kCmdRestartAdmin: RestartSelectedProcessAdmin(); break;
@@ -1472,6 +1647,9 @@ MacMonitorWindow::Hit MacMonitorWindow::HitTest(float dipX, float dipY) const {
     }
 
     if (m_tab == MonitorTab::Processes) {
+        if (m_quietBtnRect.left > m_searchRect.right + 12.0f && PointInRect(m_quietBtnRect, dipX, dipY)) {
+            return {HitKind::ProcQuietToggle, 0};
+        }
         if (PointInRect(m_procEndRect, dipX, dipY)) return {HitKind::ProcEndTask, 0};
         if (PointInRect(m_procLocRect, dipX, dipY)) return {HitKind::ProcOpenLocation, 0};
         if (PointInRect(m_procNewTaskRect, dipX, dipY)) return {HitKind::ProcNewTask, 0};
@@ -1816,6 +1994,10 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 case HitKind::ProcEndTask: EndSelectedProcess(false); break;
                 case HitKind::ProcOpenLocation: OpenSelectedProcessLocation(); break;
                 case HitKind::ProcNewTask: OpenNewTask(); break;
+                case HitKind::ProcQuietToggle:
+                    m_sampler.SetQuietBackgroundEnabled(!m_sampler.IsQuietBackgroundEnabled());
+                    Render();
+                    break;
                 case HitKind::PerfNavCard:
                     if (h.index >= 0 && h.index < static_cast<int>(m_perfCards.size())) {
                         m_perfCategory = m_perfCards[h.index].category;

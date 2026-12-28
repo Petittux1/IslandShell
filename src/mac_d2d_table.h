@@ -29,6 +29,7 @@ struct D2DTableCell {
     std::wstring text;
     COLORREF color = kTextPrimaryRef;
     bool useCustomColor = false;
+    bool ecoBadge = false;
 };
 
 struct D2DTableCallbacks {
