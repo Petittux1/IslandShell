@@ -4262,6 +4262,7 @@ void MacFinderWindow::ShowItemMenuAt(int paneIdx, const std::vector<FinderItem>&
         kItemOpenNewTab,
         kItemOpenAdmin,
         kItemOpenWith,
+        kItemEditVideo,
         kItemPrint,
         kItemSetWallpaper,
         kItemOpenTerminal,
@@ -4377,6 +4378,9 @@ void MacFinderWindow::ShowItemMenuAt(int paneIdx, const std::vector<FinderItem>&
                 items.push_back(makeIconItem(kItemOpenAdmin, maci18n::Pick(lang, L"Run as administrator", L"Ex\u00e9cuter en tant qu'administrateur", L"\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u8fd0\u884c"), L'\uE83D'));
             }
             items.push_back(makeIconItem(kItemOpenWith, maci18n::Pick(lang, L"Open with\u2026", L"Ouvrir avec\u2026", L"\u6253\u5f00\u65b9\u5f0f\u2026"), L'\uE7AC'));
+            if (shellact::IsTrimmableVideoFile(lead.fullPath)) {
+                items.push_back(makeIconItem(kItemEditVideo, maci18n::Pick(lang, L"Edit video\u2026", L"\u00c9diter la vid\u00e9o\u2026", L"\u7f16\u8f91\u89c6\u9891\u2026"), L'\uE714'));
+            }
             if (canPrint) {
                 items.push_back(makeIconItem(kItemPrint, maci18n::Pick(lang, L"Print\u2026", L"Imprimer\u2026", L"\u6253\u5370\u2026"), L'\uE749', L"Ctrl+P"));
             }
@@ -4501,6 +4505,9 @@ void MacFinderWindow::ShowItemMenuAt(int paneIdx, const std::vector<FinderItem>&
             break;
         case kItemOpenWith:
             if (single && !lead.fullPath.empty()) OpenWithDialog(lead.fullPath);
+            break;
+        case kItemEditVideo:
+            if (single && !lead.fullPath.empty()) shellact::LaunchVideoEditorForPath(lead.fullPath);
             break;
         case kItemPrint:
             PrintSelection();

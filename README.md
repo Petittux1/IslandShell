@@ -18,19 +18,39 @@
 
 <br>
 
-<img src="docs/social_preview.png" alt="IslandShell desktop with Dynamic Island, MacFinder, MacActivityMonitor, and macOS Dock" width="100%">
+<img src="docs/social_preview.png" alt="IslandShell desktop with Dynamic Island, MacFinder, MacActivityMonitor, MacTerminal, and macOS Dock" width="100%">
 
 <br>
 
 <table>
   <tr>
+    <td align="center" width="50%">
+      <img src="docs/demos/window_animations.gif" alt="GPU Window Animations — Dock open and Thanos Dust close" width="100%">
+      <br><sub><b>GPU Window Animations — Open &amp; Thanos Dust</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/demos/live_themes_hyperglass.gif" alt="Live Zen/Arc gradients and HyperGlass synced across Finder, Activity Monitor, and Terminal" width="100%">
+      <br><sub><b>Live Gradients &amp; HyperGlass Sync</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/demos/island_and_dock.gif" alt="Dynamic Island weather panel and macOS Dark Dock" width="100%">
+      <br><sub><b>Dynamic Island &amp; macOS Dock (Light / Dark Icons)</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/demos/finder_showcase.gif" alt="MacFinder Photos view, Floating Preview Wing, and Liquid Glass menus" width="100%">
+      <br><sub><b>MacFinder — Preview Wing &amp; Liquid Glass Menus</b></sub>
+    </td>
+  </tr>
+  <tr>
     <td align="center" width="58%">
-      <img src="docs/screenshots/island_weather.jpg" alt="Dynamic Island Weather Panel" width="100%">
-      <br><sub><b>Dynamic Island — Weather & Live Stats</b></sub>
+      <img src="docs/screenshots/finder_print.png" alt="MacFinder native Print Preview and Settings dialog" width="100%">
+      <br><sub><b>MacFinder — Native Print Preview &amp; Settings</b></sub>
     </td>
     <td align="center" width="42%">
       <img src="docs/screenshots/island_tray.png" alt="Dynamic Island System Tray Popover" width="100%">
-      <br><sub><b>System Tray Popover — Drag & Pin Icons</b></sub>
+      <br><sub><b>System Tray Popover — Drag &amp; Pin Icons</b></sub>
     </td>
   </tr>
 </table>
@@ -74,6 +94,9 @@ Run it safely alongside stock Windows (`--hide-taskbar`) or replace `explorer.ex
 - **⌨️ MacTerminal (`MacTerminal.exe`)**
   Native ConPTY GPU terminal (PowerShell, PowerShell 7, CMD) with tabs, split panes, Opaque / Acrylic / HyperGlass backdrops, Launcher search, and menus in English, French and Chinese.
 
+- **✂️ MacSnip (`MacSnip.exe`)**
+  Native C++23 screenshot &amp; **30 / 50 / 60 / 120 FPS** GPU H.264 video recorder (WGC + NV12 + continuous WASAPI AAC system audio, **0 idle cost**). Supports **Region / Window / Fullscreen** modes, always-accessible crop confirm bar, Finder-synced Liquid Glass toolbar &amp; recording bar (`WDA_EXCLUDEFROMCAPTURE`), built-in **mini video trimmer** (filmstrip, dual handles, live preview, Replace / Save As), **`Win+Shift+S`**, **`Print Screen`**, Launcher search, and right-click **`Edit video…`** in MacFinder and Desktop.
+
 - **🧩 Also included**
   **HyperGlass** real glass backdrop (WGC screenshot-visible exclusion & freeze-when-unfocused across Dock, MacFinder, MacActivityMonitor, MacTerminal), optional **HyperMouse** cursor motion blur (`1.8 MB`, `0.01%` idle CPU, `0.0 MB` VRAM, auto-pauses during drags & fullscreen), **Win+Arrows / Win+M** window snapping (`--shell`), config **Backup & Share**, reversible `scripts/debloat.ps1`, and `scripts/uninstall.ps1`.
 
@@ -116,7 +139,7 @@ Measured live and simultaneously on **Windows 11 x64 (`v4.1.1`, 24T Ryzen AI 9 H
 Grab the latest `IslandShell-v*-win64.zip` from [**Releases**](https://github.com/Petittux1/IslandShell/releases), **right-click → Extract All** into a permanent folder (e.g., `C:\Tools\IslandShell\`). Included contents:
 - **`Install-IslandShell.cmd`** & **`Restore-Windows.cmd`** *(1-click install / revert)*
 - `MacIslandDock.exe`, `MacIslandDock_uiaccess.exe`, `MacIslandLauncher.exe`, `MacAnimHook.dll`
-- `MacFinder.exe`, `MacActivityMonitor.exe`, `MacTerminal.exe`
+- `MacFinder.exe`, `MacActivityMonitor.exe`, `MacTerminal.exe`, `MacSnip.exe`
 - `icons\macos\` *(optional macOS Light & Dark icon pack)*
 - `scripts\` (`install_uiaccess.ps1`, `toggle_shell.ps1`, `reload_shell.ps1`, `toggle_default_finder.ps1`, `debloat.ps1`, `uninstall.ps1`)
 
@@ -197,7 +220,7 @@ In the Island's settings, **Backup**: *Export* / *Import* keep the Island's own 
 | `Win + D` | Toggle Desktop |
 | `Win + Arrows` / `Win + M` | Snap active window / Minimize all windows |
 | `Win + I` | Open Windows Settings |
-| `Win + Shift + S` | Open Snipping Tool |
+| `Win + Shift + S` / `Print Screen` | Open **MacSnip** (Screenshot &amp; 30/50/60/120 FPS Video Recorder) |
 | `Win + Space` | Switch input language |
 | `Ctrl + Shift + Esc` | Open **MacActivityMonitor** |
 | `Alt + Tab` / `Alt + Shift + Tab` | Liquid Glass Application Switcher (`Esc` cancels) |
@@ -235,16 +258,17 @@ In the Island's settings, **Backup**: *Export* / *Import* keep the Island's own 
 4. **Upstream `mac-island-dock.wh.cpp` (v4.0.0)** *(only needed for `-Target shell` or `all`)* — install via [Windhawk](https://windhawk.net) and set `$env:MAC_ISLAND_SRC` if installed in a custom path. `MacFinder`, `MacActivityMonitor` and `MacTerminal` compile standalone with zero upstream files.
 
 ```powershell
-# Build everything (shell, launcher, MacAnimHook.dll, finder, monitor, terminal)
+# Build everything (shell, launcher, MacAnimHook.dll, finder, monitor, terminal, snip)
 .\build.ps1 -Target all
 
 # Build UIAccess shell + launcher + MacAnimHook.dll
 .\build.ps1 -Target shell -OutputName 'MacIslandDock_uiaccess.exe' -UiAccess
 
-# Build only MacFinder, MacActivityMonitor or MacTerminal
+# Build only MacFinder, MacActivityMonitor, MacTerminal or MacSnip
 .\build.ps1 -Target finder
 .\build.ps1 -Target monitor
 .\build.ps1 -Target terminal
+.\build.ps1 -Target snip
 
 # Install signed UIAccess build to $env:ProgramFiles\MacIslandDock\
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild

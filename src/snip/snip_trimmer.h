@@ -32,6 +32,9 @@ bool ReadFirstPreviewFramePng(const std::wstring& videoPath,
                               int& outW,
                               int& outH);
 
+// Automated test helper matching VideoTrimmerWindow's MF lifetime and seek/play sequence.
+bool TestTrimmerPlaybackSequence(const std::wstring& videoPath, std::string& reportOut);
+
 // Opens the Finder-themed modal mini video trimmer for cutting the start & end of an MP4.
 void ShowVideoTrimmerModal(HINSTANCE hInst, const std::wstring& videoPath);
 

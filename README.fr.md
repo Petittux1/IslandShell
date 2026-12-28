@@ -18,15 +18,35 @@
 
 <br>
 
-<img src="docs/social_preview_fr.png" alt="Bureau IslandShell avec Dynamic Island, MacFinder, MacActivityMonitor et le Dock macOS" width="100%">
+<img src="docs/social_preview.png" alt="Bureau IslandShell avec Dynamic Island, MacFinder, MacActivityMonitor, MacTerminal et le Dock macOS" width="100%">
 
 <br>
 
 <table>
   <tr>
+    <td align="center" width="50%">
+      <img src="docs/demos/window_animations.gif" alt="Animations GPU de fenêtres — ouverture depuis le Dock et fermeture Thanos Dust" width="100%">
+      <br><sub><b>Animations GPU — Ouverture &amp; Thanos Dust</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/demos/live_themes_hyperglass.gif" alt="Dégradés Zen/Arc et HyperGlass synchronisés en direct sur Finder, Moniteur et Terminal" width="100%">
+      <br><sub><b>Dégradés &amp; HyperGlass synchronisés en direct</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/demos/island_and_dock.gif" alt="Dynamic Island météo et Dock macOS icônes sombres" width="100%">
+      <br><sub><b>Dynamic Island &amp; Dock macOS (icônes claires / sombres)</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/demos/finder_showcase.gif" alt="MacFinder vue Photos, aile d'aperçu flottante et menus Liquid Glass" width="100%">
+      <br><sub><b>MacFinder — Aile d'aperçu &amp; menus Liquid Glass</b></sub>
+    </td>
+  </tr>
+  <tr>
     <td align="center" width="58%">
-      <img src="docs/screenshots/island_weather.jpg" alt="Panneau météo de la Dynamic Island" width="100%">
-      <br><sub><b>Dynamic Island — Météo et statistiques en direct</b></sub>
+      <img src="docs/screenshots/finder_print.png" alt="Dialogue d'impression natif MacFinder avec aperçu" width="100%">
+      <br><sub><b>MacFinder — Aperçu et paramètres d'impression natifs</b></sub>
     </td>
     <td align="center" width="42%">
       <img src="docs/screenshots/island_tray.png" alt="Zone de notification de la Dynamic Island" width="100%">
@@ -74,6 +94,9 @@ Utilisable aux côtés de Windows (`--hide-taskbar`) ou en remplacement complet 
 - **⌨️ MacTerminal (`MacTerminal.exe`)**
   Terminal GPU natif ConPTY (PowerShell, PowerShell 7, CMD) avec onglets, volets scindés, fonds Opaque / Acrylique / HyperGlass, recherche dans le Launcher et menus en anglais, français et chinois.
 
+- **✂️ MacSnip (`MacSnip.exe`)**
+  Outil natif C++23 de capture d'écran et d'enregistrement vidéo GPU H.264 en **30 / 50 / 60 / 120 FPS** (WGC + NV12 + audio système WASAPI AAC continu, **coût nul au repos**). Modes **Région / Fenêtre / Plein écran**, barre de confirmation toujours accessible, interface Liquid Glass synchronisée au thème du Finder (`WDA_EXCLUDEFROMCAPTURE`), **mini-éditeur de découpe intégré** (vignettes, poignées Début/Fin, aperçu, Remplacer / Enregistrer sous), **`Win+Maj+S`**, **`Print Screen`**, recherche dans le Launcher et **`Éditer la vidéo…`** au clic droit dans MacFinder et sur le Bureau.
+
 - **🧩 Également inclus**
   Fond **HyperGlass** réel (exclusion WGC visible dans les captures & gel hors focus sur Dock, MacFinder, MacActivityMonitor, MacTerminal), flou de mouvement du curseur **HyperMouse** optionnel (`1,8 Mo`, `0,01 %` CPU au repos, `0,0 Mo` VRAM, pause auto pendant glisser et plein écran), ancrage **Win+Flèches / Win+M** (`--shell`), **Sauvegarde & Partage** de configuration, `scripts/debloat.ps1` réversible et `scripts/uninstall.ps1`.
 
@@ -116,7 +139,7 @@ Mesurés en direct et simultanément sous **Windows 11 x64 (`v4.1.1`, 24T Ryzen 
 Récupérez la dernière archive `IslandShell-v*-win64.zip` sur [**Releases**](https://github.com/Petittux1/IslandShell/releases), faites **clic droit → Tout extraire** dans un dossier fixe (ex. `C:\Tools\IslandShell\`). Contenu inclus :
 - **`Install-IslandShell.cmd`** & **`Restore-Windows.cmd`** *(installation / restauration en 1 clic)*
 - `MacIslandDock.exe`, `MacIslandDock_uiaccess.exe`, `MacIslandLauncher.exe`, `MacAnimHook.dll`
-- `MacFinder.exe`, `MacActivityMonitor.exe`, `MacTerminal.exe`
+- `MacFinder.exe`, `MacActivityMonitor.exe`, `MacTerminal.exe`, `MacSnip.exe`
 - `icons\macos\` *(pack d'icônes macOS clair & sombre optionnel)*
 - `scripts\` (`install_uiaccess.ps1`, `toggle_shell.ps1`, `reload_shell.ps1`, `toggle_default_finder.ps1`, `debloat.ps1`, `uninstall.ps1`)
 
@@ -197,7 +220,7 @@ Dans les paramètres de l'Island, **Sauvegarde** : *Exporter* / *Importer* conse
 | `Win + D` | Afficher / masquer le bureau |
 | `Win + Flèches` / `Win + M` | Ancrer la fenêtre active / Tout réduire |
 | `Win + I` | Ouvrir les paramètres Windows |
-| `Win + Maj + S` | Outil Capture d'écran |
+| `Win + Maj + S` / `Print Screen` | Ouvrir **MacSnip** (capture &amp; vidéo 30/50/60/120 FPS) |
 | `Win + Espace` | Changer de langue de saisie |
 | `Ctrl + Maj + Échap` | Ouvrir **MacActivityMonitor** |
 | `Alt + Tab` / `Alt + Maj + Tab` | Sélecteur d'applications Liquid Glass (`Échap` annule) |
@@ -235,16 +258,17 @@ Dans les paramètres de l'Island, **Sauvegarde** : *Exporter* / *Importer* conse
 4. **`mac-island-dock.wh.cpp` amont (v4.0.0)** *(uniquement requis pour `-Target shell` ou `all`)* — installable via [Windhawk](https://windhawk.net) (`$env:MAC_ISLAND_SRC` si chemin personnalisé). `MacFinder`, `MacActivityMonitor` et `MacTerminal` se compilent sans aucun fichier externe.
 
 ```powershell
-# Tout compiler (shell, launcher, MacAnimHook.dll, finder, monitor, terminal)
+# Tout compiler (shell, launcher, MacAnimHook.dll, finder, monitor, terminal, snip)
 .\build.ps1 -Target all
 
 # Compiler le shell UIAccess + launcher + MacAnimHook.dll
 .\build.ps1 -Target shell -OutputName 'MacIslandDock_uiaccess.exe' -UiAccess
 
-# Compiler uniquement MacFinder, MacActivityMonitor ou MacTerminal
+# Compiler uniquement MacFinder, MacActivityMonitor, MacTerminal ou MacSnip
 .\build.ps1 -Target finder
 .\build.ps1 -Target monitor
 .\build.ps1 -Target terminal
+.\build.ps1 -Target snip
 
 # Installer la version UIAccess signée dans $env:ProgramFiles\MacIslandDock\
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild

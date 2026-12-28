@@ -852,4 +852,37 @@ bool SetDesktopWallpaperAsync(const std::wstring& imagePath) {
     return true;
 }
 
+bool IsTrimmableVideoFile(const std::wstring& path) {
+    if (path.empty()) return false;
+    const size_t slash = path.find_last_of(L"\\/");
+    const size_t dot = path.find_last_of(L'.');
+    if (dot == std::wstring::npos || (slash != std::wstring::npos && dot < slash)) {
+        return false;
+    }
+    const std::wstring ext = path.substr(dot);
+    static constexpr PCWSTR kExts[] = {L".mp4", L".m4v", L".mov", L".wmv", L".avi"};
+    for (PCWSTR e : kExts) {
+        if (_wcsicmp(ext.c_str(), e) == 0) return true;
+    }
+    return false;
+}
+
+bool LaunchVideoEditorForPath(const std::wstring& path) {
+    if (path.empty()) return false;
+    WCHAR mod[MAX_PATH]{};
+    const DWORD n = GetModuleFileNameW(nullptr, mod, ARRAYSIZE(mod));
+    if (n == 0 || n >= ARRAYSIZE(mod)) return false;
+    WCHAR* slash = wcsrchr(mod, L'\\');
+    if (!slash) return false;
+    slash[1] = L'\0';
+    const std::wstring snipExe = std::wstring(mod) + L"MacSnip.exe";
+    if (GetFileAttributesW(snipExe.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        return false;
+    }
+    const std::wstring args = L"--trim \"" + path + L"\"";
+    HINSTANCE hi = ShellExecuteW(nullptr, L"open", snipExe.c_str(), args.c_str(),
+                                 nullptr, SW_SHOWNORMAL);
+    return reinterpret_cast<intptr_t>(hi) > 32;
+}
+
 }  // namespace shellact

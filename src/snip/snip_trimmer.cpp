@@ -771,8 +771,11 @@ private:
     }
 
     void SeekAndReadFrame(int64_t pos100ns) {
-        if (!m_reader) return;
+        // Always move playhead immediately so timeline dragging stays responsive
         m_playhead = std::clamp<int64_t>(pos100ns, 0, m_meta.duration100ns);
+        if (!m_reader) {
+            if (!CreateRgb32PreviewReader(m_videoPath, m_reader, m_prevVti)) return;
+        }
         if (FAILED(SeekSourceReader(m_reader.Get(), m_playhead))) return;
         ReadNextFrame(false);
     }
@@ -785,15 +788,19 @@ private:
         if (!ReadVideoFrameBgra(m_reader.Get(), m_prevVti, 0, f, &ts, &eos)) {
             if (eos && isLoopAdvance) {
                 SeekAndReadFrame(m_trimStart);
+                QueryPerformanceCounter(&m_playStartQpc);
+                m_playStartPts = m_trimStart;
             }
             return false;
         }
         m_latestFrame = std::move(f);
         m_previewDirty = true;
         if (isLoopAdvance) {
-            m_playhead = ts;
-            if (m_playhead >= m_trimEnd) {
+            m_playhead = std::clamp<int64_t>(ts, m_trimStart, m_trimEnd);
+            if (ts >= m_trimEnd) {
                 SeekAndReadFrame(m_trimStart);
+                QueryPerformanceCounter(&m_playStartQpc);
+                m_playStartPts = m_trimStart;
             }
         }
         return true;
@@ -826,13 +833,59 @@ private:
             if (m_playhead < m_trimStart || m_playhead >= m_trimEnd - 1000000LL) {
                 SeekAndReadFrame(m_trimStart);
             }
-            const UINT ms = static_cast<UINT>(std::clamp(
-                std::lround(1000.0 * m_meta.fpsDen / std::max(1u, m_meta.fpsNum)), 16L, 66L));
-            SetTimer(m_hwnd, kPlayTimerId, ms, nullptr);
+            QueryPerformanceFrequency(&m_qpcFreq);
+            QueryPerformanceCounter(&m_playStartQpc);
+            m_playStartPts = m_playhead;
+            SetTimer(m_hwnd, kPlayTimerId, 16, nullptr);
         } else {
             KillTimer(m_hwnd, kPlayTimerId);
         }
         Render();
+    }
+
+    void AdvancePlaybackTick() {
+        if (!m_playing || !m_reader || m_qpcFreq.QuadPart <= 0) return;
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        const int64_t elapsed100ns = static_cast<int64_t>(
+            static_cast<double>(now.QuadPart - m_playStartQpc.QuadPart) * 10000000.0 /
+            static_cast<double>(m_qpcFreq.QuadPart));
+        const int64_t targetPts = m_playStartPts + elapsed100ns;
+        if (targetPts >= m_trimEnd) {
+            SeekAndReadFrame(m_trimStart);
+            QueryPerformanceCounter(&m_playStartQpc);
+            m_playStartPts = m_trimStart;
+            Render();
+            return;
+        }
+        // Catch up up to 4 frames per tick for smooth 1x speed on 60/120 FPS clips
+        bool gotAny = false;
+        for (int i = 0; i < 4; i++) {
+            FrameBgra f{};
+            LONGLONG ts = 0;
+            bool eos = false;
+            if (!ReadVideoFrameBgra(m_reader.Get(), m_prevVti, 0, f, &ts, &eos)) {
+                if (eos) {
+                    SeekAndReadFrame(m_trimStart);
+                    QueryPerformanceCounter(&m_playStartQpc);
+                    m_playStartPts = m_trimStart;
+                    gotAny = true;
+                }
+                break;
+            }
+            m_latestFrame = std::move(f);
+            m_previewDirty = true;
+            m_playhead = std::clamp<int64_t>(ts, m_trimStart, m_trimEnd);
+            gotAny = true;
+            if (ts >= m_trimEnd) {
+                SeekAndReadFrame(m_trimStart);
+                QueryPerformanceCounter(&m_playStartQpc);
+                m_playStartPts = m_trimStart;
+                break;
+            }
+            if (ts >= targetPts) break;
+        }
+        if (gotAny) Render();
     }
 
     void BeginExport(const std::wstring& destPath, bool replaceOriginal) {
@@ -1080,13 +1133,19 @@ private:
         if (sx > tr.left) rt->FillRectangle(D2D1::RectF(tr.left, tr.top, sx, tr.bottom), dimBr.Get());
         if (ex < tr.right) rt->FillRectangle(D2D1::RectF(ex, tr.top, tr.right, tr.bottom), dimBr.Get());
 
-        // Active accent frame + left/right grab handles
+        // Active accent frame + left/right grab handles with crisp vertical grip bars
         rt->DrawRectangle(D2D1::RectF(sx, tr.top, ex, tr.bottom), accentBr.Get(), 2.5f);
-        const float hw = 10.0f;
+        const float hw = 12.0f;
         D2D1_RECT_F leftHandle{sx - hw * 0.5f, tr.top - 2.0f, sx + hw * 0.5f, tr.bottom + 2.0f};
         D2D1_RECT_F rightHandle{ex - hw * 0.5f, tr.top - 2.0f, ex + hw * 0.5f, tr.bottom + 2.0f};
         rt->FillRoundedRectangle(D2D1::RoundedRect(leftHandle, 4.0f, 4.0f), accentBr.Get());
         rt->FillRoundedRectangle(D2D1::RoundedRect(rightHandle, 4.0f, 4.0f), accentBr.Get());
+        const float gripTop = tr.top + 11.0f;
+        const float gripBot = tr.bottom - 11.0f;
+        rt->DrawLine(D2D1::Point2F(sx - 1.8f, gripTop), D2D1::Point2F(sx - 1.8f, gripBot), whiteBr.Get(), 1.3f);
+        rt->DrawLine(D2D1::Point2F(sx + 1.8f, gripTop), D2D1::Point2F(sx + 1.8f, gripBot), whiteBr.Get(), 1.3f);
+        rt->DrawLine(D2D1::Point2F(ex - 1.8f, gripTop), D2D1::Point2F(ex - 1.8f, gripBot), whiteBr.Get(), 1.3f);
+        rt->DrawLine(D2D1::Point2F(ex + 1.8f, gripTop), D2D1::Point2F(ex + 1.8f, gripBot), whiteBr.Get(), 1.3f);
 
         // Draggable white playhead
         rt->DrawLine(D2D1::Point2F(px, tr.top - 6.0f), D2D1::Point2F(px, tr.bottom + 6.0f), whiteBr.Get(), 2.0f);
@@ -1181,10 +1240,46 @@ private:
                 return 0;
             case WM_TIMER:
                 if (wp == kPlayTimerId && self->m_playing) {
-                    self->ReadNextFrame(true);
-                    self->Render();
+                    self->AdvancePlaybackTick();
                 }
                 return 0;
+            case WM_SETCURSOR: {
+                if (LOWORD(lp) != HTCLIENT) return DefWindowProcW(hwnd, msg, wp, lp);
+                POINT pt{};
+                GetCursorPos(&pt);
+                ScreenToClient(hwnd, &pt);
+                const float dx = ToDip(pt.x, self->m_dpiScale);
+                const float dy = ToDip(pt.y, self->m_dpiScale);
+                if (self->m_drag == DragMode::Start || self->m_drag == DragMode::End) {
+                    SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
+                    return TRUE;
+                }
+                if (self->m_drag == DragMode::Playhead) {
+                    SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                    return TRUE;
+                }
+                if (self->m_hoverBtn != 0) {
+                    SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                    return TRUE;
+                }
+                RECT cr{};
+                GetClientRect(hwnd, &cr);
+                const float w = ToDip(cr.right - cr.left, self->m_dpiScale);
+                const float h = ToDip(cr.bottom - cr.top, self->m_dpiScale);
+                D2D1_RECT_F tr = self->TimelineRect(w, h);
+                if (dy >= tr.top - 12.0f && dy <= tr.bottom + 12.0f && dx >= tr.left - 14.0f && dx <= tr.right + 14.0f) {
+                    const float sx = self->TimeToX(tr, self->m_trimStart);
+                    const float ex = self->TimeToX(tr, self->m_trimEnd);
+                    if (std::fabs(dx - sx) <= 14.0f || std::fabs(dx - ex) <= 14.0f) {
+                        SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
+                    } else {
+                        SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                    }
+                    return TRUE;
+                }
+                SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+                return TRUE;
+            }
             case WM_APP_THUMBS_READY:
                 self->Render();
                 return 0;
@@ -1283,17 +1378,24 @@ private:
                     const float w = ToDip(cr.right - cr.left, self->m_dpiScale);
                     const float h = ToDip(cr.bottom - cr.top, self->m_dpiScale);
                     D2D1_RECT_F tr = self->TimelineRect(w, h);
-                    if (dy >= tr.top - 12.0f && dy <= tr.bottom + 12.0f && dx >= tr.left - 12.0f && dx <= tr.right + 12.0f) {
+                    if (dy >= tr.top - 12.0f && dy <= tr.bottom + 12.0f && dx >= tr.left - 14.0f && dx <= tr.right + 14.0f) {
                         if (self->m_playing) self->TogglePlay();
                         const float sx = self->TimeToX(tr, self->m_trimStart);
                         const float ex = self->TimeToX(tr, self->m_trimEnd);
-                        if (std::fabs(dx - sx) <= 12.0f) self->m_drag = DragMode::Start;
-                        else if (std::fabs(dx - ex) <= 12.0f) self->m_drag = DragMode::End;
-                        else {
+                        const float ds = std::fabs(dx - sx);
+                        const float de = std::fabs(dx - ex);
+                        if (ds <= 14.0f && (ds <= de || de > 14.0f)) {
+                            self->m_drag = DragMode::Start;
+                            SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
+                        } else if (de <= 14.0f) {
+                            self->m_drag = DragMode::End;
+                            SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
+                        } else {
                             self->m_drag = DragMode::Playhead;
                             self->SeekAndReadFrame(std::clamp(self->XToTime(tr, dx), self->m_trimStart, self->m_trimEnd));
-                            self->Render();
+                            SetCursor(LoadCursorW(nullptr, IDC_HAND));
                         }
+                        self->Render();
                         SetCapture(hwnd);
                         return 0;
                     }
@@ -1315,6 +1417,10 @@ private:
         }
     }
 
+    // Keep Media Foundation initialized for the entire lifetime of VideoTrimmerWindow
+    // (must precede m_reader so it is constructed first and destroyed last).
+    MfSessionGuard m_mfGuard;
+
     HINSTANCE m_hInst = nullptr;
     HWND m_hwnd = nullptr;
     std::wstring m_videoPath;
@@ -1328,6 +1434,9 @@ private:
     int64_t m_trimEnd = 0;
     int64_t m_playhead = 0;
     bool m_playing = false;
+    LARGE_INTEGER m_qpcFreq{};
+    LARGE_INTEGER m_playStartQpc{};
+    int64_t m_playStartPts = 0;
     DragMode m_drag = DragMode::None;
 
     std::vector<BtnHit> m_btns;
@@ -1392,6 +1501,51 @@ bool ReadFirstPreviewFramePng(const std::wstring& videoPath,
     outW = bmp.width;
     outH = bmp.height;
     return SaveBitmapAsPng(bmp, outPngPath);
+}
+
+bool TestTrimmerPlaybackSequence(const std::wstring& videoPath, std::string& reportOut) {
+    MfSessionGuard mf;
+    if (!mf.ok) {
+        reportOut = "ERR mf_startup_failed";
+        return false;
+    }
+    VideoMeta meta{};
+    if (!ProbeMp4Meta(videoPath, meta)) {
+        reportOut = "ERR probe_failed";
+        return false;
+    }
+    ComPtr<IMFSourceReader> reader;
+    VideoTypeInfo vti{};
+    if (!CreateRgb32PreviewReader(videoPath, reader, vti) || !reader) {
+        reportOut = "ERR create_reader_failed";
+        return false;
+    }
+    const int64_t mid = meta.duration100ns / 2;
+    if (FAILED(SeekSourceReader(reader.Get(), mid))) {
+        reportOut = "ERR seek_failed";
+        return false;
+    }
+    LONGLONG firstTs = -1;
+    LONGLONG lastTs = -1;
+    int okFrames = 0;
+    for (int i = 0; i < 6; i++) {
+        FrameBgra f{};
+        LONGLONG ts = 0;
+        bool eos = false;
+        if (ReadVideoFrameBgra(reader.Get(), vti, 0, f, &ts, &eos) && !f.pixels.empty()) {
+            if (firstTs < 0) firstTs = ts;
+            lastTs = ts;
+            okFrames++;
+        }
+    }
+    char buf[256]{};
+    std::snprintf(buf, sizeof(buf), "OK trim_play frames=%d size=%dx%d dur=%.2fs first=%.3fs last=%.3fs",
+                  okFrames, vti.visW, vti.visH,
+                  static_cast<double>(meta.duration100ns) / 10000000.0,
+                  static_cast<double>(firstTs) / 10000000.0,
+                  static_cast<double>(lastTs) / 10000000.0);
+    reportOut = buf;
+    return okFrames >= 5 && lastTs > firstTs;
 }
 
 void ShowVideoTrimmerModal(HINSTANCE hInst, const std::wstring& videoPath) {

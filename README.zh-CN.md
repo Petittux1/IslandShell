@@ -18,15 +18,35 @@
 
 <br>
 
-<img src="docs/social_preview_zh.png" alt="IslandShell 桌面总览：灵动岛、MacFinder、MacActivityMonitor 与 macOS 程序坞" width="100%">
+<img src="docs/social_preview.png" alt="IslandShell 桌面总览：灵动岛、MacFinder、MacActivityMonitor、MacTerminal 与 macOS 程序坞" width="100%">
 
 <br>
 
 <table>
   <tr>
+    <td align="center" width="50%">
+      <img src="docs/demos/window_animations.gif" alt="GPU 窗口动画 — 程序坞弹出与响指消散" width="100%">
+      <br><sub><b>GPU 窗口动画 — 弹出与响指消散</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/demos/live_themes_hyperglass.gif" alt="实时背景渐变与 HyperGlass 同步联动访达、监视器与终端" width="100%">
+      <br><sub><b>实时渐变与 HyperGlass 多应用同步</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/demos/island_and_dock.gif" alt="灵动岛天气面板与 macOS 暗色图标程序坞" width="100%">
+      <br><sub><b>灵动岛与 macOS 程序坞（浅色/深色图标）</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/demos/finder_showcase.gif" alt="MacFinder 照片视图、悬浮预览翼与液态玻璃菜单" width="100%">
+      <br><sub><b>MacFinder — 悬浮预览翼与液态玻璃菜单</b></sub>
+    </td>
+  </tr>
+  <tr>
     <td align="center" width="58%">
-      <img src="docs/screenshots/island_weather.jpg" alt="灵动岛天气面板" width="100%">
-      <br><sub><b>灵动岛 — 天气详情与实时状态</b></sub>
+      <img src="docs/screenshots/finder_print.png" alt="MacFinder 原生打印预览与设置对话框" width="100%">
+      <br><sub><b>MacFinder — 原生打印预览与设置</b></sub>
     </td>
     <td align="center" width="42%">
       <img src="docs/screenshots/island_tray.png" alt="灵动岛系统托盘浮窗" width="100%">
@@ -74,6 +94,9 @@
 - **⌨️ MacTerminal（`MacTerminal.exe`）**
   原生 ConPTY GPU 终端（PowerShell、PowerShell 7、CMD），支持标签页、分屏、不透明 / 亚克力 / HyperGlass 背景、启动台搜索，菜单支持中、英、法文。
 
+- **✂️ MacSnip（`MacSnip.exe`）**
+  原生 C++23 截图与 **30 / 50 / 60 / 120 FPS** GPU H.264 录屏工具（WGC + NV12 + 连续 WASAPI AAC 系统音频，**空闲零占用**）。支持**区域 / 窗口 / 全屏**三种模式、永不遮挡的确认条、与访达主题同步的液态玻璃工具栏与录制条（`WDA_EXCLUDEFROMCAPTURE`）、内置**迷你视频剪辑器**（缩略图胶片条、首尾裁剪手柄、实时预览、替换原文件/另存为）、**`Win+Shift+S`**、**`Print Screen`**、启动台搜索，以及访达与桌面右键 **`编辑视频…`**。
+
 - **🧩 其他功能**
   **HyperGlass** 真实玻璃背景（支持 WGC 截图可见排除与失焦冻结，覆盖程序坞、MacFinder、MacActivityMonitor、MacTerminal）、可选的 **HyperMouse** 鼠标运动模糊（`1.8 MB`，空闲 `0.01%` CPU，`0.0 MB` VRAM，拖拽与全屏自动暂停）、**Win+方向键 / Win+M** 窗口贴靠（`--shell`）、配置**备份与分享**、可逆精简脚本 `scripts/debloat.ps1`，以及 `scripts/uninstall.ps1` 卸载脚本。
 
@@ -116,7 +139,7 @@
 前往 [**Releases**](https://github.com/Petittux1/IslandShell/releases) 下载最新的 `IslandShell-v*-win64.zip`，**右键 → 全部解压缩**到固定目录（例如 `C:\Tools\IslandShell\`）。压缩包内包含：
 - **`Install-IslandShell.cmd`** 与 **`Restore-Windows.cmd`** *（一键安装 / 一键还原）*
 - `MacIslandDock.exe`、`MacIslandDock_uiaccess.exe`、`MacIslandLauncher.exe`、`MacAnimHook.dll`
-- `MacFinder.exe`、`MacActivityMonitor.exe`、`MacTerminal.exe`
+- `MacFinder.exe`、`MacActivityMonitor.exe`、`MacTerminal.exe`、`MacSnip.exe`
 - `icons\macos\` *（可选 macOS 浅色与深色图标包）*
 - `scripts\`（`install_uiaccess.ps1`、`toggle_shell.ps1`、`reload_shell.ps1`、`toggle_default_finder.ps1`、`debloat.ps1`、`uninstall.ps1`）
 
@@ -197,7 +220,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Undo
 | `Win + D` | 显示 / 隐藏桌面 |
 | `Win + 方向键` / `Win + M` | 贴靠当前窗口 / 全部最小化 |
 | `Win + I` | 打开 Windows 设置 |
-| `Win + Shift + S` | 截图工具 |
+| `Win + Shift + S` / `Print Screen` | 打开 **MacSnip**（截图与 30/50/60/120 FPS 录屏） |
 | `Win + Space` | 切换输入法 |
 | `Ctrl + Shift + Esc` | 打开 **MacActivityMonitor** |
 | `Alt + Tab` / `Alt + Shift + Tab` | 液态玻璃应用切换器（`Esc` 取消） |
@@ -235,16 +258,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Undo
 4. **上游 `mac-island-dock.wh.cpp` (v4.0.0)** *（仅构建 `-Target shell` 或 `all` 时需要）* — 可通过 [Windhawk](https://windhawk.net) 安装（如在自定义路径请设置 `$env:MAC_ISLAND_SRC`）。`MacFinder`、`MacActivityMonitor` 与 `MacTerminal` 无需任何外部文件即可独立编译。
 
 ```powershell
-# 编译全部组件（shell、launcher、MacAnimHook.dll、finder、monitor、terminal）
+# 编译全部组件（shell、launcher、MacAnimHook.dll、finder、monitor、terminal、snip）
 .\build.ps1 -Target all
 
 # 构建 UIAccess 外壳 + 启动器 + MacAnimHook.dll
 .\build.ps1 -Target shell -OutputName 'MacIslandDock_uiaccess.exe' -UiAccess
 
-# 仅单独编译 MacFinder、MacActivityMonitor 或 MacTerminal
+# 仅单独编译 MacFinder、MacActivityMonitor、MacTerminal 或 MacSnip
 .\build.ps1 -Target finder
 .\build.ps1 -Target monitor
 .\build.ps1 -Target terminal
+.\build.ps1 -Target snip
 
 # 将签名后的 UIAccess 版本部署到 $env:ProgramFiles\MacIslandDock\
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild

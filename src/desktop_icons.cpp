@@ -1390,6 +1390,7 @@ void DesktopIcons::ShowItemContextMenu(const std::vector<int>& indices, POINT sc
         kCmdXiaomiShare = 10,
         kCmdDefenderScan = 11,
         kCmdSetWallpaper = 12,
+        kCmdEditVideo = 13,
     };
 
     bool single = (indices.size() == 1);
@@ -1438,6 +1439,13 @@ void DesktopIcons::ShowItemContextMenu(const std::vector<int>& indices, POINT sc
             L"Open file location",
             L"Ouvrir l'emplacement du fichier",
             L"\u6253\u5f00\u6587\u4ef6\u4f4d\u7f6e"), L'\uED25'));
+        if (!lead.isFolder && shellact::IsTrimmableVideoFile(lead.fullPath)) {
+            items.push_back(makeIconItem(kCmdEditVideo, maci18n::Pick(
+                lang,
+                L"Edit video\u2026",
+                L"\u00c9diter la vid\u00e9o\u2026",
+                L"\u7f16\u8f91\u89c6\u9891\u2026"), L'\uE714'));
+        }
         if (!lead.isFolder && shellact::IsWallpaperImageFile(lead.fullPath)) {
             items.push_back(makeIconItem(kCmdSetWallpaper, maci18n::Pick(
                 lang,
@@ -1501,6 +1509,9 @@ void DesktopIcons::ShowItemContextMenu(const std::vector<int>& indices, POINT sc
             break;
         case kCmdSetWallpaper:
             if (single && !lead.fullPath.empty()) shellact::SetDesktopWallpaperAsync(lead.fullPath);
+            break;
+        case kCmdEditVideo:
+            if (single && !lead.fullPath.empty()) shellact::LaunchVideoEditorForPath(lead.fullPath);
             break;
         case kCmdCut:
             CopySelectedToClipboard(true);

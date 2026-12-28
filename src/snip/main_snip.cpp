@@ -160,6 +160,12 @@ int RunCliTest(int argc, LPWSTR* argv) {
             WriteTestLog(logPath, buf);
             return (bytes > 100 && pw > 0 && ph > 0) ? 0 : 41;
         }
+        if (wcscmp(argv[i], L"--test-trim-play") == 0 && i + 1 < argc) {
+            std::string rep;
+            const bool ok = macsnip::TestTrimmerPlaybackSequence(argv[i + 1], rep);
+            WriteTestLog(logPath, rep);
+            return ok ? 0 : 45;
+        }
         if (wcscmp(argv[i], L"--test-trim") == 0 && i + 4 < argc) {
             const std::wstring inPath = argv[i + 1];
             const int64_t startMs = _wtoi64(argv[i + 2]);
@@ -196,15 +202,29 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    std::wstring trimLaunchPath;
     if (argv && argc > 1) {
         const int rc = RunCliTest(argc, argv);
-        LocalFree(argv);
         if (rc >= 0) {
+            LocalFree(argv);
             OleUninitialize();
             return rc;
         }
+        for (int i = 1; i + 1 < argc; i++) {
+            if (wcscmp(argv[i], L"--trim") == 0 && argv[i + 1][0]) {
+                trimLaunchPath = argv[i + 1];
+                break;
+            }
+        }
+        LocalFree(argv);
     } else if (argv) {
         LocalFree(argv);
+    }
+
+    if (!trimLaunchPath.empty()) {
+        macsnip::ShowVideoTrimmerModal(hInst, trimLaunchPath);
+        OleUninitialize();
+        return 0;
     }
 
     HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\MacIslandDock_MacSnip_SingleInstance");

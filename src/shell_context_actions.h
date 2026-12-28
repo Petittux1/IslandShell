@@ -22,6 +22,9 @@ bool IsWallpaperImageFile(const std::wstring& path);
 bool SetDesktopWallpaper(const std::wstring& imagePath);
 bool SetDesktopWallpaperAsync(const std::wstring& imagePath);
 
+bool IsTrimmableVideoFile(const std::wstring& path);
+bool LaunchVideoEditorForPath(const std::wstring& path);
+
 bool ResolveXiaomiShareClsidForTest(CLSID& clsidOut, std::wstring* clsidStrOut = nullptr);
 bool ResolveDefenderClsidForTest(CLSID& clsidOut, std::wstring* clsidStrOut = nullptr);
 bool QueryDefenderMenuTextForTest(const std::wstring& path, std::wstring& outText);
