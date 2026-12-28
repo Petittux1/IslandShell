@@ -4,6 +4,7 @@
 #include "../mac_i18n.h"
 #include "../mac_ui_theme.h"
 
+#include <audioclient.h>
 #include <codecapi.h>
 #include <icodecapi.h>
 #include <commdlg.h>
@@ -12,10 +13,18 @@
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
+#include <mmdeviceapi.h>
 #include <propvarutil.h>
 #include <shellscalingapi.h>
 #include <windowsx.h>
 #include <wrl/client.h>
+
+#ifndef AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+#define AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM 0x80000000
+#endif
+#ifndef AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
+#define AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY 0x08000000
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -39,6 +48,8 @@ constexpr UINT WM_APP_THUMBS_READY = WM_APP + 412;
 
 constexpr GUID kCodecApiGopSizeTrim = {
     0x95f31b26, 0x95a4, 0x41aa, {0x93, 0x03, 0x24, 0x6a, 0x7f, 0xc6, 0xee, 0xf1}};
+constexpr GUID kKsDataFormatSubtypeIeeeFloat = {
+    0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
 constexpr int kFilmstripCount = 10;
 constexpr int64_t kMinTrimDuration100ns = 2000000LL;  // 0.2 s
 
@@ -47,6 +58,7 @@ constexpr int kBtnPlayPause = 2;
 constexpr int kBtnReset = 3;
 constexpr int kBtnSaveAs = 4;
 constexpr int kBtnReplace = 5;
+constexpr int kBtnMute = 6;
 
 struct MfSessionGuard {
     bool ok = false;
@@ -353,6 +365,95 @@ void DrawGlyph(ID2D1RenderTarget* rt, IDWriteTextFormat* fmt, WCHAR g,
     if (!fmt || !br) return;
     WCHAR s[2]{g, 0};
     rt->DrawText(s, 1, fmt, rc, br);
+}
+
+struct TrimmerAudioSession {
+    ComPtr<IMFSourceReader> reader;
+    ComPtr<IMMDevice> device;
+    ComPtr<IAudioClient> client;
+    ComPtr<IAudioRenderClient> render;
+    UINT32 sampleRate = 0;
+    UINT32 channels = 0;
+    UINT32 bitsPerSample = 0;
+    UINT32 blockAlign = 0;
+    UINT32 bufFrames = 0;
+    bool isFloat = false;
+};
+
+bool InitTrimmerAudioSession(const std::wstring& path, TrimmerAudioSession& out) {
+    out = {};
+    if (FAILED(MFCreateSourceReaderFromURL(path.c_str(), nullptr, &out.reader)) || !out.reader) {
+        return false;
+    }
+    const DWORD kAllStreams = static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS);
+    const DWORD kAudioStream = static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM);
+    if (FAILED(out.reader->SetStreamSelection(kAllStreams, FALSE))) return false;
+    if (FAILED(out.reader->SetStreamSelection(kAudioStream, TRUE))) return false;
+
+    auto trySetAudioSubtype = [&](const GUID& subtype) -> bool {
+        ComPtr<IMFMediaType> wantMt;
+        if (FAILED(MFCreateMediaType(&wantMt)) || !wantMt) return false;
+        wantMt->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+        wantMt->SetGUID(MF_MT_SUBTYPE, subtype);
+        return SUCCEEDED(out.reader->SetCurrentMediaType(kAudioStream, nullptr, wantMt.Get()));
+    };
+    if (!trySetAudioSubtype(MFAudioFormat_Float) && !trySetAudioSubtype(MFAudioFormat_PCM)) {
+        return false;
+    }
+
+    ComPtr<IMFMediaType> actualMt;
+    if (FAILED(out.reader->GetCurrentMediaType(kAudioStream, &actualMt)) || !actualMt) {
+        return false;
+    }
+    GUID subtype{};
+    if (FAILED(actualMt->GetGUID(MF_MT_SUBTYPE, &subtype))) return false;
+    out.isFloat = (subtype == MFAudioFormat_Float || subtype == kKsDataFormatSubtypeIeeeFloat);
+    if (!out.isFloat && subtype != MFAudioFormat_PCM) return false;
+
+    actualMt->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &out.sampleRate);
+    actualMt->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &out.channels);
+    actualMt->GetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, &out.bitsPerSample);
+    actualMt->GetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, &out.blockAlign);
+    if (out.bitsPerSample == 0) out.bitsPerSample = out.isFloat ? 32 : 16;
+    if (out.blockAlign == 0) out.blockAlign = out.channels * (out.bitsPerSample / 8);
+    if (out.sampleRate == 0 || out.channels == 0 ||
+        (out.bitsPerSample != 16 && out.bitsPerSample != 32) || out.blockAlign == 0) {
+        return false;
+    }
+
+    WAVEFORMATEX wfx{};
+    wfx.wFormatTag = out.isFloat ? WAVE_FORMAT_IEEE_FLOAT : WAVE_FORMAT_PCM;
+    wfx.nChannels = static_cast<WORD>(out.channels);
+    wfx.nSamplesPerSec = out.sampleRate;
+    wfx.wBitsPerSample = static_cast<WORD>(out.bitsPerSample);
+    wfx.nBlockAlign = static_cast<WORD>(out.blockAlign);
+    wfx.nAvgBytesPerSec = out.sampleRate * out.blockAlign;
+    wfx.cbSize = 0;
+
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                IID_PPV_ARGS(&enumerator))) || !enumerator) {
+        return false;
+    }
+    if (FAILED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &out.device)) || !out.device) {
+        return false;
+    }
+    if (FAILED(out.device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                                    reinterpret_cast<void**>(out.client.GetAddressOf()))) || !out.client) {
+        return false;
+    }
+    const DWORD flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+    if (FAILED(out.client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1000000, 0, &wfx, nullptr))) {
+        return false;
+    }
+    if (FAILED(out.client->GetBufferSize(&out.bufFrames)) || out.bufFrames == 0) {
+        return false;
+    }
+    if (FAILED(out.client->GetService(__uuidof(IAudioRenderClient),
+                                      reinterpret_cast<void**>(out.render.GetAddressOf()))) || !out.render) {
+        return false;
+    }
+    return true;
 }
 
 }  // namespace
@@ -665,6 +766,7 @@ public:
     }
 
     ~VideoTrimmerWindow() {
+        StopAudioPlayback();
         m_thumbsCancel.store(true, std::memory_order_release);
         if (m_thumbsThread.joinable()) m_thumbsThread.join();
         if (m_exportThread.joinable()) m_exportThread.join();
@@ -760,7 +862,112 @@ private:
         return true;
     }
 
+    void StopAudioPlayback() {
+        m_audioStop.store(true, std::memory_order_release);
+        if (m_audioThread.joinable()) m_audioThread.join();
+    }
+
+    void StartAudioPlayback(int64_t startPts100ns, int64_t endPts100ns) {
+        StopAudioPlayback();
+        if (!m_meta.hasAudio || endPts100ns <= startPts100ns) return;
+        m_audioStop.store(false, std::memory_order_release);
+        const std::wstring path = m_videoPath;
+        m_audioThread = std::thread([this, path, startPts100ns, endPts100ns]() {
+            const HRESULT coHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            {
+                TrimmerAudioSession ses{};
+                if (InitTrimmerAudioSession(path, ses)) {
+                    const DWORD kAudioStream = static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM);
+                    SeekSourceReader(ses.reader.Get(), startPts100ns);
+                    if (SUCCEEDED(ses.client->Start())) {
+                        while (!m_audioStop.load(std::memory_order_acquire)) {
+                            DWORD flags = 0;
+                            LONGLONG ts = 0;
+                            ComPtr<IMFSample> sample;
+                            const HRESULT hr = ses.reader->ReadSample(
+                                kAudioStream, 0, nullptr, &flags, &ts, &sample);
+                            if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) break;
+                            if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) continue;
+                            if (!sample) continue;
+                            if (ts >= endPts100ns) break;
+
+                            LONGLONG sampleDur = 0;
+                            sample->GetSampleDuration(&sampleDur);
+
+                            ComPtr<IMFMediaBuffer> buf;
+                            if (FAILED(sample->ConvertToContiguousBuffer(&buf)) || !buf) continue;
+                            BYTE* data = nullptr;
+                            DWORD curLen = 0;
+                            if (FAILED(buf->Lock(&data, nullptr, &curLen)) || !data) continue;
+
+                            const UINT32 totalFrames = curLen / ses.blockAlign;
+                            if (totalFrames > 0) {
+                                if (sampleDur <= 0) {
+                                    sampleDur = static_cast<LONGLONG>(totalFrames) * 10000000LL /
+                                                static_cast<LONGLONG>(ses.sampleRate);
+                                }
+                                if (ts + sampleDur > startPts100ns) {
+                                    UINT32 skipFrames = 0;
+                                    if (ts < startPts100ns) {
+                                        const int64_t skip64 =
+                                            (startPts100ns - ts) * static_cast<int64_t>(ses.sampleRate) / 10000000LL;
+                                        skipFrames = static_cast<UINT32>(std::max<int64_t>(0, skip64));
+                                    }
+                                    if (skipFrames < totalFrames) {
+                                        UINT32 framesLeft = totalFrames - skipFrames;
+                                        if (ts + sampleDur > endPts100ns) {
+                                            const int64_t keepMax =
+                                                (endPts100ns - std::max<int64_t>(ts, startPts100ns)) *
+                                                static_cast<int64_t>(ses.sampleRate) / 10000000LL;
+                                            framesLeft = std::min<UINT32>(
+                                                framesLeft, static_cast<UINT32>(std::max<int64_t>(0, keepMax)));
+                                        }
+                                        const BYTE* srcPtr =
+                                            data + static_cast<size_t>(skipFrames) * ses.blockAlign;
+                                        while (framesLeft > 0 && !m_audioStop.load(std::memory_order_acquire)) {
+                                            UINT32 padding = 0;
+                                            if (FAILED(ses.client->GetCurrentPadding(&padding))) break;
+                                            const UINT32 avail =
+                                                (ses.bufFrames > padding) ? (ses.bufFrames - padding) : 0;
+                                            if (avail == 0) {
+                                                Sleep(4);
+                                                continue;
+                                            }
+                                            const UINT32 chunk = std::min(framesLeft, avail);
+                                            BYTE* dst = nullptr;
+                                            if (FAILED(ses.render->GetBuffer(chunk, &dst)) || !dst) break;
+                                            if (m_muted.load(std::memory_order_acquire)) {
+                                                ses.render->ReleaseBuffer(chunk, AUDCLNT_BUFFERFLAGS_SILENT);
+                                            } else {
+                                                std::memcpy(dst, srcPtr, static_cast<size_t>(chunk) * ses.blockAlign);
+                                                ses.render->ReleaseBuffer(chunk, 0);
+                                            }
+                                            srcPtr += static_cast<size_t>(chunk) * ses.blockAlign;
+                                            framesLeft -= chunk;
+                                        }
+                                    }
+                                }
+                            }
+                            buf->Unlock();
+                        }
+                        if (!m_audioStop.load(std::memory_order_acquire)) {
+                            for (int wait = 0; wait < 30 && !m_audioStop.load(std::memory_order_acquire); wait++) {
+                                UINT32 padding = 0;
+                                if (FAILED(ses.client->GetCurrentPadding(&padding)) || padding == 0) break;
+                                Sleep(5);
+                            }
+                        }
+                        ses.client->Stop();
+                        ses.client->Reset();
+                    }
+                }
+            }
+            if (SUCCEEDED(coHr)) CoUninitialize();
+        });
+    }
+
     void ReleasePreview() {
+        StopAudioPlayback();
         m_previewBmp.Reset();
         m_reader.Reset();
     }
@@ -838,11 +1045,20 @@ private:
             QueryPerformanceFrequency(&m_qpcFreq);
             QueryPerformanceCounter(&m_playStartQpc);
             m_playStartPts = m_playhead;
+            StartAudioPlayback(m_playhead, m_trimEnd);
             SetTimer(m_hwnd, kPlayTimerId, 16, nullptr);
         } else {
             KillTimer(m_hwnd, kPlayTimerId);
+            StopAudioPlayback();
         }
         Render();
+    }
+
+    void RestartPlaybackLoop() {
+        SeekAndReadFrame(m_trimStart);
+        QueryPerformanceCounter(&m_playStartQpc);
+        m_playStartPts = m_trimStart;
+        StartAudioPlayback(m_trimStart, m_trimEnd);
     }
 
     void AdvancePlaybackTick() {
@@ -854,9 +1070,7 @@ private:
             static_cast<double>(m_qpcFreq.QuadPart));
         const int64_t targetPts = m_playStartPts + elapsed100ns;
         if (targetPts >= m_trimEnd) {
-            SeekAndReadFrame(m_trimStart);
-            QueryPerformanceCounter(&m_playStartQpc);
-            m_playStartPts = m_trimStart;
+            RestartPlaybackLoop();
             Render();
             return;
         }
@@ -868,9 +1082,7 @@ private:
             bool eos = false;
             if (!ReadVideoFrameBgra(m_reader.Get(), m_prevVti, 0, f, &ts, &eos)) {
                 if (eos) {
-                    SeekAndReadFrame(m_trimStart);
-                    QueryPerformanceCounter(&m_playStartQpc);
-                    m_playStartPts = m_trimStart;
+                    RestartPlaybackLoop();
                     gotAny = true;
                 }
                 break;
@@ -880,9 +1092,7 @@ private:
             m_playhead = std::clamp<int64_t>(ts, m_trimStart, m_trimEnd);
             gotAny = true;
             if (ts >= m_trimEnd) {
-                SeekAndReadFrame(m_trimStart);
-                QueryPerformanceCounter(&m_playStartQpc);
-                m_playStartPts = m_trimStart;
+                RestartPlaybackLoop();
                 break;
             }
             if (ts >= targetPts) break;
@@ -893,6 +1103,7 @@ private:
     void BeginExport(const std::wstring& destPath, bool replaceOriginal) {
         if (m_exporting) return;
         if (m_playing) TogglePlay();
+        StopAudioPlayback();
         m_exporting = true;
         m_exportProgress = 0.0f;
         m_statusFlash.clear();
@@ -1187,6 +1398,19 @@ private:
                 maci18n::T(L"Reset", L"R\u00e9init.", L"\u91cd\u7f6e"),
                 false, m_exporting);
 
+        if (m_meta.hasAudio) {
+            D2D1_RECT_F muteRc{234.0f, btnY, 272.0f, btnY + btnH};
+            if (!m_exporting) m_btns.push_back({kBtnMute, muteRc});
+            const bool hot = (!m_exporting && m_hoverBtn == kBtnMute);
+            const bool muted = m_muted.load(std::memory_order_acquire);
+            ComPtr<ID2D1SolidColorBrush> fillBr;
+            rt->CreateSolidColorBrush(
+                D2D1::ColorF(1, 1, 1, m_exporting ? 0.04f : (hot ? 0.16f : 0.09f)), &fillBr);
+            rt->FillRoundedRectangle(D2D1::RoundedRect(muteRc, 9.0f, 9.0f), fillBr.Get());
+            DrawGlyph(rt, m_fmtIcon.Get(), muted ? 0xE74F : 0xE767, muteRc,
+                      (muted || m_exporting) ? mutedBr.Get() : textBr.Get());
+        }
+
         drawBtn(kBtnReplace, D2D1::RectF(w - 134.0f, btnY, w - 24.0f, btnY + btnH),
                 maci18n::T(L"Replace", L"Remplacer", L"\u66ff\u6362\u539f\u6587\u4ef6"),
                 true, m_exporting);
@@ -1306,6 +1530,12 @@ private:
                     self->TogglePlay();
                     return 0;
                 }
+                if (wp == 'M' && self->m_meta.hasAudio && !self->m_exporting) {
+                    self->m_muted.store(!self->m_muted.load(std::memory_order_acquire),
+                                        std::memory_order_release);
+                    self->Render();
+                    return 0;
+                }
                 return 0;
             case WM_NCHITTEST: {
                 POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -1369,7 +1599,12 @@ private:
                     if (PtInRectF(b.rc, dx, dy)) {
                         if (b.id == kBtnClose) DestroyWindow(hwnd);
                         else if (b.id == kBtnPlayPause) self->TogglePlay();
-                        else if (b.id == kBtnReset) {
+                        else if (b.id == kBtnMute) {
+                            self->m_muted.store(!self->m_muted.load(std::memory_order_acquire),
+                                                std::memory_order_release);
+                            self->Render();
+                        } else if (b.id == kBtnReset) {
+                            if (self->m_playing) self->TogglePlay();
                             self->m_trimStart = 0;
                             self->m_trimEnd = self->m_meta.duration100ns;
                             self->SeekAndReadFrame(0);
@@ -1417,6 +1652,7 @@ private:
                 return 0;
             case WM_DESTROY:
                 KillTimer(hwnd, kPlayTimerId);
+                self->StopAudioPlayback();
                 PostQuitMessage(0);
                 return 0;
             default:
@@ -1454,6 +1690,11 @@ private:
     VideoTypeInfo m_prevVti{};
     FrameBgra m_latestFrame{};
     bool m_previewDirty = false;
+
+    // Audio playback worker
+    std::atomic<bool> m_audioStop{false};
+    std::atomic<bool> m_muted{false};
+    std::thread m_audioThread;
 
     // Filmstrip thumbnails
     std::atomic<bool> m_thumbsCancel{false};
@@ -1553,6 +1794,67 @@ bool TestTrimmerPlaybackSequence(const std::wstring& videoPath, std::string& rep
                   static_cast<double>(lastTs) / 10000000.0);
     reportOut = buf;
     return okFrames >= 5 && lastTs > firstTs;
+}
+
+bool TestTrimmerAudioPlaybackInit(const std::wstring& videoPath, std::string& reportOut) {
+    MfSessionGuard mf;
+    if (!mf.ok) {
+        reportOut = "ERR mf_startup_failed";
+        return false;
+    }
+    VideoMeta meta{};
+    if (!ProbeMp4Meta(videoPath, meta)) {
+        reportOut = "ERR probe_failed";
+        return false;
+    }
+    if (!meta.hasAudio) {
+        reportOut = "ERR no_audio_stream";
+        return false;
+    }
+    TrimmerAudioSession ses{};
+    if (!InitTrimmerAudioSession(videoPath, ses)) {
+        reportOut = "ERR audio_session_init_failed";
+        return false;
+    }
+    const DWORD kAudioStream = static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM);
+    if (FAILED(SeekSourceReader(ses.reader.Get(), meta.duration100ns / 2))) {
+        reportOut = "ERR audio_seek_failed";
+        return false;
+    }
+    int okSamples = 0;
+    uint64_t totalFrames = 0;
+    for (int i = 0; i < 12 && okSamples < 5; i++) {
+        DWORD flags = 0;
+        LONGLONG ts = 0;
+        ComPtr<IMFSample> sample;
+        if (FAILED(ses.reader->ReadSample(kAudioStream, 0, nullptr, &flags, &ts, &sample))) break;
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
+        if (!sample) continue;
+        ComPtr<IMFMediaBuffer> buf;
+        if (FAILED(sample->ConvertToContiguousBuffer(&buf)) || !buf) continue;
+        BYTE* data = nullptr;
+        DWORD curLen = 0;
+        if (FAILED(buf->Lock(&data, nullptr, &curLen)) || !data) continue;
+        const UINT32 frames = curLen / ses.blockAlign;
+        buf->Unlock();
+        if (frames > 0) {
+            okSamples++;
+            totalFrames += frames;
+        }
+    }
+    const UINT32 minFrames = std::min<UINT32>(ses.bufFrames, 64u);
+    BYTE* dst = nullptr;
+    const bool bufOk = SUCCEEDED(ses.render->GetBuffer(minFrames, &dst)) && dst &&
+                       SUCCEEDED(ses.render->ReleaseBuffer(minFrames, AUDCLNT_BUFFERFLAGS_SILENT));
+    char outBuf[256]{};
+    std::snprintf(outBuf, sizeof(outBuf),
+                  "%s trim_audio samples=%d frames=%llu sr=%u ch=%u bits=%u float=%d wasapi_buf=%u silent_ok=%d",
+                  (bufOk && okSamples >= 5 && totalFrames > 0) ? "OK" : "ERR",
+                  okSamples, static_cast<unsigned long long>(totalFrames),
+                  ses.sampleRate, ses.channels, ses.bitsPerSample,
+                  ses.isFloat ? 1 : 0, ses.bufFrames, bufOk ? 1 : 0);
+    reportOut = outBuf;
+    return bufOk && okSamples >= 5 && totalFrames > 0;
 }
 
 void ShowVideoTrimmerModal(HINSTANCE hInst, const std::wstring& videoPath) {

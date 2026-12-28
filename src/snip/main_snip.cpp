@@ -166,6 +166,12 @@ int RunCliTest(int argc, LPWSTR* argv) {
             WriteTestLog(logPath, rep);
             return ok ? 0 : 45;
         }
+        if (wcscmp(argv[i], L"--test-trim-audio") == 0 && i + 1 < argc) {
+            std::string rep;
+            const bool ok = macsnip::TestTrimmerAudioPlaybackInit(argv[i + 1], rep);
+            WriteTestLog(logPath, rep);
+            return ok ? 0 : 46;
+        }
         if (wcscmp(argv[i], L"--test-trim") == 0 && i + 4 < argc) {
             const std::wstring inPath = argv[i + 1];
             const int64_t startMs = _wtoi64(argv[i + 2]);
