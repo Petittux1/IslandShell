@@ -254,10 +254,11 @@ bool GetVideoTypeInfo(IMFSourceReader* reader, VideoTypeInfo& out) {
     return true;
 }
 
-bool ReadVideoFrameBgra(IMFSourceReader* reader, VideoTypeInfo& vti,
-                        int maxOutW, FrameBgra& out, LONGLONG* outTs = nullptr,
-                        bool* outEos = nullptr) {
-    if (outEos) *outEos = false;
+bool ReadNextVideoSample(IMFSourceReader* reader, VideoTypeInfo& vti,
+                         ComPtr<IMFSample>& outSample, LONGLONG& outTs, bool& outEos) {
+    outSample.Reset();
+    outTs = 0;
+    outEos = false;
     if (!reader) return false;
     for (int attempt = 0; attempt < 12; attempt++) {
         DWORD streamFlags = 0;
@@ -271,10 +272,53 @@ bool ReadVideoFrameBgra(IMFSourceReader* reader, VideoTypeInfo& vti,
             continue;
         }
         if (streamFlags & MF_SOURCE_READERF_ENDOFSTREAM) {
-            if (outEos) *outEos = true;
+            outEos = true;
             return false;
         }
         if (!sample) continue;
+        outSample = std::move(sample);
+        outTs = ts;
+        return true;
+    }
+    return false;
+}
+
+bool SeekAndDecodeExactVideoFrame(IMFSourceReader* reader, VideoTypeInfo& vti,
+                                  int64_t target100ns, int maxSkipFrames, int maxOutW,
+                                  FrameBgra& outFrame, LONGLONG& outActualTs) {
+    outActualTs = 0;
+    if (!reader) return false;
+    if (FAILED(SeekSourceReader(reader, target100ns))) return false;
+    ComPtr<IMFSample> bestSample;
+    LONGLONG bestTs = 0;
+    for (int i = 0; i < maxSkipFrames; i++) {
+        ComPtr<IMFSample> sample;
+        LONGLONG ts = 0;
+        bool eos = false;
+        if (!ReadNextVideoSample(reader, vti, sample, ts, eos)) break;
+        bestSample = std::move(sample);
+        bestTs = ts;
+        if (ts >= target100ns - 80000LL) break;  // within 8 ms of target
+    }
+    if (!bestSample) return false;
+    if (!SampleToBgra(bestSample.Get(), vti, maxOutW, outFrame)) return false;
+    outActualTs = bestTs;
+    return true;
+}
+
+bool ReadVideoFrameBgra(IMFSourceReader* reader, VideoTypeInfo& vti,
+                        int maxOutW, FrameBgra& out, LONGLONG* outTs = nullptr,
+                        bool* outEos = nullptr) {
+    if (outEos) *outEos = false;
+    if (!reader) return false;
+    for (int attempt = 0; attempt < 12; attempt++) {
+        ComPtr<IMFSample> sample;
+        LONGLONG ts = 0;
+        bool eos = false;
+        if (!ReadNextVideoSample(reader, vti, sample, ts, eos)) {
+            if (outEos) *outEos = eos;
+            return false;
+        }
         if (SampleToBgra(sample.Get(), vti, maxOutW, out)) {
             if (outTs) *outTs = ts;
             return true;
@@ -865,98 +909,155 @@ private:
     void StopAudioPlayback() {
         m_audioStop.store(true, std::memory_order_release);
         if (m_audioThread.joinable()) m_audioThread.join();
+        m_audioClockPts.store(-1, std::memory_order_release);
+        m_audioClockFailed.store(false, std::memory_order_release);
     }
 
     void StartAudioPlayback(int64_t startPts100ns, int64_t endPts100ns) {
         StopAudioPlayback();
-        if (!m_meta.hasAudio || endPts100ns <= startPts100ns) return;
+        if (!m_meta.hasAudio || endPts100ns <= startPts100ns) {
+            m_audioClockFailed.store(true, std::memory_order_release);
+            return;
+        }
         m_audioStop.store(false, std::memory_order_release);
+        m_audioClockPts.store(-1, std::memory_order_release);
+        m_audioClockFailed.store(false, std::memory_order_release);
         const std::wstring path = m_videoPath;
         m_audioThread = std::thread([this, path, startPts100ns, endPts100ns]() {
             const HRESULT coHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             {
                 TrimmerAudioSession ses{};
-                if (InitTrimmerAudioSession(path, ses)) {
+                if (!InitTrimmerAudioSession(path, ses)) {
+                    m_audioClockFailed.store(true, std::memory_order_release);
+                } else {
                     const DWORD kAudioStream = static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM);
                     SeekSourceReader(ses.reader.Get(), startPts100ns);
-                    if (SUCCEEDED(ses.client->Start())) {
-                        while (!m_audioStop.load(std::memory_order_acquire)) {
-                            DWORD flags = 0;
-                            LONGLONG ts = 0;
-                            ComPtr<IMFSample> sample;
-                            const HRESULT hr = ses.reader->ReadSample(
-                                kAudioStream, 0, nullptr, &flags, &ts, &sample);
-                            if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) break;
-                            if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) continue;
-                            if (!sample) continue;
-                            if (ts >= endPts100ns) break;
+                    uint64_t totalFramesQueued = 0;
+                    bool clientStarted = false;
+                    bool hasActualStart = false;
+                    int64_t actualStartPts = startPts100ns;
+                    const UINT32 prefillFrames =
+                        std::min<UINT32>(ses.bufFrames / 2, std::max<UINT32>(1, ses.sampleRate / 40));
 
-                            LONGLONG sampleDur = 0;
-                            sample->GetSampleDuration(&sampleDur);
+                    auto updateAudioClock = [&]() {
+                        if (!clientStarted || !hasActualStart) return;
+                        UINT32 pad = 0;
+                        if (SUCCEEDED(ses.client->GetCurrentPadding(&pad))) {
+                            const uint64_t played = (totalFramesQueued > pad) ? (totalFramesQueued - pad) : 0;
+                            const int64_t played100ns =
+                                static_cast<int64_t>(played) * 10000000LL / static_cast<int64_t>(ses.sampleRate);
+                            m_audioClockPts.store(actualStartPts + played100ns, std::memory_order_release);
+                        }
+                    };
 
-                            ComPtr<IMFMediaBuffer> buf;
-                            if (FAILED(sample->ConvertToContiguousBuffer(&buf)) || !buf) continue;
-                            BYTE* data = nullptr;
-                            DWORD curLen = 0;
-                            if (FAILED(buf->Lock(&data, nullptr, &curLen)) || !data) continue;
+                    auto ensureStarted = [&]() -> bool {
+                        if (clientStarted) return true;
+                        if (FAILED(ses.client->Start())) {
+                            m_audioClockFailed.store(true, std::memory_order_release);
+                            return false;
+                        }
+                        clientStarted = true;
+                        updateAudioClock();
+                        return true;
+                    };
 
-                            const UINT32 totalFrames = curLen / ses.blockAlign;
-                            if (totalFrames > 0) {
-                                if (sampleDur <= 0) {
-                                    sampleDur = static_cast<LONGLONG>(totalFrames) * 10000000LL /
-                                                static_cast<LONGLONG>(ses.sampleRate);
+                    while (!m_audioStop.load(std::memory_order_acquire)) {
+                        DWORD flags = 0;
+                        LONGLONG ts = 0;
+                        ComPtr<IMFSample> sample;
+                        const HRESULT hr = ses.reader->ReadSample(
+                            kAudioStream, 0, nullptr, &flags, &ts, &sample);
+                        if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) break;
+                        if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) continue;
+                        if (!sample) continue;
+                        if (ts >= endPts100ns) break;
+
+                        LONGLONG sampleDur = 0;
+                        sample->GetSampleDuration(&sampleDur);
+
+                        ComPtr<IMFMediaBuffer> buf;
+                        if (FAILED(sample->ConvertToContiguousBuffer(&buf)) || !buf) continue;
+                        BYTE* data = nullptr;
+                        DWORD curLen = 0;
+                        if (FAILED(buf->Lock(&data, nullptr, &curLen)) || !data) continue;
+
+                        const UINT32 totalFrames = curLen / ses.blockAlign;
+                        if (totalFrames > 0) {
+                            if (sampleDur <= 0) {
+                                sampleDur = static_cast<LONGLONG>(totalFrames) * 10000000LL /
+                                            static_cast<LONGLONG>(ses.sampleRate);
+                            }
+                            if (ts + sampleDur > startPts100ns) {
+                                UINT32 skipFrames = 0;
+                                if (ts < startPts100ns) {
+                                    const int64_t skip64 =
+                                        (startPts100ns - ts) * static_cast<int64_t>(ses.sampleRate) / 10000000LL;
+                                    skipFrames = static_cast<UINT32>(std::max<int64_t>(0, skip64));
                                 }
-                                if (ts + sampleDur > startPts100ns) {
-                                    UINT32 skipFrames = 0;
-                                    if (ts < startPts100ns) {
-                                        const int64_t skip64 =
-                                            (startPts100ns - ts) * static_cast<int64_t>(ses.sampleRate) / 10000000LL;
-                                        skipFrames = static_cast<UINT32>(std::max<int64_t>(0, skip64));
+                                if (skipFrames < totalFrames) {
+                                    UINT32 framesLeft = totalFrames - skipFrames;
+                                    if (ts + sampleDur > endPts100ns) {
+                                        const int64_t keepMax =
+                                            (endPts100ns - std::max<int64_t>(ts, startPts100ns)) *
+                                            static_cast<int64_t>(ses.sampleRate) / 10000000LL;
+                                        framesLeft = std::min<UINT32>(
+                                            framesLeft, static_cast<UINT32>(std::max<int64_t>(0, keepMax)));
                                     }
-                                    if (skipFrames < totalFrames) {
-                                        UINT32 framesLeft = totalFrames - skipFrames;
-                                        if (ts + sampleDur > endPts100ns) {
-                                            const int64_t keepMax =
-                                                (endPts100ns - std::max<int64_t>(ts, startPts100ns)) *
-                                                static_cast<int64_t>(ses.sampleRate) / 10000000LL;
-                                            framesLeft = std::min<UINT32>(
-                                                framesLeft, static_cast<UINT32>(std::max<int64_t>(0, keepMax)));
+                                    if (framesLeft > 0 && !hasActualStart) {
+                                        actualStartPts = std::max<int64_t>(ts, startPts100ns);
+                                        hasActualStart = true;
+                                    }
+                                    const BYTE* srcPtr =
+                                        data + static_cast<size_t>(skipFrames) * ses.blockAlign;
+                                    while (framesLeft > 0 && !m_audioStop.load(std::memory_order_acquire)) {
+                                        UINT32 padding = 0;
+                                        if (FAILED(ses.client->GetCurrentPadding(&padding))) break;
+                                        const UINT32 avail =
+                                            (ses.bufFrames > padding) ? (ses.bufFrames - padding) : 0;
+                                        if (avail == 0) {
+                                            if (!ensureStarted()) break;
+                                            updateAudioClock();
+                                            Sleep(3);
+                                            continue;
                                         }
-                                        const BYTE* srcPtr =
-                                            data + static_cast<size_t>(skipFrames) * ses.blockAlign;
-                                        while (framesLeft > 0 && !m_audioStop.load(std::memory_order_acquire)) {
-                                            UINT32 padding = 0;
-                                            if (FAILED(ses.client->GetCurrentPadding(&padding))) break;
-                                            const UINT32 avail =
-                                                (ses.bufFrames > padding) ? (ses.bufFrames - padding) : 0;
-                                            if (avail == 0) {
-                                                Sleep(4);
-                                                continue;
-                                            }
-                                            const UINT32 chunk = std::min(framesLeft, avail);
-                                            BYTE* dst = nullptr;
-                                            if (FAILED(ses.render->GetBuffer(chunk, &dst)) || !dst) break;
-                                            if (m_muted.load(std::memory_order_acquire)) {
-                                                ses.render->ReleaseBuffer(chunk, AUDCLNT_BUFFERFLAGS_SILENT);
-                                            } else {
-                                                std::memcpy(dst, srcPtr, static_cast<size_t>(chunk) * ses.blockAlign);
-                                                ses.render->ReleaseBuffer(chunk, 0);
-                                            }
-                                            srcPtr += static_cast<size_t>(chunk) * ses.blockAlign;
-                                            framesLeft -= chunk;
+                                        const UINT32 chunk = std::min(framesLeft, avail);
+                                        BYTE* dst = nullptr;
+                                        if (FAILED(ses.render->GetBuffer(chunk, &dst)) || !dst) break;
+                                        if (m_muted.load(std::memory_order_acquire)) {
+                                            ses.render->ReleaseBuffer(chunk, AUDCLNT_BUFFERFLAGS_SILENT);
+                                        } else {
+                                            std::memcpy(dst, srcPtr, static_cast<size_t>(chunk) * ses.blockAlign);
+                                            ses.render->ReleaseBuffer(chunk, 0);
                                         }
+                                        totalFramesQueued += chunk;
+                                        srcPtr += static_cast<size_t>(chunk) * ses.blockAlign;
+                                        framesLeft -= chunk;
+                                        if (!clientStarted && totalFramesQueued >= prefillFrames) {
+                                            if (!ensureStarted()) break;
+                                        }
+                                        updateAudioClock();
                                     }
                                 }
                             }
-                            buf->Unlock();
                         }
-                        if (!m_audioStop.load(std::memory_order_acquire)) {
-                            for (int wait = 0; wait < 30 && !m_audioStop.load(std::memory_order_acquire); wait++) {
+                        buf->Unlock();
+                    }
+                    if (!m_audioStop.load(std::memory_order_acquire)) {
+                        if (totalFramesQueued > 0 && ensureStarted()) {
+                            for (int wait = 0; wait < 50 && !m_audioStop.load(std::memory_order_acquire); wait++) {
                                 UINT32 padding = 0;
-                                if (FAILED(ses.client->GetCurrentPadding(&padding)) || padding == 0) break;
-                                Sleep(5);
+                                if (FAILED(ses.client->GetCurrentPadding(&padding))) break;
+                                updateAudioClock();
+                                if (padding == 0) break;
+                                Sleep(4);
                             }
                         }
+                        if (!m_audioStop.load(std::memory_order_acquire) &&
+                            !m_audioClockFailed.load(std::memory_order_acquire)) {
+                            m_audioClockPts.store(endPts100ns, std::memory_order_release);
+                        }
+                    }
+                    if (clientStarted) {
                         ses.client->Stop();
                         ses.client->Reset();
                     }
@@ -979,14 +1080,20 @@ private:
         }
     }
 
-    void SeekAndReadFrame(int64_t pos100ns) {
+    void SeekAndReadFrame(int64_t pos100ns, bool exactForPlay = false) {
         // Always move playhead immediately so timeline dragging stays responsive
         m_playhead = std::clamp<int64_t>(pos100ns, 0, m_meta.duration100ns);
         if (!m_reader) {
             if (!CreateRgb32PreviewReader(m_videoPath, m_reader, m_prevVti)) return;
         }
-        if (FAILED(SeekSourceReader(m_reader.Get(), m_playhead))) return;
-        ReadNextFrame(false);
+        FrameBgra f{};
+        LONGLONG actualTs = 0;
+        if (SeekAndDecodeExactVideoFrame(m_reader.Get(), m_prevVti, m_playhead,
+                                         exactForPlay ? 240 : 90, 1440, f, actualTs)) {
+            m_latestFrame = std::move(f);
+            m_previewDirty = true;
+            m_lastDecodedVideoTs = actualTs;
+        }
     }
 
     bool ReadNextFrame(bool isLoopAdvance) {
@@ -1040,13 +1147,14 @@ private:
         m_playing = !m_playing;
         if (m_playing) {
             if (m_playhead < m_trimStart || m_playhead >= m_trimEnd - 1000000LL) {
-                SeekAndReadFrame(m_trimStart);
+                m_playhead = m_trimStart;
             }
+            SeekAndReadFrame(m_playhead, true);
             QueryPerformanceFrequency(&m_qpcFreq);
             QueryPerformanceCounter(&m_playStartQpc);
             m_playStartPts = m_playhead;
             StartAudioPlayback(m_playhead, m_trimEnd);
-            SetTimer(m_hwnd, kPlayTimerId, 16, nullptr);
+            SetTimer(m_hwnd, kPlayTimerId, 10, nullptr);
         } else {
             KillTimer(m_hwnd, kPlayTimerId);
             StopAudioPlayback();
@@ -1055,49 +1163,75 @@ private:
     }
 
     void RestartPlaybackLoop() {
-        SeekAndReadFrame(m_trimStart);
+        SeekAndReadFrame(m_trimStart, true);
         QueryPerformanceCounter(&m_playStartQpc);
         m_playStartPts = m_trimStart;
         StartAudioPlayback(m_trimStart, m_trimEnd);
     }
 
     void AdvancePlaybackTick() {
-        if (!m_playing || !m_reader || m_qpcFreq.QuadPart <= 0) return;
-        LARGE_INTEGER now{};
-        QueryPerformanceCounter(&now);
-        const int64_t elapsed100ns = static_cast<int64_t>(
-            static_cast<double>(now.QuadPart - m_playStartQpc.QuadPart) * 10000000.0 /
-            static_cast<double>(m_qpcFreq.QuadPart));
-        const int64_t targetPts = m_playStartPts + elapsed100ns;
+        if (!m_playing || !m_reader) return;
+        int64_t targetPts = 0;
+        if (m_meta.hasAudio && !m_audioClockFailed.load(std::memory_order_acquire)) {
+            const int64_t audioPts = m_audioClockPts.load(std::memory_order_acquire);
+            if (audioPts < 0) {
+                QueryPerformanceCounter(&m_playStartQpc);
+                return;  // Wait until WASAPI actually begins rendering audio
+            }
+            targetPts = audioPts;
+        } else {
+            if (m_qpcFreq.QuadPart <= 0) return;
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            const int64_t elapsed100ns = static_cast<int64_t>(
+                static_cast<double>(now.QuadPart - m_playStartQpc.QuadPart) * 10000000.0 /
+                static_cast<double>(m_qpcFreq.QuadPart));
+            targetPts = m_playStartPts + elapsed100ns;
+        }
         if (targetPts >= m_trimEnd) {
             RestartPlaybackLoop();
             Render();
             return;
         }
-        // Catch up up to 4 frames per tick for smooth 1x speed on 60/120 FPS clips
-        bool gotAny = false;
-        for (int i = 0; i < 4; i++) {
-            FrameBgra f{};
+        m_playhead = std::clamp<int64_t>(targetPts, m_trimStart, m_trimEnd);
+        if (m_lastDecodedVideoTs >= targetPts) {
+            Render();
+            return;
+        }
+        // Skip intermediate frames at sample level (no SampleToBgra cost) to stay locked to audio clock
+        ComPtr<IMFSample> bestSample;
+        LONGLONG bestTs = 0;
+        bool hitLoop = false;
+        for (int i = 0; i < 64; i++) {
+            ComPtr<IMFSample> sample;
             LONGLONG ts = 0;
             bool eos = false;
-            if (!ReadVideoFrameBgra(m_reader.Get(), m_prevVti, 0, f, &ts, &eos)) {
-                if (eos) {
-                    RestartPlaybackLoop();
-                    gotAny = true;
-                }
+            if (!ReadNextVideoSample(m_reader.Get(), m_prevVti, sample, ts, eos)) {
+                if (eos) hitLoop = true;
                 break;
             }
-            m_latestFrame = std::move(f);
-            m_previewDirty = true;
-            m_playhead = std::clamp<int64_t>(ts, m_trimStart, m_trimEnd);
-            gotAny = true;
+            bestSample = std::move(sample);
+            bestTs = ts;
             if (ts >= m_trimEnd) {
-                RestartPlaybackLoop();
+                hitLoop = true;
                 break;
             }
             if (ts >= targetPts) break;
         }
-        if (gotAny) Render();
+        if (hitLoop && !bestSample) {
+            RestartPlaybackLoop();
+            Render();
+            return;
+        }
+        if (bestSample) {
+            FrameBgra f{};
+            if (SampleToBgra(bestSample.Get(), m_prevVti, 1440, f)) {
+                m_latestFrame = std::move(f);
+                m_previewDirty = true;
+                m_lastDecodedVideoTs = bestTs;
+            }
+        }
+        Render();
     }
 
     void BeginExport(const std::wstring& destPath, bool replaceOriginal) {
@@ -1228,15 +1362,25 @@ private:
     void Render() {
         if (!EnsureRt()) return;
 
-        // Upload pending preview frame bitmap
+        // Upload pending preview frame bitmap (reuse GPU bitmap in place when size matches)
         if (m_previewDirty && !m_latestFrame.pixels.empty()) {
-            m_previewBmp.Reset();
-            D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(
-                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96.0f, 96.0f);
-            m_rt->CreateBitmap(D2D1::SizeU(static_cast<UINT>(m_latestFrame.width),
-                                           static_cast<UINT>(m_latestFrame.height)),
-                               m_latestFrame.pixels.data(),
-                               static_cast<UINT>(m_latestFrame.width) * 4u, bp, &m_previewBmp);
+            const UINT fw = static_cast<UINT>(m_latestFrame.width);
+            const UINT fh = static_cast<UINT>(m_latestFrame.height);
+            if (m_previewBmp) {
+                const D2D1_SIZE_U sz = m_previewBmp->GetPixelSize();
+                if (sz.width == fw && sz.height == fh) {
+                    m_previewBmp->CopyFromMemory(nullptr, m_latestFrame.pixels.data(), fw * 4u);
+                } else {
+                    m_previewBmp.Reset();
+                }
+            }
+            if (!m_previewBmp) {
+                D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(
+                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96.0f, 96.0f);
+                m_rt->CreateBitmap(D2D1::SizeU(fw, fh),
+                                   m_latestFrame.pixels.data(),
+                                   fw * 4u, bp, &m_previewBmp);
+            }
             m_previewDirty = false;
         }
         // Upload pending filmstrip thumbnails
@@ -1691,9 +1835,12 @@ private:
     FrameBgra m_latestFrame{};
     bool m_previewDirty = false;
 
-    // Audio playback worker
+    // Audio playback worker (master clock for A/V sync)
     std::atomic<bool> m_audioStop{false};
     std::atomic<bool> m_muted{false};
+    std::atomic<int64_t> m_audioClockPts{-1};
+    std::atomic<bool> m_audioClockFailed{false};
+    int64_t m_lastDecodedVideoTs = -1;
     std::thread m_audioThread;
 
     // Filmstrip thumbnails
@@ -1769,31 +1916,33 @@ bool TestTrimmerPlaybackSequence(const std::wstring& videoPath, std::string& rep
         return false;
     }
     const int64_t mid = meta.duration100ns / 2;
-    if (FAILED(SeekSourceReader(reader.Get(), mid))) {
-        reportOut = "ERR seek_failed";
+    FrameBgra f0{};
+    LONGLONG firstTs = -1;
+    if (!SeekAndDecodeExactVideoFrame(reader.Get(), vti, mid, 240, 1440, f0, firstTs) || f0.pixels.empty()) {
+        reportOut = "ERR exact_seek_failed";
         return false;
     }
-    LONGLONG firstTs = -1;
-    LONGLONG lastTs = -1;
-    int okFrames = 0;
-    for (int i = 0; i < 6; i++) {
+    LONGLONG lastTs = firstTs;
+    int okFrames = 1;
+    for (int i = 0; i < 5; i++) {
         FrameBgra f{};
         LONGLONG ts = 0;
         bool eos = false;
-        if (ReadVideoFrameBgra(reader.Get(), vti, 0, f, &ts, &eos) && !f.pixels.empty()) {
-            if (firstTs < 0) firstTs = ts;
+        if (ReadVideoFrameBgra(reader.Get(), vti, 1440, f, &ts, &eos) && !f.pixels.empty()) {
             lastTs = ts;
             okFrames++;
         }
     }
     char buf[256]{};
-    std::snprintf(buf, sizeof(buf), "OK trim_play frames=%d size=%dx%d dur=%.2fs first=%.3fs last=%.3fs",
+    std::snprintf(buf, sizeof(buf),
+                  "OK trim_play frames=%d size=%dx%d dur=%.2fs target=%.3fs first=%.3fs last=%.3fs",
                   okFrames, vti.visW, vti.visH,
                   static_cast<double>(meta.duration100ns) / 10000000.0,
+                  static_cast<double>(mid) / 10000000.0,
                   static_cast<double>(firstTs) / 10000000.0,
                   static_cast<double>(lastTs) / 10000000.0);
     reportOut = buf;
-    return okFrames >= 5 && lastTs > firstTs;
+    return okFrames >= 5 && lastTs > firstTs && std::llabs(firstTs - mid) <= 1000000LL;
 }
 
 bool TestTrimmerAudioPlaybackInit(const std::wstring& videoPath, std::string& reportOut) {
