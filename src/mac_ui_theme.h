@@ -125,6 +125,24 @@ inline void ApplyMacLiquidGlassBackdrop(HWND hwnd, const MARGINS& glassMargins,
     DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(33), &corner, sizeof(corner));
     COLORREF border = kBorderColorRef;
     DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(34), &border, sizeof(border));
+    // Leaving HyperGlass (empty BlurBehind) straight to Acrylic leaves DWM painting a black sheet:
+    // pass through a clean "opaque" state first (verified by pixel readback).
+    if (!enableTransparentGlass && GetPropW(hwnd, L"MacHgTransparent")) {
+        RemovePropW(hwnd, L"MacHgTransparent");
+        DWORD none = 1u;
+        DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38), &none, sizeof(none));
+        DwmExtendFrameIntoClientArea(hwnd, &glassMargins);
+        DWM_BLURBEHIND off{};
+        off.dwFlags = DWM_BB_ENABLE;
+        off.fEnable = FALSE;
+        DwmEnableBlurBehindWindow(hwnd, &off);
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        DwmFlush();
+    }
+    if (enableTransparentGlass) {
+        SetPropW(hwnd, L"MacHgTransparent", reinterpret_cast<HANDLE>(1));
+    }
     if (enableAcrylic && forceRefresh) {
         DWORD none = 1u;  // DWMSBT_NONE — forces DWM to rebuild Acrylic after DWMWA_CLOAK
         DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38), &none, sizeof(none));
