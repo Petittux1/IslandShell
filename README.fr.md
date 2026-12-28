@@ -9,8 +9,9 @@
 [![Downloads](https://img.shields.io/github/downloads/Petittux1/IslandShell/total?style=flat-square&color=30D158&label=T%C3%A9l%C3%A9chargements)](https://github.com/Petittux1/IslandShell/releases)
 [![Stars](https://img.shields.io/github/stars/Petittux1/IslandShell?style=flat-square&color=FFD60A&label=Stars)](https://github.com/Petittux1/IslandShell/stargazers)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011%20x64-0A84FF?style=flat-square&logo=windows11&logoColor=white)](https://github.com/Petittux1/IslandShell/releases)
-[![RAM](https://img.shields.io/badge/RAM--59%25_vs_Win11-30D158?style=flat-square)](#benchmarks-vs-windows-11-stock)
-[![Dock Idle](https://img.shields.io/badge/Dock_Idle-0.013%25_CPU-30D158?style=flat-square)](#benchmarks-vs-windows-11-stock)
+[![RAM](https://img.shields.io/badge/WS--60%25_vs_Win11-30D158?style=flat-square)](#benchmarks-vs-windows-11-stock)
+[![VRAM](https://img.shields.io/badge/VRAM--38%25-30D158?style=flat-square)](#benchmarks-vs-windows-11-stock)
+[![Handles](https://img.shields.io/badge/Handles--70%25-30D158?style=flat-square)](#benchmarks-vs-windows-11-stock)
 [![License](https://img.shields.io/badge/License-GPL--3.0-FF9F0A?style=flat-square)](LICENSE)
 
 [English](README.md) · [简体中文](README.zh-CN.md) · **Français**
@@ -40,7 +41,7 @@
 
 ## Présentation
 
-Utilisable aux côtés de Windows (`--hide-taskbar`) ou en remplacement complet d'`explorer.exe` comme `Winlogon\Shell` (`--shell`), **sans Windhawk à l'exécution**. Vous profitez d'une interface **Liquid Glass** sombre unifiée, d'un Finder personnalisé, d'un Moniteur d'activité, d'animations GPU fluides et d'une recherche instantanée sur tout le PC, le tout en consommant **59 % de RAM privée en moins et 73 % de handles en moins** que le shell Windows 11 d'origine.
+Utilisable aux côtés de Windows (`--hide-taskbar`) ou en remplacement complet d'`explorer.exe` comme `Winlogon\Shell` (`--shell`), **sans Windhawk à l'exécution**. Vous profitez d'une interface **Liquid Glass / HyperGlass** sombre unifiée, d'un Finder personnalisé, d'un Moniteur d'activité, d'un Terminal ConPTY, d'animations GPU fluides et d'une recherche instantanée sur tout le PC, le tout en consommant **60 % de RAM totale (Working Set) en moins, 59 % de Commit en moins, 38 % de VRAM dédiée en moins et 70 % de handles en moins** que le shell Windows 11 d'origine — même avec le Dock HyperGlass, HyperMouse, les deux Islands actives, le compagnon, les animations de fenêtres et les icônes macOS activés.
 
 > **Langue unifiée en direct :** Changer la langue dans les **paramètres de l'Island** met instantanément à jour l'Island, le Dock, le Bureau, le Launcher, `MacFinder`, `MacActivityMonitor`, `MacTerminal`, l'OSD volume et `Win+R` (**Français**, **English**, **简体中文**).
 
@@ -51,10 +52,10 @@ Utilisable aux côtés de Windows (`--hide-taskbar`) ou en remplacement complet 
 ## Points forts
 
 - **🏝️ Dynamic Island & Launcher (Cœur `v4.0.0`)**
-  Rendu GPU DirectComposition (`WS_EX_NOREDIRECTIONBITMAP`) pour les pilules Island, la bannière et les 56 panneaux jusqu'à **180 Hz** (zéro flash Liquid Glass, instantané ouverture/fermeture). **Fréquence d'animation indépendante par écran** (`Écran / 144 / 120 / 90 / 60 / 30 FPS`), pipeline Direct2D GPU unifié multi-thread, fusion des ticks 1 Hz et sondes système espacées à 5 s, **barre IME chinoise centrée** dans le Launcher, contrôles média, météo, notifications, zone de notification réorganisable, Centre de contrôle avec **luminosité multi-écrans** (écran interne + écrans externes DDC/CI), recherche de fichiers sur tout le PC et **recherche des paramètres Windows** avec favoris.
+  Rendu GPU DirectComposition (`WS_EX_NOREDIRECTIONBITMAP`) pour les pilules Island, la bannière et les 56 panneaux jusqu'à **180 Hz** (zéro flash Liquid Glass, instantané ouverture/fermeture, **trim VRAM différé 5 s** après fermeture des panneaux). **Fréquence d'animation indépendante par écran** (`Écran / 144 / 120 / 90 / 60 / 30 FPS`), pipeline Direct2D GPU unifié multi-thread, fusion des ticks 1 Hz et sondes système espacées à 5 s, **barre IME chinoise centrée** dans le Launcher, **paroles en direct**, **mixeur de volume par application**, **compagnon Island** basse consommation (fenêtre dédiée), météo, notifications, contrôles OBS/micro/bureaux virtuels, zone de notification réorganisable, Centre de contrôle avec **luminosité multi-écrans** (écran interne + écrans externes DDC/CI), recherche de fichiers PC & **`MacTerminal`**, et **recherche des paramètres Windows** avec favoris.
 
 - **🚀 Dock macOS autonome**
-  Dock flottant Liquid Glass avec **pack d'icônes macOS optionnel (modes clair & sombre)** pour le Dock, le Finder et le Bureau (icônes sombres personnalisées & surcharges `%APPDATA%\MacIslandDock\icons\`), **points indicateurs multi-fenêtres** (jusqu'à 4 points : blanc = ouverte, bleu = réduite) et **sélecteur de fenêtres au survol Liquid Glass à coût nul au repos** (`DwmRegisterThumbnail`, badge *Réduit* traduit, restauration/fermeture immédiate). Révélation/survol sans latence, icônes auto-réparatrices (apps UWP / auto-mises à jour), **taille d'icônes indépendante par écran**, raccourcis système librement réorganisables (Finder, Moniteur d'activité, Corbeille) et **icônes Segoe Fluent** dans tous les menus contextuels.
+  Dock flottant Liquid Glass ou **HyperGlass réel** (attachement asynchrone non bloquant 0 ms + libération GPU/VRAM en 2 temps après 45 s masqué — coût nul au repos face au Liquid Glass) avec **pack d'icônes macOS optionnel (modes clair & sombre)** pour le Dock, le Finder et le Bureau (icônes sombres personnalisées & surcharges `%APPDATA%\MacIslandDock\icons\`), **points indicateurs multi-fenêtres** (jusqu'à 4 points : blanc = ouverte, bleu = réduite) et **sélecteur de fenêtres au survol Liquid Glass à coût nul au repos** (`DwmRegisterThumbnail`, badge *Réduit* traduit, restauration/fermeture immédiate). Révélation/survol sans latence, **garde plein écran & option Afficher sur fenêtres agrandies**, icônes auto-réparatrices (apps UWP / auto-mises à jour), **taille d'icônes indépendante par écran**, raccourcis système librement réorganisables (Finder, Moniteur d'activité, Terminal, Corbeille) et **icônes Segoe Fluent** dans tous les menus contextuels.
 
 - **✨ Animations de fenêtres GPU *(optionnel, désactivé par défaut)***
   18 effets Direct3D 11 + DirectComposition avec **curseurs de durée indépendants (`100–800 ms`)** pour l'ouverture, la réduction/restauration et la fermeture :
@@ -62,19 +63,19 @@ Utilisable aux côtés de Windows (`--hide-taskbar`) ou en remplacement complet 
   - **Réduction / Restauration (5) :** Ressort, Ressort Dock, Génie macOS (48 bandes), Glissé 3D (KDE), Pliage Origami
   - **Fermeture (7) :** Désintégration, Poussière, Éclats de verre, TV rétro, Ressort & Fondu, Flammes, Glissé 3D (KDE)
   - **Bascule Alt+Tab :** légère inclinaison 3D
-  - Repose sur `MacAnimHook.dll` (15 Ko, signé, **totalement déchargé** lorsque l'option est désactivée) et un cache persistant de shaders DXBC (`anim_shaders.bin`). Son device D3D11 est **isolé de Direct2D et libéré automatiquement après 15 s d'inactivité** (0 thread/VRAM au repos, aucune interférence avec les icônes).
+  - Repose sur `MacAnimHook.dll` (15 Ko, signé, **totalement déchargé** lorsque l'option est désactivée) et un cache persistant de shaders DXBC (`anim_shaders.bin`). Son device D3D11 est **isolé de Direct2D avec trim VRAM à 5 s + libération complète GPU/threads après 45 s d'inactivité** (0 thread/VRAM au repos, aucune interférence avec les icônes).
 
 - **📁 MacFinder (`MacFinder.exe`)**
-  **Vues 100 % Direct2D virtualisées** avec défilement fluide natif **60–240 Hz** et **clic molette auto-scroll**. **Interface inspirée d'Arke/Arc & page Paramètres intégrée** : **dégradés d'arrière-plan multi-stops façon Zen/Arc**, **couleur d'accentuation personnalisable**, **transparence Acrylique réglable (0–100 %)**, **pack d'icônes macOS optionnel** (dossiers, fichiers, bureau) et **boutons de fenêtre personnalisables** (pastilles Liquid Glass macOS ou glyphes vectoriels Windows sans bordure avec halo radial au survol + ordre entièrement personnalisable). Inclut aussi la **Vue Photos** avec montée en qualité HD progressive, le **volet d'aperçu flottant latéral** (superposition auto en plein écran), **Quick Look (`Espace`)**, **aperçu PDF natif**, recherche récursive dans les sous-dossiers & filtres avancés (`ext:`, `size:`, `date:`, `type:`), index USN `v2` mappé en mémoire et partagé, **tags couleur**, **convertisseur média au clic droit**, **sous-menu `Nouveau ▸`** (dossier, texte, raccourci, etc.), **double panneau (`F3`)**, onglets, barre de commandes (`wt`, `cmd`, `code .`, `%appdata%`), détection automatique des clouds (OneDrive, Google Drive, WPS Cloud), **moteur d'archives ZIP64/7-Zip/RAR** avec sous-menu unique `Compresser ▸`, glisser-déposer OLE et `Ctrl+V` fiables, association persistante *« Ouvrir avec → Toujours utiliser »*, surlignage depuis le navigateur et menus contextuels Liquid Glass avec icônes Fluent.
+  **Vues 100 % Direct2D virtualisées** avec défilement fluide natif **60–240 Hz** et **clic molette auto-scroll**. **Interface inspirée d'Arke/Arc & page Paramètres intégrée** : **dégradés d'arrière-plan multi-stops façon Zen/Arc**, **couleur d'accentuation personnalisable**, fonds **Opaque / Acrylique / HyperGlass** réglables, **pack d'icônes macOS optionnel** (dossiers, fichiers, bureau) et **boutons de fenêtre personnalisables** (pastilles Liquid Glass macOS ou glyphes vectoriels Windows sans bordure avec halo radial au survol + ordre entièrement personnalisable). Inclut les **actions de clic droit sur les disques** (**Ce PC** et **barre latérale** : **Éjecter** en sécurité pour clés USB, disques externes, cartes SD, optiques/ISO avec libération auto des handles, **Renommer…** via `F2` avec élévation UAC si besoin et **Formater…** via `SHFormatDrive` protégé sur le disque système), le **dialogue d'impression natif avec aperçu** (`Clic droit → Imprimer…` ou `Ctrl+P`, aperçu papier temps réel, **Préférences…** du pilote, plage de pages, copies/assemblage, format, orientation, échelle, marges, couleur/N&B, recto-verso ; rendu GDI natif pour images, multi-photos, PDF haute résolution et texte/code, plus Office/verbes shell), l'**Étagère (Shelf)**, le **panneau de filtres visuels**, les **espaces d'onglets**, le **glisser d'onglet vers écran scindé**, la **Vue Photos** avec montée en qualité HD progressive, le **volet d'aperçu flottant latéral** (superposition auto en plein écran), **Quick Look (`Espace`)** avec **navigation de pages PDF**, **renommage en lot**, **Annuler/Rétablir**, **calcul de la taille des dossiers**, **badges cloud**, recherche récursive (`ext:`, `size:`, `date:`, `type:`), index USN `v2` mappé en mémoire et partagé, **tags couleur**, **convertisseur média au clic droit**, **sous-menu `Nouveau ▸`** (dossier, texte, raccourci, etc.), **coller une capture/texte en fichier**, **analyse Microsoft Defender**, **double panneau (`F3`)**, onglets, barre de commandes (`wt`, `cmd`, `code .`, `%appdata%`), détection automatique des clouds (OneDrive, Google Drive, WPS Cloud), **moteur d'archives ZIP64/7-Zip/RAR** avec sous-menu unique `Compresser ▸`, glisser-déposer OLE et `Ctrl+V` fiables, association persistante *« Ouvrir avec → Toujours utiliser »*, surlignage depuis le navigateur et menus contextuels Liquid Glass avec icônes Fluent.
 
 - **📊 MacActivityMonitor (`MacActivityMonitor.exe`)**
-  **Liste de processus 100 % Direct2D virtualisée** avec défilement 60–240 Hz et **clic molette auto-scroll**, graphiques en direct 60 s CPU (global + par cœur), mémoire, multi-GPU (DXGI + PDH), disque et réseau, gestion du démarrage en 1 clic, raccourci de secours vers `Taskmgr.exe`, et **synchronisation en direct des dégradés, de la couleur d'accentuation, de la transparence Acrylique et des boutons de fenêtre** avec MacFinder.
+  **Liste de processus 100 % Direct2D virtualisée** avec défilement 60–240 Hz et **clic molette auto-scroll**, graphiques en direct 60 s CPU (global + par cœur), mémoire, multi-GPU (DXGI + PDH), disque et réseau, **Mode Efficacité (EcoQoS)**, **Arrière-plan discret** (ralentit les apps cochées tant que le Moniteur est ouvert), **affinité CPU** & gestion des cœurs hybrides P/E, **Exécuter une nouvelle tâche**, gestion du démarrage en 1 clic, raccourci de secours vers `Taskmgr.exe`, et **synchronisation en direct des dégradés, de la couleur d'accentuation, des fonds Opaque / Acrylique / HyperGlass et des boutons de fenêtre** avec MacFinder.
 
 - **⌨️ MacTerminal (`MacTerminal.exe`)**
-  Terminal natif ConPTY (PowerShell, PowerShell 7, CMD) avec onglets, volets scindés, fonds Opaque / Acrylique / HyperGlass, menus en anglais, français et chinois.
+  Terminal GPU natif ConPTY (PowerShell, PowerShell 7, CMD) avec onglets, volets scindés, fonds Opaque / Acrylique / HyperGlass, recherche dans le Launcher et menus en anglais, français et chinois.
 
 - **🧩 Également inclus**
-  Fond **HyperGlass** (Dock, MacFinder, MacActivityMonitor, MacTerminal ; réglages dans MacFinder, les paramètres Dock de l'Island et le menu engrenage du Terminal), flou de mouvement du curseur **HyperMouse** (optionnel), ancrage **Win+Flèches / Win+M** (`--shell`), **étagère** et **espaces d'onglets** de MacFinder, et **Arrière-plan discret** du Moniteur d'activité (ralentit les apps cochées, uniquement tant que le Moniteur est ouvert).
+  Fond **HyperGlass** réel (exclusion WGC visible dans les captures & gel hors focus sur Dock, MacFinder, MacActivityMonitor, MacTerminal), flou de mouvement du curseur **HyperMouse** optionnel (`1,8 Mo`, `0,01 %` CPU au repos, `0,0 Mo` VRAM, pause auto pendant glisser et plein écran), ancrage **Win+Flèches / Win+M** (`--shell`), **Sauvegarde & Partage** de configuration, `scripts/debloat.ps1` réversible et `scripts/uninstall.ps1`.
 
 - **🎛️ Interface audio matérielle & OSD volume Liquid Glass**
   Molette de volume clavier et touches média natives en mode `--shell` avec un HUD Liquid Glass animé en courbe non linéaire. Contrôle optionnel direct du fader DSP de votre carte son USB (ex. **LEWITT CONNECT 6** — Enceintes / Casque 1 / Casque 2 / Loopback 1) avec affichage **dB + %** dans l'OSD et le Centre de contrôle.
@@ -86,24 +87,26 @@ Utilisable aux côtés de Windows (`--hide-taskbar`) ou en remplacement complet 
 
 ## Benchmarks vs. Windows 11 stock
 
-Mesurés en direct et simultanément sous **Windows 11 x64 (`v3.10.0`, 24T Ryzen AI 9 HX 370, 31,1 Go RAM, Radeon 890M 2880×1800 @120Hz + RTX 5060 2560×1440 @180Hz)** :
+Mesurés en direct et simultanément sous **Windows 11 x64 (`v4.1.1`, 24T Ryzen AI 9 HX 370, 31,1 Go RAM, Radeon 890M 2880×1800 @120Hz + RTX 5060 2560×1440 @180Hz)** avec **toutes les options activées** (Dock **HyperGlass**, HyperMouse, animations de fenêtres, double Island 120/180 Hz + compagnon + icônes macOS) :
 
-| Indicateur | IslandShell `v3.10.0` *(repos + watchdog)* | Windows 11 stock\** *(en veille)* | Différence |
+| Indicateur | IslandShell `v4.1.1` *(shell + watchdog + HyperMouse)* | Windows 11 stock\** *(en veille)* | Différence |
 |---|---:|---:|---|
-| **RAM privée (`PrivWS`)** | **86,2 Mo** | 209,4 Mo | **−59 % (−123 Mo)** |
-| **Working Set total (`WS`)** | **200,3 Mo** | 662,8 Mo | **−70 % (−463 Mo)** |
-| **Mémoire virtuelle (`Commit`)** | **173,4 Mo** | 466,5 Mo | **−63 % (−293 Mo)** |
-| **Threads** *(après auto-release 15 s)* | **49 – 52** | 117 | **−56 % (−66 threads)** |
-| **Handles noyau** | **1 481** | 5 582 | **−73 % (−4 100 handles)** |
-| **Objets GDI** | **116** | 248 | **−53 % (−132 objets)** |
-| **VRAM dédiée** | **61,4 Mo** | 98,0 Mo | **−37 % (−36,6 Mo)** |
-| **VRAM partagée** | **5,6 Mo** | 1,3 Mo | +4,3 Mo |
-| **CPU au repos (24T)** | **0,013 %** thread Dock · **0,43 %** total *(2 pilules 120/180 Hz)* | 0,00 % *(barre statique)* | +0,43 % *(widgets live)* |
-| **Index PC complet** (`1 200 316` fichiers, `v2` mmap) | **75,68 Mo** disque · **0,19 ms** · **+0,15 Mo** privé | Service `SearchIndexer` | **Partagé Dock & Finder, 15–51 ms** |
-| **MacFinder** (`Downloads`, 227 éléments) | **24,8 Mio** WS privé · **0,0 % CPU** | 133,6 Mio (`explorer.exe`) | **5,4× plus léger** |
-| **MacActivityMonitor** (graphiques live) | **30,7 Mio** WS privé · **~0,3 % CPU** | 79,9 Mio · 6,1 % CPU (`Taskmgr.exe`) | **−61,5 % RAM, ~20× moins de CPU** |
+| **Working Set total (`WS`)** | **245,6 Mo** *(251,0 Mo Liquid Glass)* | 618,3 Mo *(696,1 Mo avec `ShellHost`)* | **−60 % (−373 Mo)** |
+| **Mémoire virtuelle (`Commit`)** | **208,5 Mo** *(211,4 Mo Liquid Glass)* | 506,3 Mo *(563,0 Mo avec `ShellHost`)* | **−59 % (−298 Mo)** |
+| **RAM privée (`PrivWS`)** | **107,5 Mo** *(107,0 Mo Liquid Glass)* | 139,2 Mo | **−23 % (−32 Mo)** |
+| **VRAM dédiée** | **72,1 Mo** *(HyperGlass repos ; 99,6 Mo Liquid Glass\*\*)* | 116,0 Mo *(126,4 Mo avec `ShellHost`)* | **−38 % (−44 Mo)** |
+| **VRAM partagée** | **7,3 Mo** | 1,1 – 2,7 Mo | +4,6 – 6,2 Mo |
+| **Threads** | **67** *(66 Liquid Glass)* | 158 *(176 avec `ShellHost`)* | **−58 % (−91 threads)** |
+| **Handles noyau** | **1 891** | 6 228 *(7 045 avec `ShellHost`)* | **−70 % (−4 337 handles)** |
+| **Objets GDI** | **130** | 236 | **−45 % (−106 objets)** |
+| **CPU au repos (24T)** | **0,67–0,85 %** shell · **0,00 %** watchdog · **0,01–0,04 %** HyperMouse | 0,00 % *(barre statique)* | +0,67–0,85 % *(widgets 120/180 Hz + compagnon)* |
+| **HyperMouse** | **1,8 Mo** PrivWS · **0,0 Mo VRAM** · **1 thread** | — | Coût nul au repos |
+| **Index PC complet** (`v2` mmap) | **76,8 Mio** disque · partagé Dock & Finder | Service `SearchIndexer` | Recherche locale instantanée |
+| **MacFinder** (`Downloads`, 257 éléments, stabilisé) | **42,0 Mo** PrivWS · **92,6 Mo** WS · **0,00 % CPU** · **32,6 Mo** VRAM | 192,3 Mo WS (`explorer.exe`) | **−52 % WS, 0 % CPU au repos** |
+| **MacActivityMonitor** (graphiques live) | **44,1 Mo** PrivWS · **96,4 Mo** WS · **0,08 % CPU** · **32,4 Mo** VRAM | ~80 Mo · ~6 % CPU (`Taskmgr.exe`) | **~75× moins de CPU au repos** |
+| **MacTerminal** (ConPTY + PowerShell) | **21,4 Mo** PrivWS · **61,9 Mo** WS · **0,05 % CPU** · **15,4 Mo** VRAM | — | Terminal GPU natif ultra-léger |
 
-<sub>\*Total Windows 11 stock mesuré simultanément en veille = `explorer.exe` + `StartMenuExperienceHost` + `SearchHost` + `ShellExperienceHost` (hors `TextInputHost`, `SearchIndexer` et `dwm.exe` partagés).</sub>
+<sub>\*Total Windows 11 stock mesuré simultanément en veille = `explorer.exe` + `StartMenuExperienceHost` + `SearchHost` + `ShellExperienceHost` (hors `ShellHost`, `TextInputHost`, `SearchIndexer` et `dwm.exe`). \*\*La libération en 2 temps d'HyperGlass (surfaces immédiates + device D3D11 après 45 s masqué) et le `IDXGIDevice3::Trim()` différé 5 s réduisent la VRAM au repos de **−79 %** vs avant optimisation (`346,6 Mo` → `72,1 Mo`) ; la mesure Liquid Glass à 99,6 Mo a été prise juste après l'ouverture/fermeture des Paramètres.</sub>
 
 ---
 
@@ -124,7 +127,7 @@ Double-cliquez sur **`MacIslandDock.exe`** depuis le dossier extrait (ou lancez 
 
 #### Option B — Mode Shell complet *(Recommandé, remplace `explorer.exe` — aucun terminal requis)*
 1. Double-cliquez sur **`Install-IslandShell.cmd`** et acceptez la demande Administrateur.
-   *(Débloque automatiquement les fichiers téléchargés, crée un certificat local de confiance, signe et installe **les 6 binaires** + les icônes macOS dans `$env:ProgramFiles\MacIslandDock\`, configure `Winlogon\Shell` et propose de définir MacFinder par défaut.)*
+   *(Débloque automatiquement les fichiers téléchargés, crée un certificat local de confiance, signe et installe **les 7 binaires** + les icônes macOS dans `$env:ProgramFiles\MacIslandDock\`, configure `Winlogon\Shell` et propose de définir MacFinder par défaut.)*
 2. **Déconnectez-vous puis reconnectez-vous** *(ou redémarrez)* lorsque l'installateur vous le propose, afin de remplacer proprement `explorer.exe`.
 
 > **À savoir au premier lancement en mode `--shell` :**
@@ -192,6 +195,7 @@ Dans les paramètres de l'Island, **Sauvegarde** : *Exporter* / *Importer* conse
 | `Win + E` | Ouvrir **MacFinder** |
 | `Win + R` | Ouvrir la fenêtre Exécuter style Spotlight |
 | `Win + D` | Afficher / masquer le bureau |
+| `Win + Flèches` / `Win + M` | Ancrer la fenêtre active / Tout réduire |
 | `Win + I` | Ouvrir les paramètres Windows |
 | `Win + Maj + S` | Outil Capture d'écran |
 | `Win + Espace` | Changer de langue de saisie |
@@ -209,7 +213,8 @@ Dans les paramètres de l'Island, **Sauvegarde** : *Exporter* / *Importer* conse
 | `Ctrl + F` / `Ctrl + Maj + F` | Recherche récursive (`ext:`, `size:`, `date:`, `type:`) / Index USN PC complet (`pc:` ou `*`) |
 | `F3` / `Tab` | Activer le double panneau / Changer de panneau |
 | `Ctrl + H` | Afficher / masquer les fichiers cachés |
-| `F2` / `Suppr` / `Maj + Suppr` / `Ctrl + Maj + N` | Renommer (lot sur multi-sélection) / Corbeille / Suppression définitive / Nouveau dossier |
+| `F2` / `Suppr` / `Maj + Suppr` / `Ctrl + Maj + N` | Renommer un fichier ou disque (lot sur multi-sélection) / Corbeille / Suppression définitive / Nouveau dossier |
+| `Ctrl + P` | Dialogue d'impression natif avec aperçu (images, multi-photos, PDF, texte/code, Office) |
 | `Ctrl + Z` / `Ctrl + Y` | Annuler / Rétablir les opérations |
 | `Ctrl + C` / `Ctrl + X` / `Ctrl + V` / `Ctrl + A` | Copier / Couper / Coller fichiers, capture PNG ou texte / Tout sélectionner |
 | `Alt + Gauche` / `Alt + Droite` / `Retour arrière` | Précédent / Suivant / Dossier parent |
@@ -260,11 +265,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.p
 | **Cœur Dynamic Island & Launcher** | Adapté (patch à la compilation) | **caliberda** — [Mac Island & Dock](https://github.com/cesarkali) ([site](https://island.caliberda.com.br), v4.0.0, GPL-3.0) | [`tools/prepare_island_core.py`](tools/prepare_island_core.py) retire les hooks Windhawk/Explorer, ajoute le rendu DirectComposition 180 Hz, unifie le pipeline Direct2D GPU, ajoute la recherche PC/Paramètres avec favoris, unifie EN/FR/ZH en direct et intègre les réglages Dock & Animations. |
 | **XAML masquage auto de la barre des tâches** | Référence amont | **m417z** — [Windhawk](https://windhawk.net) / [GitHub](https://github.com/m417z) | Crédité dans `mac-island-dock.wh.cpp`. |
 | **Liste debloat & parsing `Win+R`** | Concepts adaptés | **Lemxy** — [WinRust](https://github.com/Lemxy/WinRust) (MIT / Apache-2.0) | [`scripts/debloat.ps1`](scripts/debloat.ps1) et `SplitCommandLikeWinRust` dans [`src/run_dialog.cpp`](src/run_dialog.cpp). Aucun code Rust inclus. |
-| **Optimisations Finder** | Concepts adaptés | **gelenmedya** — [rustyfiles](https://github.com/gelenmedya/rustyfiles) (MIT) | Cache de miniatures, aperçu EXIF/RAW, WinRT `NeighboringFilesQuery`, index NTFS USN sans élévation, `CopyFile2`/`DeleteFileW` parallèles, association dossier réversible et commandes/coller-en-fichier — codés nativement en C++23. |
+| **Optimisations Finder & Verre** | Concepts adaptés | **gelenmedya** — [rustyfiles](https://github.com/gelenmedya/rustyfiles) (MIT) | Cache de miniatures, aperçu EXIF/RAW, WinRT `NeighboringFilesQuery`, index NTFS USN sans élévation, `CopyFile2`/`DeleteFileW` parallèles, association dossier réversible, commandes/coller-en-fichier, ainsi que les concepts HyperGlass/HyperMouse/Étagère/Terminal — codés nativement en C++23. |
 | **Interface Finder & Vue Photos** | Inspiration design | **Koimsurai** — [Arke](https://github.com/Koimsurai/Arke) | Inspiration visuelle pour la refonte intérieure de MacFinder, la Vue Photos et les icônes de menu contextuel. |
 | **WhiteSur Icon Theme** | Ressource optionnelle incluse | **vinceliuice** — [WhiteSur-icon-theme](https://github.com/vinceliuice/WhiteSur-icon-theme) (GPL-3.0) | Icônes `places`, `devices`, `mimetypes` et `apps` en PNG 256×256 sous `assets/icons/macos/`. Voir [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). |
 | **mac-icons** | Ressource optionnelle incluse | **sameerasw** — [mac-icons](https://github.com/sameerasw/mac-icons) (CC0) | Icônes de dossiers macOS modernes normalisées en PNG 256×256 sous `assets/icons/macos/`. |
-| **`MacFinder`, `MacActivityMonitor`, Dock, Shell Host, Icônes du bureau, Moteur d'animations, `MacAnimHook.dll`, Audio DSP, OSD volume, Alt+Tab, Thème Liquid Glass** | **Original** | Ce dépôt | Écrits en C++23 + Win32 / Direct2D / D3D11 / DirectComposition. |
+| **`MacFinder`, `MacActivityMonitor`, `MacTerminal`, Dock, Shell Host, Icônes du bureau, Moteur d'animations, `MacAnimHook.dll`, HyperGlass, HyperMouse, Audio DSP, OSD volume, Alt+Tab, Thème Liquid Glass** | **Original** | Ce dépôt | Écrits en C++23 + Win32 / Direct2D / D3D11 / DirectComposition / ConPTY. |
 
 </details>
 

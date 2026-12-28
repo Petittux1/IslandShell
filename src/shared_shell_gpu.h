@@ -28,4 +28,5 @@ struct SharedShellGpuHandles {
 bool AcquireSharedShellGpu(SharedShellGpuHandles& out);
 void ResetSharedShellGpu();
 void TrimSharedShellGpu();
+void ScheduleSharedShellGpuTrim(DWORD delayMs = 5000);
 uint32_t SharedShellGpuGeneration();

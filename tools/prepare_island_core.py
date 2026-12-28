@@ -5677,6 +5677,7 @@ gpu_surface_impl = (
     f"    return m_gpuTargetBitmap != nullptr;{nl}"
     f"}}{nl}{nl}"
     f"void Panel::ReleaseGpuSurface(bool destroyTarget) {{{nl}"
+    f"    const bool hadSurface = (m_gpuSwapChain != nullptr || m_gpuTargetBitmap != nullptr || m_panelSnap != nullptr);{nl}"
     f"    if (g_panelGpu && g_panelGpu->d2dCtx) {{{nl}"
     f"        g_panelGpu->d2dCtx->SetTarget(nullptr);{nl}"
     f"    }}{nl}"
@@ -5695,6 +5696,7 @@ gpu_surface_impl = (
     f"    if (g_panelGpu && g_panelGpu->dcompDevice) {{{nl}"
     f"        g_panelGpu->dcompDevice->Commit();{nl}"
     f"    }}{nl}"
+    f"    if (hadSurface) ScheduleSharedShellGpuTrim(5000);{nl}"
     f"}}"
 )
 text = replace_exact(

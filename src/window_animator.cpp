@@ -119,7 +119,7 @@ constexpr UINT WM_MACANIM_CANCEL_IDLE_RELEASE = WM_APP + 314;
 constexpr UINT_PTR kGpuIdleReleaseTimerId = 9102;
 constexpr UINT_PTR kGpuIdleTrimTimerId = 9103;
 constexpr UINT kGpuIdleTrimMs = 5000;
-constexpr UINT kGpuIdleReleaseMs = 180000;
+constexpr UINT kGpuIdleReleaseMs = 45000;
 
 constexpr int kGenieRows = 48;            // Silky C² curvature on 2K/4K displays
 constexpr size_t kCloseCacheCapacity = 3; // Trims ~75 MB vs 8 uncompressed BGRA snapshots

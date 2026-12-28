@@ -523,6 +523,9 @@ struct HyperGlassHost::Impl {
     HANDLE wakeEvent = nullptr;
     HANDLE initDoneEvent = nullptr;
     bool initOk = false;
+    std::atomic<bool> presented{false};
+    std::atomic<bool> inlineFailed{false};
+    ULONGLONG hiddenSinceTick = 0;
     std::thread worker;
 
     // Worker-thread-only COM/WinRT resources
@@ -587,6 +590,7 @@ struct HyperGlassHost::Impl {
     ULONGLONG nextDuplTryMs = 0;
 
     void ReleaseSurfaces() {
+        presented.store(false, std::memory_order_release);
         swapRtv.Reset();
         if (dcompVisual) dcompVisual->SetContent(nullptr);
         if (dcomp) dcomp->Commit();
@@ -1283,6 +1287,9 @@ struct HyperGlassHost::Impl {
         ctx->CopyResource(renderedTex.Get(), captureTex.Get());
         renderedValid = true;
         dcomp->Commit();
+        if (!presented.exchange(true, std::memory_order_acq_rel) && target && IsWindow(target)) {
+            PostMessageW(target, HyperGlassHost::ReadyMessage(), 0, 0);
+        }
     }
 
     void WorkerMain() {
@@ -1300,14 +1307,29 @@ struct HyperGlassHost::Impl {
         if (initDoneEvent) SetEvent(initDoneEvent);
         if (!initOk) {
             ReleaseAllD3D();
-            if (useInlineTarget) return;  // Attach() falls back to the underlay
+            if (useInlineTarget) {
+                inlineFailed.store(true, std::memory_order_release);
+                return;  // UpdateBounds() on UI thread falls back to underlay
+            }
         }
 
+        constexpr ULONGLONG kHiddenDeviceReleaseMs = 45000ull;
         bool hasRenderedFrozenFrame = false;
         int frozenRetries = 0;
         DWORD initBackoffMs = 1000;
         constexpr int kFrozenMaxRetries = 30;  // 30 x 100 ms: give up after 3 s if capture never delivers
         while (!stopFlag.load(std::memory_order_acquire)) {
+            // Peek care first so a wake while Hidden never unnecessarily re-initializes D3D.
+            GlassCare peekCare;
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                peekCare = care;
+            }
+            if (peekCare == GlassCare::Hidden && !device) {
+                WaitForSingleObject(wakeEvent, INFINITE);
+                continue;
+            }
+
             // GPU reset / driver update, or a failed adapter switch: rebuild instead of staying blank.
             if (!device || !dcompVisual || FAILED(device->GetDeviceRemovedReason())) {
                 RECT rc{};
@@ -1350,14 +1372,29 @@ struct HyperGlassHost::Impl {
                     p.hasLens = false;
                     RenderPass(p);
                     renderedValid = false;
+                } else {
+                    ReleaseSurfaces();
                 }
                 ReleaseDuplication();
                 ReleaseMirror();
                 TrimDevice();
                 hasRenderedFrozenFrame = false;
-                WaitForSingleObject(wakeEvent, INFINITE);
+                if (device) {
+                    if (hiddenSinceTick == 0) hiddenSinceTick = GetTickCount64();
+                    ULONGLONG elapsed = GetTickCount64() - hiddenSinceTick;
+                    if (elapsed >= kHiddenDeviceReleaseMs) {
+                        ReleaseAllD3D();
+                        wgcItem = nullptr;
+                        WaitForSingleObject(wakeEvent, INFINITE);
+                    } else {
+                        WaitForSingleObject(wakeEvent, static_cast<DWORD>(kHiddenDeviceReleaseMs - elapsed));
+                    }
+                } else {
+                    WaitForSingleObject(wakeEvent, INFINITE);
+                }
                 continue;
             }
+            hiddenSinceTick = 0;
 
             const bool targetVisible = target && IsWindow(target) && IsWindowVisible(target) &&
                                        !IsIconic(target) && !IsWindowCloaked(target);
@@ -1464,10 +1501,11 @@ struct HyperGlassHost::Impl {
     void StartWorker() {
         stopFlag.store(false, std::memory_order_release);
         initOk = false;
+        inlineFailed.store(false, std::memory_order_release);
+        presented.store(false, std::memory_order_release);
+        hiddenSinceTick = 0;
         ResetEvent(initDoneEvent);
         worker = std::thread([this]() { WorkerMain(); });
-        // Device creation takes ~600 ms: only the inline target needs the result (underlay fallback).
-        if (useInlineTarget) WaitForSingleObject(initDoneEvent, 5000);
     }
 
     void StopWorker() {
@@ -1511,15 +1549,6 @@ bool HyperGlassHost::Attach(HWND targetWnd, bool inlineBehindTopmostDcomp) {
 
     impl->StartWorker();
 
-    // If inline topmost=FALSE DComp target fails, fall back cleanly to underlay HWND.
-    if (!impl->initOk && impl->useInlineTarget) {
-        impl->StopWorker();
-        impl->useInlineTarget = false;
-        if (impl->CreateUnderlayHwnd()) {
-            impl->StartWorker();
-        }
-    }
-
     if (!impl->worker.joinable()) {
         if (impl->appliedWdaOnTarget.load(std::memory_order_acquire)) {
             SetWindowDisplayAffinity(targetWnd, kWdaNone);
@@ -1555,6 +1584,15 @@ void HyperGlassHost::Detach() {
     m_attached = false;
 }
 
+bool HyperGlassHost::IsReady() const {
+    return m_attached && m_impl && m_impl->presented.load(std::memory_order_acquire);
+}
+
+UINT HyperGlassHost::ReadyMessage() {
+    static const UINT s_msg = RegisterWindowMessageW(L"IslandShell_HyperGlassReady");
+    return s_msg;
+}
+
 void HyperGlassHost::SetParams(const HyperGlassParams& params) {
     if (!m_impl) return;
     {
@@ -1582,6 +1620,15 @@ void HyperGlassHost::SetCare(GlassCare care) {
 
 void HyperGlassHost::UpdateBounds() {
     if (!m_impl || !m_impl->target || !IsWindow(m_impl->target)) return;
+
+    if (m_impl->useInlineTarget && m_impl->inlineFailed.load(std::memory_order_acquire)) {
+        m_impl->StopWorker();
+        m_impl->inlineFailed.store(false, std::memory_order_release);
+        m_impl->useInlineTarget = false;
+        if (m_impl->CreateUnderlayHwnd()) {
+            m_impl->StartWorker();
+        }
+    }
 
     GlassCare curCare;
     {

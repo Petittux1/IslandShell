@@ -48,6 +48,8 @@ public:
     bool Attach(HWND targetWnd, bool inlineBehindTopmostDcomp = false);
     void Detach();
     bool IsAttached() const { return m_attached; }
+    bool IsReady() const;
+    static UINT ReadyMessage();
 
     void SetParams(const HyperGlassParams& params);
     void SetCare(GlassCare care);

@@ -9,8 +9,9 @@
 [![Downloads](https://img.shields.io/github/downloads/Petittux1/IslandShell/total?style=flat-square&color=30D158&label=Downloads)](https://github.com/Petittux1/IslandShell/releases)
 [![Stars](https://img.shields.io/github/stars/Petittux1/IslandShell?style=flat-square&color=FFD60A&label=Stars)](https://github.com/Petittux1/IslandShell/stargazers)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011%20x64-0A84FF?style=flat-square&logo=windows11&logoColor=white)](https://github.com/Petittux1/IslandShell/releases)
-[![RAM](https://img.shields.io/badge/RAM--59%25_vs_Win11-30D158?style=flat-square)](#benchmarks-vs-stock-windows-11)
-[![Dock Idle](https://img.shields.io/badge/Dock_Idle-0.013%25_CPU-30D158?style=flat-square)](#benchmarks-vs-stock-windows-11)
+[![RAM](https://img.shields.io/badge/WS--60%25_vs_Win11-30D158?style=flat-square)](#benchmarks-vs-stock-windows-11)
+[![VRAM](https://img.shields.io/badge/VRAM--38%25-30D158?style=flat-square)](#benchmarks-vs-stock-windows-11)
+[![Handles](https://img.shields.io/badge/Handles--70%25-30D158?style=flat-square)](#benchmarks-vs-stock-windows-11)
 [![License](https://img.shields.io/badge/License-GPL--3.0-FF9F0A?style=flat-square)](LICENSE)
 
 **English** · [简体中文](README.zh-CN.md) · [Français](README.fr.md)
@@ -40,7 +41,7 @@
 
 ## Why This Exists
 
-Run it safely alongside stock Windows (`--hide-taskbar`) or replace `explorer.exe` completely as your `Winlogon\Shell` (`--shell`) — **no Windhawk required at runtime**. You get a unified dark **Liquid Glass** desktop shell, custom Finder, custom Activity Monitor, GPU window animations, and instant whole-PC search while using **59% less private RAM and 73% fewer handles** than the stock Windows 11 shell stack.
+Run it safely alongside stock Windows (`--hide-taskbar`) or replace `explorer.exe` completely as your `Winlogon\Shell` (`--shell`) — **no Windhawk required at runtime**. You get a unified dark **Liquid Glass / HyperGlass** desktop shell, custom Finder, custom Activity Monitor, ConPTY Terminal, GPU window animations, and instant whole-PC search while using **60% less total RAM (Working Set), 59% less Commit memory, 38% less Dedicated VRAM, and 70% fewer kernel handles** than the stock Windows 11 shell stack — even with Dock HyperGlass, HyperMouse, dual-screen live Islands, Island Pet, Window Animations, and macOS Icons all enabled.
 
 > **Unified UI Languages:** Switching the language inside **Island Settings** live-updates the Island, Dock, Desktop, Launcher, `MacFinder`, `MacActivityMonitor`, `MacTerminal`, Volume OSD, and `Win+R` dialog across **English**, **French**, and **Simplified Chinese**.
 
@@ -51,10 +52,10 @@ Run it safely alongside stock Windows (`--hide-taskbar`) or replace `explorer.ex
 ## Highlights
 
 - **🏝️ Dynamic Island & Launcher (`v4.0.0` Core)**
-  DirectComposition GPU rendering (`WS_EX_NOREDIRECTIONBITMAP`) for Island pills, placed banner, and all 56 panels up to **180 Hz** (zero Liquid Glass flash, open/close content snapshot). **Per-screen independent animation refresh rate** (`Screen / 144 / 120 / 90 / 60 / 30 FPS`), unified multi-threaded Direct2D GPU pipeline, 1 Hz tick coalescing & 5 s slow-probe throttling, **centered inline Chinese IME bar** in Launcher, live media, weather, notifications, draggable system tray popover, Control Center with **multi-monitor brightness** (laptop + external DDC/CI displays), whole-PC file search, and **Windows Settings search** with star-to-favorite.
+  DirectComposition GPU rendering (`WS_EX_NOREDIRECTIONBITMAP`) for Island pills, placed banner, and all 56 panels up to **180 Hz** (zero Liquid Glass flash, open/close content snapshot, **debounced 5 s GPU VRAM trim** after closing panels). **Per-screen independent animation refresh rate** (`Screen / 144 / 120 / 90 / 60 / 30 FPS`), unified multi-threaded Direct2D GPU pipeline, 1 Hz tick coalescing & 5 s slow-probe throttling, **centered inline Chinese IME bar** in Launcher, **live lyrics**, **per-app volume mixer**, low-CPU **Island Pet** (dedicated lightweight window), weather, notifications, OBS/mic/virtual desktop controls, draggable system tray popover, Control Center with **multi-monitor brightness** (laptop + external DDC/CI displays), whole-PC file & **`MacTerminal` search**, and **Windows Settings search** with star-to-favorite.
 
 - **🚀 Standalone macOS Dock**
-  Floating Liquid Glass Dock with optional **macOS Icon Pack (Light & Dark Mode)** for Dock, Finder, and Desktop (including custom dark-mode icons & `%APPDATA%\MacIslandDock\icons\` overrides), **multi-window indicator dots** (up to 4 dots: white = open, blue = minimized), and a **zero-idle-cost Liquid Glass Hover Window Picker** (`DwmRegisterThumbnail`, localized *Minimized* badge, instant restore/close). Zero-latency reveal/hover, self-healing pins for auto-updating & UWP apps, **per-monitor icon sizes** for mixed-DPI setups, freely reorderable built-in system shortcuts (Finder, Activity Monitor, Recycle Bin), and **Segoe Fluent Icons** in all Liquid Glass context menus.
+  Floating Liquid Glass or **HyperGlass real glass Dock** (non-blocking 0 ms async attach + 2-stage 45 s idle GPU/VRAM release — zero idle penalty vs Liquid Glass) with optional **macOS Icon Pack (Light & Dark Mode)** for Dock, Finder, and Desktop (including custom dark-mode icons & `%APPDATA%\MacIslandDock\icons\` overrides), **multi-window indicator dots** (up to 4 dots: white = open, blue = minimized), and a **zero-idle-cost Liquid Glass Hover Window Picker** (`DwmRegisterThumbnail`, localized *Minimized* badge, instant restore/close). Zero-latency reveal/hover, **fullscreen guard & Show-over-maximized** option, self-healing pins for auto-updating & UWP apps, **per-monitor icon sizes** for mixed-DPI setups, freely reorderable built-in system shortcuts (Finder, Activity Monitor, Terminal, Recycle Bin), and **Segoe Fluent Icons** in all Liquid Glass context menus.
 
 - **✨ GPU Window Animations *(Optional, OFF by default)***
   18 Direct3D 11 + DirectComposition effects with **independent `100–800 ms` duration sliders** for Open, Minimize & Restore, and Close:
@@ -62,19 +63,19 @@ Run it safely alongside stock Windows (`--hide-taskbar`) or replace `explorer.ex
   - **Minimize / Restore (5):** Spring Scale, Dock Spring, 48-row macOS Genie, KDE Glide (3D), Origami Fold
   - **Close (7):** Disintegration, Thanos Dust, Glass Shatter, Retro TV Off, Spring Fade, Fire Burn, KDE Glide (3D)
   - **Alt+Tab Switch:** subtle 3D tilt-in transition
-  - Uses an optional signed 15 KB `MacAnimHook.dll` (strictly **unloaded** when animations are off) and a persistent DXBC shader cache (`anim_shaders.bin`). Its D3D11 shader device is **isolated from Direct2D and auto-releases after 15 s idle** (zero idle threads/VRAM and zero icon interference).
+  - Uses an optional signed 15 KB `MacAnimHook.dll` (strictly **unloaded** when animations are off) and a persistent DXBC shader cache (`anim_shaders.bin`). Its D3D11 shader device is **isolated from Direct2D with 5 s VRAM trim + 45 s full GPU/thread auto-release** (zero idle threads/VRAM and zero icon interference).
 
 - **📁 MacFinder (`MacFinder.exe`)**
-  **100% Direct2D virtualized views** with native **60–240 Hz smooth scrolling** and **middle-click auto-scroll**. **Arke/Arc-inspired UI & built-in Settings page** featuring customizable **Zen/Arc multi-stop background gradients**, **custom accent color**, **customizable Acrylic transparency (0–100%)**, optional **macOS folder/file/desktop icon pack**, and **customizable Window Control Buttons** (macOS Liquid Glass orbs or borderless Windows vector glyphs with radial hover glow + any custom button order). Includes **Photos View** with progressive HD thumbnail upgrades, **Floating Preview Wing** (animated external side wing, auto-overlay when maximized), **Quick Look (`Space`)**, **native PDF preview**, recursive subfolder search & advanced filters (`ext:`, `size:`, `date:`, `type:`), shared memory-mapped `v2` USN whole-PC search index, **color tags**, **right-click media converter**, **`New ▸` submenu** (folder, text, shortcut, etc.), **Dual Pane (`F3`)**, tabs, command address bar (`wt`, `cmd`, `code .`, `%appdata%`), auto-discovered Cloud Drives (OneDrive, Google Drive, WPS Cloud), **ZIP64/7-Zip/RAR archive engine** with single `Compress ▸` submenu, reliable OLE drag-and-drop & `Ctrl+V`, persistent *"Open with → Always use"* defaults, browser *"Show in folder"* highlight, and Fluent-icon Liquid Glass context menus.
+  **100% Direct2D virtualized views** with native **60–240 Hz smooth scrolling** and **middle-click auto-scroll**. **Arke/Arc-inspired UI & built-in Settings page** featuring customizable **Zen/Arc multi-stop background gradients**, **custom accent color**, **Opaque / Acrylic / HyperGlass** backdrops (with live sliders), optional **macOS folder/file/desktop icon pack**, and **customizable Window Control Buttons** (macOS Liquid Glass orbs or borderless Windows vector glyphs with radial hover glow + any custom button order). Includes **Drive Context Actions** (both **This PC** and **Sidebar**: safe **Eject** for USB/external/SD/optical/ISO drives with automatic handle release, **Rename drive…** with UAC fallback, and native Windows **Format…** protected on the system drive), **Native Print Preview & Settings Dialog** (`Right-click → Print…` or `Ctrl+P`, live paper preview, driver `Preferences…`, page ranges, copies/collate, paper size, orientation, scale, margins, color/B&W, duplex; native GDI spooling for images, multi-photo jobs, high-res PDFs, and text/code plus Office/shell print verbs), **File Shelf**, **Visual Filter Panel**, **Saved Workspaces**, **Tab drag-to-split**, **Photos View** with progressive HD thumbnail upgrades, **Floating Preview Wing** (animated external side wing, auto-overlay when maximized), **Quick Look (`Space`)** with **PDF page navigation**, **Bulk Rename**, **Undo/Redo**, **Calculate folder size**, **Cloud sync badges**, recursive subfolder search (`ext:`, `size:`, `date:`, `type:`), shared memory-mapped `v2` USN whole-PC search index, **color tags**, **right-click media converter**, **`New ▸` submenu** (folder, text, shortcut, etc.), **paste screenshot/text as file**, **Microsoft Defender scan**, **Dual Pane (`F3`)**, tabs, command address bar (`wt`, `cmd`, `code .`, `%appdata%`), auto-discovered Cloud Drives (OneDrive, Google Drive, WPS Cloud), **ZIP64/7-Zip/RAR archive engine** with single `Compress ▸` submenu, reliable OLE drag-and-drop & `Ctrl+V`, persistent *"Open with → Always use"* defaults, browser *"Show in folder"* highlight, and Fluent-icon Liquid Glass context menus.
 
 - **📊 MacActivityMonitor (`MacActivityMonitor.exe`)**
-  **100% Direct2D virtualized process list** with 60–240 Hz smooth scrolling and **middle-click auto-scroll**, live 60 s CPU (total + per-core), memory, multi-GPU (DXGI + PDH), disk & network graphs, 1-click Startup toggle, a fallback button for stock `Taskmgr.exe`, and **live-synced gradients, accent color, Acrylic transparency, and custom Window Control Buttons** with MacFinder.
+  **100% Direct2D virtualized process list** with 60–240 Hz smooth scrolling and **middle-click auto-scroll**, live 60 s CPU (total + per-core), memory, multi-GPU (DXGI + PDH), disk & network graphs, **Efficiency Mode (EcoQoS)**, **Quiet background** (throttles checked apps only while open), **CPU affinity** & hybrid P/E-core awareness, **Run new task**, 1-click Startup toggle, a fallback button for stock `Taskmgr.exe`, and **live-synced gradients, accent color, Opaque / Acrylic / HyperGlass backdrops, and custom Window Control Buttons** with MacFinder.
 
 - **⌨️ MacTerminal (`MacTerminal.exe`)**
-  Native ConPTY terminal (PowerShell, PowerShell 7, CMD) with tabs, split panes, Opaque / Acrylic / HyperGlass backdrops, menus in English, French and Chinese.
+  Native ConPTY GPU terminal (PowerShell, PowerShell 7, CMD) with tabs, split panes, Opaque / Acrylic / HyperGlass backdrops, Launcher search, and menus in English, French and Chinese.
 
 - **🧩 Also included**
-  **HyperGlass** backdrop (Dock, MacFinder, MacActivityMonitor, MacTerminal; sliders in MacFinder settings, the Island's Dock settings and the Terminal gear menu), optional **HyperMouse** cursor motion blur, **Win+Arrows / Win+M** window snapping (`--shell`), MacFinder **Shelf** and tab **Workspaces**, and Activity Monitor **Quiet background** (throttles the apps you tick, only while Activity Monitor is open).
+  **HyperGlass** real glass backdrop (WGC screenshot-visible exclusion & freeze-when-unfocused across Dock, MacFinder, MacActivityMonitor, MacTerminal), optional **HyperMouse** cursor motion blur (`1.8 MB`, `0.01%` idle CPU, `0.0 MB` VRAM, auto-pauses during drags & fullscreen), **Win+Arrows / Win+M** window snapping (`--shell`), config **Backup & Share**, reversible `scripts/debloat.ps1`, and `scripts/uninstall.ps1`.
 
 - **🎛️ Hardware Audio Interface & Liquid Glass Volume OSD**
   Keyboard volume wheels and media keys work natively in `--shell` mode with a smooth non-linear Liquid Glass HUD. Optional direct USB audio interface DSP control (e.g., **LEWITT CONNECT 6** — Speakers / Headphone 1 / Headphone 2 / Loopback 1) shows **dB + %** in both the OSD and Island Control Center.
@@ -86,24 +87,26 @@ Run it safely alongside stock Windows (`--hide-taskbar`) or replace `explorer.ex
 
 ## Benchmarks vs. Stock Windows 11
 
-Measured live and simultaneously on **Windows 11 x64 (`v3.10.0`, 24T Ryzen AI 9 HX 370, 31.1 GB RAM, Radeon 890M 2880×1800 @120Hz + RTX 5060 2560×1440 @180Hz)**:
+Measured live and simultaneously on **Windows 11 x64 (`v4.1.1`, 24T Ryzen AI 9 HX 370, 31.1 GB RAM, Radeon 890M 2880×1800 @120Hz + RTX 5060 2560×1440 @180Hz)** with **all features enabled** (Dock **HyperGlass**, HyperMouse, Window Animations, dual 120/180 Hz live Islands + Island Pet + macOS Icons):
 
-| Metric | IslandShell `v3.10.0` *(idle + watchdog)* | Windows 11 Stock\** *(standby)* | Difference |
+| Metric | IslandShell `v4.1.1` *(shell + watchdog + HyperMouse)* | Windows 11 Stock\** *(standby)* | Difference |
 |---|---:|---:|---|
-| **Private RAM (`PrivWS`)** | **86.2 MB** | 209.4 MB | **−59% (−123 MB)** |
-| **Total Working Set (`WS`)** | **200.3 MB** | 662.8 MB | **−70% (−463 MB)** |
-| **Commit Memory** | **173.4 MB** | 466.5 MB | **−63% (−293 MB)** |
-| **Threads** *(after 15 s idle release)* | **49 – 52** | 117 | **−56% (−66 threads)** |
-| **Kernel Handles** | **1,481** | 5,582 | **−73% (−4,100 handles)** |
-| **GDI Objects** | **116** | 248 | **−53% (−132 objects)** |
-| **Dedicated VRAM** | **61.4 MB** | 98.0 MB | **−37% (−36.6 MB)** |
-| **Shared VRAM** | **5.6 MB** | 1.3 MB | +4.3 MB |
-| **Idle CPU (24T)** | **0.013%** Dock main thread · **0.43%** total *(2 live 120/180 Hz Islands)* | 0.00% *(static taskbar)* | +0.43% *(live widgets)* |
-| **Whole-PC Search Index** (`1,200,316` files, `v2` mmap) | **75.68 MB** disk · **0.19 ms** load · **+0.15 MB** private | `SearchIndexer` service | **Shared Dock & Finder, 15–51 ms** |
-| **MacFinder** (`Downloads`, 227 items) | **24.8 MiB** Private WS · **0.0% CPU** | 133.6 MiB (`explorer.exe`) | **5.4× lighter** |
-| **MacActivityMonitor** (live graphs) | **30.7 MiB** Private WS · **~0.3% CPU** | 79.9 MiB · 6.1% CPU (`Taskmgr.exe`) | **−61.5% RAM, ~20× less CPU** |
+| **Total Working Set (`WS`)** | **245.6 MB** *(251.0 MB Liquid Glass)* | 618.3 MB *(696.1 MB incl. `ShellHost`)* | **−60% (−373 MB)** |
+| **Commit Memory** | **208.5 MB** *(211.4 MB Liquid Glass)* | 506.3 MB *(563.0 MB incl. `ShellHost`)* | **−59% (−298 MB)** |
+| **Private RAM (`PrivWS`)** | **107.5 MB** *(107.0 MB Liquid Glass)* | 139.2 MB | **−23% (−32 MB)** |
+| **Dedicated VRAM** | **72.1 MB** *(HyperGlass idle; 99.6 MB Liquid Glass\*\*)* | 116.0 MB *(126.4 MB incl. `ShellHost`)* | **−38% (−44 MB)** |
+| **Shared VRAM** | **7.3 MB** | 1.1 – 2.7 MB | +4.6 – 6.2 MB |
+| **Threads** | **67** *(66 Liquid Glass)* | 158 *(176 incl. `ShellHost`)* | **−58% (−91 threads)** |
+| **Kernel Handles** | **1,891** | 6,228 *(7,045 incl. `ShellHost`)* | **−70% (−4,337 handles)** |
+| **GDI Objects** | **130** | 236 | **−45% (−106 objects)** |
+| **Idle CPU (24T)** | **0.67–0.85%** shell · **0.00%** watchdog · **0.01–0.04%** HyperMouse | 0.00% *(static taskbar)* | +0.67–0.85% *(live 120/180 Hz widgets + pet)* |
+| **HyperMouse Helper** | **1.8 MB** PrivWS · **0.0 MB VRAM** · **1 thread** | — | Zero idle overhead |
+| **Whole-PC Search Index** (`v2` mmap) | **76.8 MiB** disk · shared across Dock & Finder | `SearchIndexer` service | Instant local search |
+| **MacFinder** (`Downloads`, 257 items, settled) | **42.0 MB** PrivWS · **92.6 MB** WS · **0.00% CPU** · **32.6 MB** VRAM | 192.3 MB WS (`explorer.exe`) | **−52% WS, 0% idle CPU** |
+| **MacActivityMonitor** (live graphs) | **44.1 MB** PrivWS · **96.4 MB** WS · **0.08% CPU** · **32.4 MB** VRAM | ~80 MB · ~6% CPU (`Taskmgr.exe`) | **~75× lower idle CPU** |
+| **MacTerminal** (ConPTY + PowerShell) | **21.4 MB** PrivWS · **61.9 MB** WS · **0.05% CPU** · **15.4 MB** VRAM | — | Ultra-lightweight native GPU terminal |
 
-<sub>\*Simultaneous Windows 11 Stock total = `explorer.exe` + `StartMenuExperienceHost` + `SearchHost` + `ShellExperienceHost` measured in standby (excludes shared `TextInputHost`, `SearchIndexer`, and `dwm.exe`).</sub>
+<sub>\*Simultaneous Windows 11 Stock total = `explorer.exe` + `StartMenuExperienceHost` + `SearchHost` + `ShellExperienceHost` measured in standby (excludes `ShellHost`, `TextInputHost`, `SearchIndexer`, and `dwm.exe`). \*\*2-stage HyperGlass release (surfaces immediately on hide + D3D11 device after 45 s hidden) and debounced 5 s `IDXGIDevice3::Trim()` cut idle VRAM by **−79%** vs pre-optimization (`346.6 MB` → `72.1 MB`); the 99.6 MB Liquid Glass reading was taken right after opening/closing Settings.</sub>
 
 ---
 
@@ -124,7 +127,7 @@ Double-click **`MacIslandDock.exe`** from the extracted folder (or run `.\MacIsl
 
 #### Option B — Full Shell Mode *(Recommended, replaces `explorer.exe` — no terminal needed)*
 1. Double-click **`Install-IslandShell.cmd`** and accept the Administrator prompt.
-   *(Automatically unblocks downloaded files, creates a trusted local certificate, signs & installs **all 6 binaries** + macOS icons to `$env:ProgramFiles\MacIslandDock\`, sets `Winlogon\Shell`, and optionally sets MacFinder as default.)*
+   *(Automatically unblocks downloaded files, creates a trusted local certificate, signs & installs **all 7 binaries** + macOS icons to `$env:ProgramFiles\MacIslandDock\`, sets `Winlogon\Shell`, and optionally sets MacFinder as default.)*
 2. **Sign out and sign back in** *(or reboot)* when prompted so `explorer.exe` is cleanly replaced.
 
 > **Good to know on first boot in `--shell` mode:**
@@ -192,6 +195,7 @@ In the Island's settings, **Backup**: *Export* / *Import* keep the Island's own 
 | `Win + E` | Open **MacFinder** |
 | `Win + R` | Open Spotlight-style Run Dialog |
 | `Win + D` | Toggle Desktop |
+| `Win + Arrows` / `Win + M` | Snap active window / Minimize all windows |
 | `Win + I` | Open Windows Settings |
 | `Win + Shift + S` | Open Snipping Tool |
 | `Win + Space` | Switch input language |
@@ -209,7 +213,8 @@ In the Island's settings, **Backup**: *Export* / *Import* keep the Island's own 
 | `Ctrl + F` / `Ctrl + Shift + F` | Recursive search (`ext:`, `size:`, `date:`, `type:`) / Whole-PC USN search (`pc:` or `*`) |
 | `F3` / `Tab` | Toggle Dual Pane / Switch active pane |
 | `Ctrl + H` | Toggle hidden files |
-| `F2` / `Del` / `Shift + Del` / `Ctrl + Shift + N` | Rename (Bulk Rename on multi-select) / Recycle / Permanent delete / New folder |
+| `F2` / `Del` / `Shift + Del` / `Ctrl + Shift + N` | Rename file or drive (Bulk Rename on multi-select) / Recycle / Permanent delete / New folder |
+| `Ctrl + P` | Native Print Preview & Settings Dialog (images, multi-photo, PDF, text/code, Office) |
 | `Ctrl + Z` / `Ctrl + Y` | Undo / Redo file operations |
 | `Ctrl + C` / `Ctrl + X` / `Ctrl + V` / `Ctrl + A` | Copy / Cut / Paste files, PNG screenshot, or TXT / Select all |
 | `Alt + Left` / `Alt + Right` / `Backspace` | Back / Forward / Up |
@@ -260,11 +265,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.p
 | **Dynamic Island & Launcher Core** | Adapted (build-time patch) | **caliberda** — [Mac Island & Dock](https://github.com/cesarkali) ([site](https://island.caliberda.com.br), v4.0.0, GPL-3.0) | [`tools/prepare_island_core.py`](tools/prepare_island_core.py) strips Windhawk/Explorer hooks, adds DirectComposition 180 Hz GPU panels & pills, unifies the Direct2D GPU pipeline, adds PC file & Windows Settings search with favorites, unifies EN/FR/ZH live switching, and embeds native Dock & Animation settings. |
 | **Taskbar Auto-Hide XAML** | Upstream reference | **m417z** — [Windhawk](https://windhawk.net) / [GitHub](https://github.com/m417z) | Credited in upstream `mac-island-dock.wh.cpp`. |
 | **Debloat List & `Win+R` Parsing** | Inspired / Adapted concepts | **Lemxy** — [WinRust](https://github.com/Lemxy/WinRust) (MIT / Apache-2.0) | [`scripts/debloat.ps1`](scripts/debloat.ps1) and `SplitCommandLikeWinRust` in [`src/run_dialog.cpp`](src/run_dialog.cpp). No Rust code included. |
-| **Finder Performance Techniques** | Inspired / Adapted concepts | **gelenmedya** — [rustyfiles](https://github.com/gelenmedya/rustyfiles) (MIT) | Disk thumbnail cache, EXIF/RAW fast-path, WinRT `NeighboringFilesQuery`, unprivileged NTFS USN index, parallel `CopyFile2`/`DeleteFileW`, reversible default folder toggle, and command/paste-as-file UX — implemented natively in C++23. |
+| **Finder & Glass Techniques** | Inspired / Adapted concepts | **gelenmedya** — [rustyfiles](https://github.com/gelenmedya/rustyfiles) (MIT) | Disk thumbnail cache, EXIF/RAW fast-path, WinRT `NeighboringFilesQuery`, unprivileged NTFS USN index, parallel `CopyFile2`/`DeleteFileW`, reversible default folder toggle, command/paste-as-file UX, plus HyperGlass/HyperMouse/Shelf/Terminal concepts — implemented natively in C++23. |
 | **Finder UI & Photos View Design** | Design inspiration | **Koimsurai** — [Arke](https://github.com/Koimsurai/Arke) | Visual inspiration for MacFinder's modernized interior layout, Photos View, and context menu icons. |
 | **WhiteSur Icon Theme** | Bundled optional asset | **vinceliuice** — [WhiteSur-icon-theme](https://github.com/vinceliuice/WhiteSur-icon-theme) (GPL-3.0) | Selected `places`, `devices`, `mimetypes`, and `apps` icons rasterized to 256×256 PNG under `assets/icons/macos/`. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). |
 | **mac-icons** | Bundled optional asset | **sameerasw** — [mac-icons](https://github.com/sameerasw/mac-icons) (CC0) | Modern macOS folder icons normalized to 256×256 PNG under `assets/icons/macos/`. |
-| **`MacFinder`, `MacActivityMonitor`, Dock, Shell Host, Desktop Icons, Window Animator, `MacAnimHook.dll`, Audio DSP, Volume OSD, Alt+Tab, Liquid Glass Theme** | **Original** | This repository | Written from scratch in C++23 + Win32 / Direct2D / D3D11 / DirectComposition. |
+| **`MacFinder`, `MacActivityMonitor`, `MacTerminal`, Dock, Shell Host, Desktop Icons, Window Animator, `MacAnimHook.dll`, HyperGlass, HyperMouse, Audio DSP, Volume OSD, Alt+Tab, Liquid Glass Theme** | **Original** | This repository | Written from scratch in C++23 + Win32 / Direct2D / D3D11 / DirectComposition / ConPTY. |
 
 </details>
 

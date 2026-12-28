@@ -11,6 +11,11 @@ namespace {
 std::mutex g_gpuMutex;
 SharedShellGpuHandles g_gpu;
 uint32_t g_nextGen = 1;
+PTP_TIMER g_trimTimer = nullptr;
+
+VOID CALLBACK SharedShellGpuTrimTimerCb(PTP_CALLBACK_INSTANCE, PVOID, PTP_TIMER) {
+    TrimSharedShellGpu();
+}
 
 void ReleaseLocked() {
     g_gpu.dcompDevice.Reset();
@@ -117,6 +122,9 @@ bool AcquireSharedShellGpu(SharedShellGpuHandles& out) {
 
 void ResetSharedShellGpu() {
     std::lock_guard<std::mutex> lock(g_gpuMutex);
+    if (g_trimTimer) {
+        SetThreadpoolTimer(g_trimTimer, nullptr, 0, 0);
+    }
     ReleaseLocked();
 }
 
@@ -127,6 +135,21 @@ void TrimSharedShellGpu() {
     if (SUCCEEDED(g_gpu.dxgiDevice.As(&dxgi3)) && dxgi3) {
         dxgi3->Trim();
     }
+}
+
+void ScheduleSharedShellGpuTrim(DWORD delayMs) {
+    std::lock_guard<std::mutex> lock(g_gpuMutex);
+    if (!g_gpu.dxgiDevice) return;
+    if (!g_trimTimer) {
+        g_trimTimer = CreateThreadpoolTimer(SharedShellGpuTrimTimerCb, nullptr, nullptr);
+        if (!g_trimTimer) return;
+    }
+    ULARGE_INTEGER due{};
+    due.QuadPart = static_cast<ULONGLONG>(-static_cast<LONGLONG>(delayMs) * 10000LL);
+    FILETIME ft{};
+    ft.dwLowDateTime = due.LowPart;
+    ft.dwHighDateTime = due.HighPart;
+    SetThreadpoolTimer(g_trimTimer, &ft, 0, 250);
 }
 
 uint32_t SharedShellGpuGeneration() {

@@ -945,6 +945,7 @@ void StandaloneDock::LoadSettings() {
         }
     } else {
         m_hyperGlass.Detach();
+        ScheduleSharedShellGpuTrim(5000);
     }
 }
 
@@ -3241,6 +3242,7 @@ void StandaloneDock::StepAnimation() {
             KillTimer(m_hwnd, kTriggerHidePollId);
             m_hyperGlass.SetCare(hyperglass::GlassCare::Hidden);
             ShowWindow(m_hwnd, SW_HIDE);
+            ScheduleSharedShellGpuTrim(5000);
             HideTooltip();
             HideWinPreview();
         }
@@ -3466,7 +3468,8 @@ void StandaloneDock::Render() {
         }
 
         if (m_gfx->bgBrush) {
-            const float bgAlpha = usingHg ? (0.10f * eased) : (m_cfg.backgroundOpacity * eased);
+            const bool hgReady = usingHg && m_hyperGlass.IsReady();
+            const float bgAlpha = hgReady ? (0.10f * eased) : (m_cfg.backgroundOpacity * eased);
             m_gfx->bgBrush->SetColor(D2D1::ColorF(0.11f, 0.12f, 0.14f, bgAlpha));
             ctx->FillRoundedRectangle(rr, m_gfx->bgBrush.Get());
         }
@@ -4857,6 +4860,10 @@ LRESULT CALLBACK StandaloneDock::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
 
     if (msg == macui::GetGradientThemeChangedMessage()) {
         PostMessageW(hWnd, WM_APP_DOCK_RELOAD, 0, 0);
+        return 0;
+    }
+    if (msg == hyperglass::HyperGlassHost::ReadyMessage()) {
+        if (self->m_dockVisible) self->Render();
         return 0;
     }
 
