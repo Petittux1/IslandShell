@@ -56,6 +56,7 @@ constexpr int kDetailsZoomCount = static_cast<int>(sizeof(kDetailsZoomLevels) / 
 constexpr UINT_PTR kSearchDebounceTimerId = 1;
 constexpr UINT_PTR kAnimTimerId = 2;
 constexpr UINT_PTR kThumbRetryTimerId = 3;
+constexpr UINT_PTR kStatusClearTimerId = 4;
 constexpr int kMaxGridThumbRetries = 5;
 constexpr UINT WM_APP_THUMBS_READY = WM_APP + 311;
 constexpr UINT WM_APP_START_DRAG_OUT = WM_APP + 313;
@@ -65,6 +66,8 @@ constexpr UINT WM_APP_SEARCH_READY = WM_APP + 318;
 constexpr UINT WM_APP_CONVERT_DONE = WM_APP + 319;
 constexpr UINT WM_APP_ARCHIVE_PROGRESS = WM_APP + 320;
 constexpr UINT WM_APP_ARCHIVE_DONE = WM_APP + 321;
+constexpr UINT WM_APP_DRIVE_ACTION_DONE = WM_APP + 322;
+constexpr UINT WM_APP_PRINT_STATUS = WM_APP + 323;
 
 struct ArchiveDonePayload {
     bool ok = false;
@@ -3698,8 +3701,15 @@ void MacFinderWindow::DeleteSelection(bool permanent) {
 void MacFinderWindow::RenameSelection() {
     FinderPane& pane = ActivePane();
     const FinderTab* tab = pane.ActiveTab();
-    if (!tab || !pane.listView || IsVirtualThisPc(tab->currentPath) ||
+    if (!tab || !pane.listView ||
         IsVirtualRecycleBin(tab->currentPath) || IsArchiveUri(tab->currentPath)) return;
+    if (IsVirtualThisPc(tab->currentPath)) {
+        auto sel = GetSelectedItems(m_activePane);
+        if (sel.size() == 1 && sel[0].isDrive && !sel[0].fullPath.empty()) {
+            RenameDriveAction(sel[0].fullPath);
+        }
+        return;
+    }
     auto sel = GetSelectedItems(m_activePane);
     if (sel.size() >= 2) {
         BulkRenameSelection();
@@ -4038,6 +4048,210 @@ void MacFinderWindow::ShowContextMenuAt(int paneIdx, POINT screenPt) {
     }
 }
 
+void MacFinderWindow::ShowTemporaryStatus(const std::wstring& text, UINT durationMs) {
+    m_archiveStatusText = text;
+    if (m_hwnd) {
+        KillTimer(m_hwnd, kStatusClearTimerId);
+        if (!text.empty() && durationMs > 0) {
+            SetTimer(m_hwnd, kStatusClearTimerId, durationMs, nullptr);
+        }
+    }
+    RenderChrome();
+}
+
+void MacFinderWindow::ReleaseDriveHandles(const std::wstring& driveRoot) {
+    std::wstring normRoot;
+    WCHAR letter = 0;
+    if (!NormalizeDriveRoot(driveRoot, normRoot, letter)) return;
+    for (int p = 0; p < 2; p++) {
+        m_panes[p].dirGen.fetch_add(1, std::memory_order_release);
+        m_panes[p].thumbGen.fetch_add(1, std::memory_order_release);
+        FinderTab* t = m_panes[p].ActiveTab();
+        if (t && t->currentPath.size() >= 2 &&
+            std::towupper(t->currentPath[0]) == letter && t->currentPath[1] == L':') {
+            m_panes[p].watcher.Stop();
+            NavigateCurrent(kPathThisPc, true, L"", p);
+        }
+    }
+    if (m_previewWing && m_previewWing->IsOpenOrOpening()) {
+        m_previewWing->HideImmediate();
+    }
+    if (m_quickLook && m_quickLook->IsVisible()) {
+        m_quickLook->Hide();
+    }
+    WCHAR cwd[MAX_PATH * 2]{};
+    if (GetCurrentDirectoryW(ARRAYSIZE(cwd), cwd) >= 2 &&
+        cwd[1] == L':' && static_cast<WCHAR>(std::towupper(cwd[0])) == letter) {
+        WCHAR winDir[MAX_PATH]{};
+        if (GetSystemWindowsDirectoryW(winDir, ARRAYSIZE(winDir)) > 0) {
+            SetCurrentDirectoryW(winDir);
+        }
+    }
+}
+
+void MacFinderWindow::EjectDriveAction(const std::wstring& driveRoot) {
+    const maci18n::UiLang lang = maci18n::GetUiLang();
+    std::wstring root;
+    WCHAR letter = 0;
+    if (!NormalizeDriveRoot(driveRoot, root, letter)) return;
+
+    ReleaseDriveHandles(root);
+    ShowTemporaryStatus(std::wstring(maci18n::Pick(lang, L"Ejecting ", L"\u00c9jection de ", L"\u6b63\u5728\u5f39\u51fa ")) + root + L"\u2026", 8000);
+
+    HWND notify = m_hwnd;
+    std::thread([notify, root]() {
+        std::wstring msg;
+        bool ok = EjectDriveSync(root, msg);
+        if (IsWindow(notify)) {
+            auto* heap = new std::wstring(std::move(msg));
+            if (!PostMessageW(notify, WM_APP_DRIVE_ACTION_DONE, ok ? 1 : 0, reinterpret_cast<LPARAM>(heap))) {
+                delete heap;
+            }
+        }
+    }).detach();
+}
+
+void MacFinderWindow::FormatDriveAction(const std::wstring& driveRoot) {
+    std::wstring root;
+    WCHAR letter = 0;
+    if (!NormalizeDriveRoot(driveRoot, root, letter)) return;
+
+    ReleaseDriveHandles(root);
+    HWND notify = m_hwnd;
+    std::thread([notify, root]() {
+        std::wstring err;
+        bool ok = FormatDriveSync(root, err);
+        if (IsWindow(notify)) {
+            auto* heap = new std::wstring(std::move(err));
+            if (!PostMessageW(notify, WM_APP_DRIVE_ACTION_DONE, ok ? 1 : 0, reinterpret_cast<LPARAM>(heap))) {
+                delete heap;
+            }
+        }
+    }).detach();
+}
+
+void MacFinderWindow::RenameDriveAction(const std::wstring& driveRoot) {
+    const maci18n::UiLang lang = maci18n::GetUiLang();
+    std::wstring err;
+    if (ShowRenameDriveDialog(m_hwnd, driveRoot, err)) {
+        RefreshPane(0, L"", true, false);
+        if (m_dualPane) RefreshPane(1, L"", false, false);
+        ShowTemporaryStatus(maci18n::Pick(lang, L"Drive renamed.", L"Disque renomm\u00e9.", L"\u9a71\u52a8\u5668\u5df2\u91cd\u547d\u540d\u3002"));
+    } else if (!err.empty()) {
+        MessageBoxW(m_hwnd, err.c_str(),
+                    maci18n::Pick(lang, L"Rename Drive", L"Renommer le disque", L"\u91cd\u547d\u540d\u9a71\u52a8\u5668"),
+                    MB_ICONERROR);
+    }
+}
+
+void MacFinderWindow::PrintSelection() {
+    const FinderTab* tab = ActiveTab();
+    if (!tab || IsVirtualThisPc(tab->currentPath) || IsVirtualRecycleBin(tab->currentPath) ||
+        IsArchiveUri(tab->currentPath)) return;
+    auto paths = GetSelectedPaths(m_activePane);
+    if (!CanPrintSelection(paths)) return;
+    ShowNativePrintDialog(m_hwnd, paths, WM_APP_PRINT_STATUS);
+}
+
+void MacFinderWindow::ShowDriveMenuAt(const std::wstring& driveRoot, int paneIdx, POINT screenPt) {
+    std::wstring root;
+    WCHAR letter = 0;
+    if (!NormalizeDriveRoot(driveRoot, root, letter)) return;
+
+    enum DriveCmd {
+        kDrvOpen = 1,
+        kDrvOpenNewTab,
+        kDrvOpenTerminal,
+        kDrvEject,
+        kDrvRename,
+        kDrvFormat,
+        kDrvDefenderScan,
+        kDrvShowExplorer,
+        kDrvProperties,
+    };
+
+    auto mk = [](int id, PCWSTR label, WCHAR glyph,
+                 PCWSTR shortcut = L"", bool enabled = true,
+                 bool isDefault = false, bool isDanger = false) {
+        macui::GlassMenuItem it{};
+        it.id = id;
+        it.label = label;
+        it.shortcut = shortcut;
+        it.enabled = enabled;
+        it.isDefault = isDefault;
+        it.isDanger = isDanger;
+        it.iconGlyph = glyph;
+        return it;
+    };
+
+    const maci18n::UiLang lang = maci18n::GetUiLang();
+    const DriveCapabilities caps = QueryDriveCapabilities(root);
+    const bool hasDefender = shellact::IsMicrosoftDefenderScanAvailable();
+
+    std::vector<macui::GlassMenuItem> items;
+    items.push_back(mk(kDrvOpen, maci18n::Pick(lang, L"Open", L"Ouvrir", L"\u6253\u5f00"), L'\uE8E5', L"", true, true, false));
+    items.push_back(mk(kDrvOpenNewTab, maci18n::Pick(lang, L"Open in new tab", L"Ouvrir dans un nouvel onglet", L"\u5728\u65b0\u6807\u7b7e\u9875\u4e2d\u6253\u5f00"), L'\uE8A7'));
+    items.push_back(mk(kDrvOpenTerminal, maci18n::Pick(lang, L"Open in Terminal", L"Ouvrir dans le Terminal", L"\u5728\u7ec8\u7aef\u4e2d\u6253\u5f00"), L'\uE756'));
+
+    if (caps.canEject || caps.canRename || caps.canFormat) {
+        items.push_back({0, L"", L"", true});
+        if (caps.canEject) {
+            items.push_back(mk(kDrvEject, maci18n::Pick(lang, L"Eject", L"\u00c9jecter", L"\u5f39\u51fa"), L'\uF847'));
+        }
+        if (caps.canRename) {
+            items.push_back(mk(kDrvRename, maci18n::Pick(lang, L"Rename\u2026", L"Renommer\u2026", L"\u91cd\u547d\u540d\u2026"), L'\uE8AC', L"F2"));
+        }
+        if (caps.canFormat) {
+            items.push_back(mk(kDrvFormat, maci18n::Pick(lang, L"Format\u2026", L"Formater\u2026", L"\u683c\u5f0f\u5316\u2026"), L'\uE75C', L"", true, false, true));
+        }
+    }
+
+    if (hasDefender) {
+        items.push_back({0, L"", L"", true});
+        items.push_back(mk(kDrvDefenderScan, maci18n::Pick(
+            lang, L"Scan with Microsoft Defender\u2026",
+            L"Analyser avec Microsoft Defender\u2026",
+            L"\u4f7f\u7528 Microsoft Defender \u626b\u63cf\u2026"), L'\uEA18'));
+    }
+    items.push_back({0, L"", L"", true});
+    items.push_back(mk(kDrvShowExplorer, maci18n::Pick(lang, L"Show in Windows Explorer", L"Afficher dans l'Explorateur Windows", L"\u5728 Windows \u8d44\u6e90\u7ba1\u7406\u5668\u4e2d\u663e\u793a"), L'\uEC50'));
+    items.push_back(mk(kDrvProperties, maci18n::Pick(lang, L"Properties", L"Propri\u00e9t\u00e9s", L"\u5c5e\u6027"),
+                       L'\uE946', maci18n::Pick(lang, L"Alt+Enter", L"Alt+Entr\u00e9e", L"Alt+Enter")));
+
+    int cmd = macui::ShowMacGlassMenu(m_hwnd, screenPt, items);
+    switch (cmd) {
+        case kDrvOpen:
+            NavigateCurrent(root, true, L"", paneIdx);
+            break;
+        case kDrvOpenNewTab:
+            AddTab(root, true, paneIdx);
+            break;
+        case kDrvOpenTerminal:
+            OpenPathInTerminal(root);
+            break;
+        case kDrvEject:
+            EjectDriveAction(root);
+            break;
+        case kDrvRename:
+            RenameDriveAction(root);
+            break;
+        case kDrvFormat:
+            FormatDriveAction(root);
+            break;
+        case kDrvDefenderScan:
+            shellact::InvokeMicrosoftDefenderScanAsync({root});
+            break;
+        case kDrvShowExplorer:
+            ShowInStockExplorerSelect(root);
+            break;
+        case kDrvProperties:
+            ShowItemProperties(m_hwnd, root);
+            break;
+        default:
+            break;
+    }
+}
+
 void MacFinderWindow::ShowItemMenuAt(int paneIdx, const std::vector<FinderItem>& sel,
                                      const std::wstring& currentDir, POINT screenPt) {
     if (sel.empty()) return;
@@ -4048,6 +4262,7 @@ void MacFinderWindow::ShowItemMenuAt(int paneIdx, const std::vector<FinderItem>&
         kItemOpenNewTab,
         kItemOpenAdmin,
         kItemOpenWith,
+        kItemPrint,
         kItemSetWallpaper,
         kItemOpenTerminal,
         kItemCut,
@@ -4100,6 +4315,10 @@ void MacFinderWindow::ShowItemMenuAt(int paneIdx, const std::vector<FinderItem>&
     const bool isBin = IsVirtualRecycleBin(currentDir);
     const bool isThisPc = IsVirtualThisPc(currentDir) || lead.isDrive;
     const bool isArch = IsArchiveUri(currentDir);
+    if (isThisPc && single && lead.isDrive && !lead.fullPath.empty()) {
+        ShowDriveMenuAt(lead.fullPath, paneIdx, screenPt);
+        return;
+    }
     std::vector<std::wstring> paths;
     paths.reserve(sel.size());
     for (const auto& it : sel) {
@@ -4107,6 +4326,7 @@ void MacFinderWindow::ShowItemMenuAt(int paneIdx, const std::vector<FinderItem>&
     }
     const bool hasXiaomi = !isArch && !paths.empty() && shellact::IsXiaomiShareAvailable();
     const bool hasDefender = !isArch && !paths.empty() && shellact::IsMicrosoftDefenderScanAvailable();
+    const bool canPrint = !isArch && !isBin && !isThisPc && !paths.empty() && CanPrintSelection(paths);
     const auto convertOpts = (!isArch && !isBin && !isThisPc)
         ? GetConvertOptionsForSelection(sel, lang)
         : std::vector<ConvertOption>{};
@@ -4157,6 +4377,9 @@ void MacFinderWindow::ShowItemMenuAt(int paneIdx, const std::vector<FinderItem>&
                 items.push_back(makeIconItem(kItemOpenAdmin, maci18n::Pick(lang, L"Run as administrator", L"Ex\u00e9cuter en tant qu'administrateur", L"\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u8fd0\u884c"), L'\uE83D'));
             }
             items.push_back(makeIconItem(kItemOpenWith, maci18n::Pick(lang, L"Open with\u2026", L"Ouvrir avec\u2026", L"\u6253\u5f00\u65b9\u5f0f\u2026"), L'\uE7AC'));
+            if (canPrint) {
+                items.push_back(makeIconItem(kItemPrint, maci18n::Pick(lang, L"Print\u2026", L"Imprimer\u2026", L"\u6253\u5370\u2026"), L'\uE749', L"Ctrl+P"));
+            }
             if (shellact::IsWallpaperImageFile(lead.fullPath)) {
                 items.push_back(makeIconItem(kItemSetWallpaper, maci18n::Pick(
                     lang, L"Set as desktop background",
@@ -4164,6 +4387,9 @@ void MacFinderWindow::ShowItemMenuAt(int paneIdx, const std::vector<FinderItem>&
                     L"\u8bbe\u7f6e\u4e3a\u684c\u9762\u80cc\u666f"), L'\uEB9F'));
             }
         } else if (!single) {
+            if (canPrint) {
+                items.push_back(makeIconItem(kItemPrint, maci18n::Pick(lang, L"Print\u2026", L"Imprimer\u2026", L"\u6253\u5370\u2026"), L'\uE749', L"Ctrl+P"));
+            }
             bool anyDir = false;
             for (const auto& s : sel) { if (s.isDir) anyDir = true; }
             if (anyDir) {
@@ -4275,6 +4501,9 @@ void MacFinderWindow::ShowItemMenuAt(int paneIdx, const std::vector<FinderItem>&
             break;
         case kItemOpenWith:
             if (single && !lead.fullPath.empty()) OpenWithDialog(lead.fullPath);
+            break;
+        case kItemPrint:
+            PrintSelection();
             break;
         case kItemSetWallpaper:
             if (single && !lead.fullPath.empty()) shellact::SetDesktopWallpaperAsync(lead.fullPath);
@@ -4719,6 +4948,7 @@ bool MacFinderWindow::HandleAccelerator(const MSG& msg) {
     if (ctrl && !alt && !shift && vk == 'C') { CopySelection(false); return true; }
     if (ctrl && !alt && !shift && vk == 'X') { CopySelection(true); return true; }
     if (ctrl && !alt && !shift && vk == 'V') { PasteIntoCurrent(); return true; }
+    if (ctrl && !alt && !shift && vk == 'P') { PrintSelection(); return true; }
     if (ctrl && !alt && !shift && vk == 'A') {
         if (ActiveTab() && ActiveTab()->viewMode == ViewMode::Photos && ActivePane().photosView) {
             ActivePane().photosView->SelectAll();
@@ -5112,6 +5342,21 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 ShowTabContextMenu(hit.index, sp);
                 return 0;
             }
+            if (hit.kind == ChromeHitKind::SidebarDrive &&
+                hit.index >= 0 && hit.index < static_cast<int>(m_drives.size())) {
+                POINT sp{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                ClientToScreen(m_hwnd, &sp);
+                m_inContextMenu = true;
+                m_pendingDirRefresh = false;
+                ShowDriveMenuAt(m_drives[hit.index].root, m_activePane, sp);
+                m_inContextMenu = false;
+                if (m_pendingDirRefresh) {
+                    m_pendingDirRefresh = false;
+                    RefreshPane(0, L"", true, false);
+                    if (m_dualPane) RefreshPane(1, L"", false, false);
+                }
+                return 0;
+            }
             break;
         }
         case WM_MBUTTONUP: {
@@ -5184,6 +5429,10 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 if (!anyActive) {
                     KillTimer(m_hwnd, kAnimTimerId);
                 }
+                RenderChrome();
+            } else if (wParam == kStatusClearTimerId) {
+                KillTimer(m_hwnd, kStatusClearTimerId);
+                m_archiveStatusText.clear();
                 RenderChrome();
             } else if (wParam == kThumbRetryTimerId) {
                 KillTimer(m_hwnd, kThumbRetryTimerId);
@@ -5277,6 +5526,48 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 delete payload;
             }
             RenderChrome();
+            return 0;
+        }
+        case WM_APP_DRIVE_ACTION_DONE: {
+            auto* heapMsg = reinterpret_cast<std::wstring*>(lParam);
+            std::wstring msg;
+            if (heapMsg) {
+                msg = std::move(*heapMsg);
+                delete heapMsg;
+            }
+            const bool ok = (wParam != 0);
+            RefreshPane(0, L"", true, false);
+            if (m_dualPane) RefreshPane(1, L"", false, false);
+            if (ok && !msg.empty()) {
+                ShowTemporaryStatus(msg);
+            } else if (!ok && !msg.empty()) {
+                KillTimer(m_hwnd, kStatusClearTimerId);
+                m_archiveStatusText.clear();
+                RenderChrome();
+                MessageBoxW(m_hwnd, msg.c_str(),
+                            maci18n::T(L"Drive", L"Lecteur", L"\u9a71\u52a8\u5668"),
+                            MB_ICONERROR);
+            } else {
+                KillTimer(m_hwnd, kStatusClearTimerId);
+                m_archiveStatusText.clear();
+                RenderChrome();
+            }
+            return 0;
+        }
+        case WM_APP_PRINT_STATUS: {
+            auto* heapMsg = reinterpret_cast<std::wstring*>(lParam);
+            std::wstring msg;
+            if (heapMsg) {
+                msg = std::move(*heapMsg);
+                delete heapMsg;
+            }
+            if (wParam == 1 && !msg.empty()) {
+                ShowTemporaryStatus(msg);
+            } else if (wParam == 0 && !msg.empty()) {
+                MessageBoxW(m_hwnd, msg.c_str(),
+                            maci18n::T(L"Print", L"Imprimer", L"\u6253\u5370"),
+                            MB_ICONERROR);
+            }
             return 0;
         }
         case WM_APP_THUMBS_READY:

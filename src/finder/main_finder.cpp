@@ -1,5 +1,6 @@
 #include "finder_window.h"
 #include "finder_default_fm.h"
+#include "finder_drive.h"
 #include "../mac_ui_theme.h"
 
 #include <commctrl.h>
@@ -89,6 +90,16 @@ void ParseInitialLaunchTarget(std::wstring& outDir, std::wstring& outSelectName,
         }
         if (_wcsicmp(argv[1], L"--status-default") == 0) {
             outCliExitCode = finder::IsDefaultFileManagerRegistered() ? 0 : 1;
+            LocalFree(argv);
+            return;
+        }
+        if (_wcsicmp(argv[1], L"--format-drive") == 0 && argc >= 3) {
+            outCliExitCode = finder::RunElevatedFormatDriveCli(argv[2]);
+            LocalFree(argv);
+            return;
+        }
+        if (_wcsicmp(argv[1], L"--rename-drive") == 0 && argc >= 3) {
+            outCliExitCode = finder::RunElevatedRenameDriveCli(argv[2], argc >= 4 ? argv[3] : L"");
             LocalFree(argv);
             return;
         }

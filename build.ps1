@@ -158,7 +158,7 @@ if ($Target -eq 'all' -or $Target -eq 'shell') {
 if ($Target -eq 'all' -or $Target -eq 'finder') {
     $finderObjs = Compile-CppUnits @(
         'hyper_glass.cpp', 'mac_glass_menu.cpp', 'mac_gradient_theme.cpp', 'mac_icon_pack.cpp', 'shell_context_actions.cpp', 'usn_index.cpp',
-        'finder\finder_thumbs.cpp', 'finder\finder_pdf.cpp', 'finder\finder_neighbors.cpp', 'finder\finder_default_fm.cpp',
+        'finder\finder_thumbs.cpp', 'finder\finder_pdf.cpp', 'finder\finder_drive.cpp', 'finder\finder_print.cpp', 'finder\finder_neighbors.cpp', 'finder\finder_default_fm.cpp',
         'finder\finder_fastops.cpp', 'finder\finder_archive.cpp', 'finder\finder_tags.cpp',
         'finder\finder_convert.cpp', 'finder\finder_list_view.cpp', 'finder\finder_photos_view.cpp', 'finder\finder_preview_wing.cpp', 'finder\finder_quicklook.cpp',
         'finder\finder_settings_view.cpp',
@@ -172,7 +172,7 @@ if ($Target -eq 'all' -or $Target -eq 'finder') {
     $finderLibs = @(
         '-mwindows', '-municode',
         '-lole32', '-loleaut32', '-lruntimeobject', '-lshell32', '-lshlwapi', '-ldwmapi',
-        '-lcomctl32', '-lcomdlg32', '-lgdi32', '-ld2d1', '-ldwrite', '-ld3d11', '-ldxgi', '-ldcomp', '-lpropsys', '-lwindowscodecs',
+        '-lcomctl32', '-lcomdlg32', '-lwinspool', '-lsetupapi', '-lcfgmgr32', '-lgdi32', '-ld2d1', '-ldwrite', '-ld3d11', '-ldxgi', '-ldcomp', '-lpropsys', '-lwindowscodecs',
         '-luuid', '-luxtheme', '-luser32', '-ladvapi32', '-lshcore'
     )
     Write-Host "Linking $finderExe..."

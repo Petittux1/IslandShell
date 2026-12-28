@@ -3,11 +3,13 @@
 #include "finder_archive.h"
 #include "finder_convert.h"
 #include "finder_default_fm.h"
+#include "finder_drive.h"
 #include "finder_fastops.h"
 #include "finder_list_view.h"
 #include "finder_photos_view.h"
 #include "finder_prefs.h"
 #include "finder_preview_wing.h"
+#include "finder_print.h"
 #include "finder_quicklook.h"
 #include "finder_settings_view.h"
 #include "finder_shell.h"
@@ -269,6 +271,13 @@ private:
     void CreateTextFileAndSelect();
     void ShowSelectionProperties();
     void ShowContextMenuAt(int paneIdx, POINT screenPt);
+    void ShowDriveMenuAt(const std::wstring& driveRoot, int paneIdx, POINT screenPt);
+    void ReleaseDriveHandles(const std::wstring& driveRoot);
+    void EjectDriveAction(const std::wstring& driveRoot);
+    void FormatDriveAction(const std::wstring& driveRoot);
+    void RenameDriveAction(const std::wstring& driveRoot);
+    void PrintSelection();
+    void ShowTemporaryStatus(const std::wstring& text, UINT durationMs = 4500);
     void ShowItemMenuAt(int paneIdx, const std::vector<FinderItem>& sel,
                         const std::wstring& currentDir, POINT screenPt);
     void ShowEmptyAreaMenuAt(int paneIdx, POINT screenPt);
