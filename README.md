@@ -150,7 +150,7 @@ Double-click **`MacIslandDock.exe`** from the extracted folder (or run `.\MacIsl
 
 #### Option B — Full Shell Mode *(Recommended, replaces `explorer.exe` — no terminal needed)*
 1. Double-click **`Install-IslandShell.cmd`** and accept the Administrator prompt.
-   *(Automatically unblocks downloaded files, creates a trusted local certificate, signs & installs **all 7 binaries** + macOS icons to `$env:ProgramFiles\MacIslandDock\`, sets `Winlogon\Shell`, and optionally sets MacFinder as default.)*
+   *(Automatically unblocks downloaded files, creates a trusted local certificate, signs & installs **all 8 binaries** + macOS icons to `$env:ProgramFiles\MacIslandDock\`, sets `Winlogon\Shell`, and optionally sets MacFinder as default.)*
 2. **Sign out and sign back in** *(or reboot)* when prompted so `explorer.exe` is cleanly replaced.
 
 > **Good to know on first boot in `--shell` mode:**

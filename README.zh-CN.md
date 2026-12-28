@@ -150,7 +150,7 @@
 
 #### 方式 B — 完整 Shell 模式 *（推荐，替换 `explorer.exe` —— 无需敲命令）*
 1. 双击 **`Install-IslandShell.cmd`** 并允许管理员权限。
-   *（自动解除下载文件锁定、创建本地受信任自签名证书、签名并安装**全部 7 个程序文件**及 macOS 图标包至 `$env:ProgramFiles\MacIslandDock\`，写入 `Winlogon\Shell`，并可选将 MacFinder 设为默认文件夹管理器。）*
+   *（自动解除下载文件锁定、创建本地受信任自签名证书、签名并安装**全部 8 个程序文件**及 macOS 图标包至 `$env:ProgramFiles\MacIslandDock\`，写入 `Winlogon\Shell`，并可选将 MacFinder 设为默认文件夹管理器。）*
 2. 按提示**注销并重新登录** *（或重启）*，以便彻底替换 `explorer.exe`。
 
 > **首次进入 `--shell` 模式提示：**
