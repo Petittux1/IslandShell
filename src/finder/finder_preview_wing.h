@@ -1,6 +1,7 @@
 #pragma once
 
 #include "finder_shell.h"
+#include "../hyper_glass.h"
 #include "../mac_gradient_theme.h"
 #include "../mac_ui_theme.h"
 
@@ -41,6 +42,7 @@ public:
     void SyncToOwner();
 
     void SetTheme(const macui::GradientTheme& theme);
+    void SetOwnerActive(bool active);
     void SetDpiScale(float dpiScale);
     void RefreshVisuals();
 
@@ -94,6 +96,8 @@ private:
     void EnsureD2D();
     void DiscardD2D();
     void ApplyBackdrop(bool forceRefresh = false);
+    void SyncHyperGlass(bool forceParams = false);
+    void BounceHgSurfaceIfNeeded();
     Placement ComputePlacement(float progress) const;
     void PositionWindowForProgress(float progress);
     void StartLoadForCurrentItem();
@@ -111,6 +115,10 @@ private:
 
     macui::GradientTheme m_theme;
     bool m_lastAcrylicEnabled = true;
+    int m_lastBackdropMode = -1;
+    bool m_ownerActive = true;
+    bool m_needHgSurfaceBounce = false;
+    hyperglass::HyperGlassHost m_hyperGlass;
     float m_dpiScale = 1.0f;
 
     AnimState m_animState = AnimState::Hidden;

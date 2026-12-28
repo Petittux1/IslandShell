@@ -1,6 +1,8 @@
 #pragma once
 
 #include "finder_shell.h"
+#include "../hyper_glass.h"
+#include "../mac_gradient_theme.h"
 #include "../mac_ui_theme.h"
 
 #include <d2d1.h>
@@ -33,6 +35,7 @@ public:
                       std::function<void(const std::wstring& path)> onOpenItem);
 
     void UpdateItem(const FinderItem& item);
+    void SetTheme(const macui::GradientTheme& theme);
     void Hide();
     bool IsVisible() const;
     HWND Hwnd() const { return m_hwnd; }
@@ -75,6 +78,9 @@ private:
     void RebuildMonoFont();
     void EnsureD2D();
     void DiscardD2D();
+    void ApplyBackdrop(bool forceRefresh = false);
+    void SyncHyperGlass(bool forceParams = false);
+    void BounceHgSurfaceIfNeeded();
     void Paint(HDC targetDc = nullptr);
     void StartLoadForItem(const FinderItem& item, uint32_t pdfPage = 0);
     void StepPdfPage(int delta);
@@ -88,6 +94,12 @@ private:
     HBRUSH m_textBgBrush = nullptr;
 
     float m_dpiScale = 1.0f;
+    macui::GradientTheme m_theme;
+    int m_lastBackdropMode = -1;
+    bool m_lastAcrylicEnabled = false;
+    bool m_active = true;
+    bool m_needHgSurfaceBounce = false;
+    hyperglass::HyperGlassHost m_hyperGlass;
     std::wstring m_currentPath;
     FinderItem m_currentItem;
     std::wstring m_title;

@@ -256,6 +256,7 @@ std::wstring FormatDuration(ULONGLONG ticks100ns) {
 QuickLookWindow::~QuickLookWindow() {
     m_load->gen.fetch_add(1, std::memory_order_release);
     DiscardD2D();
+    m_hyperGlass.Detach();
     if (m_hwnd && IsWindow(m_hwnd)) {
         DestroyWindow(m_hwnd);
         m_hwnd = nullptr;
@@ -272,10 +273,80 @@ void QuickLookWindow::Hide() {
     m_load->gen.fetch_add(1, std::memory_order_release);
     if (m_hwnd && IsWindow(m_hwnd)) {
         ShowWindow(m_hwnd, SW_HIDE);
+        if (m_hyperGlass.IsAttached()) m_hyperGlass.SetCare(hyperglass::GlassCare::Hidden);
     }
     if (m_owner && IsWindow(m_owner)) {
         SetForegroundWindow(m_owner);
     }
+}
+
+void QuickLookWindow::ApplyBackdrop(bool forceRefresh) {
+    if (!m_hwnd || !IsWindow(m_hwnd)) return;
+    const bool wantHg = (m_theme.backdropMode == 2);
+    const bool wantAcrylic = (m_theme.backdropMode == 1) && m_theme.transparency > 0.005f;
+    if (forceRefresh || wantAcrylic != m_lastAcrylicEnabled || m_theme.backdropMode != m_lastBackdropMode) {
+        if (wantHg && m_lastBackdropMode != 2 && !IsWindowVisible(m_hwnd)) {
+            m_needHgSurfaceBounce = true;
+        }
+        if (!wantHg) {
+            m_needHgSurfaceBounce = false;
+        }
+        m_lastAcrylicEnabled = wantAcrylic;
+        m_lastBackdropMode = m_theme.backdropMode;
+        macui::ApplyMacLiquidGlassBackdrop(m_hwnd, MARGINS{-1, -1, -1, -1}, wantAcrylic, forceRefresh, wantHg);
+        SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+    COLORREF rim = RGB(84, 92, 110);
+    DwmSetWindowAttribute(m_hwnd, static_cast<DWMWINDOWATTRIBUTE>(34), &rim, sizeof(rim));
+    SyncHyperGlass(true);
+}
+
+void QuickLookWindow::SyncHyperGlass(bool forceParams) {
+    if (!m_hwnd || !IsWindow(m_hwnd)) return;
+    if (m_theme.backdropMode == 2) {
+        const bool newlyAttached = !m_hyperGlass.IsAttached();
+        if (m_hyperGlass.Attach(m_hwnd, false)) {
+            if (newlyAttached || forceParams) {
+                hyperglass::HyperGlassParams hp{};
+                hp.frost = m_theme.hgFrost;
+                hp.refraction = m_theme.hgRefraction;
+                hp.tint = m_theme.hgTint;
+                hp.saturation = m_theme.hgSaturation;
+                hp.freezeUnfocused = m_theme.hgFreezeUnfocused;
+                hp.cornerRadiusPx = 10.0f * m_dpiScale;
+                m_hyperGlass.SetParams(hp);
+            }
+            const bool visible = IsWindowVisible(m_hwnd);
+            m_hyperGlass.SetCare(visible
+                ? (m_active ? hyperglass::GlassCare::Front
+                    : (m_theme.hgFreezeUnfocused ? hyperglass::GlassCare::Frozen : hyperglass::GlassCare::Behind))
+                : hyperglass::GlassCare::Hidden);
+            if (visible) {
+                m_hyperGlass.UpdateBounds();
+                m_hyperGlass.RenderNow();
+            }
+        }
+    } else {
+        m_hyperGlass.Detach();
+    }
+}
+
+void QuickLookWindow::BounceHgSurfaceIfNeeded() {
+    if (!m_needHgSurfaceBounce || m_theme.backdropMode != 2 || !m_hwnd || !IsWindowVisible(m_hwnd)) return;
+    m_needHgSurfaceBounce = false;
+    RECT wr{};
+    if (GetWindowRect(m_hwnd, &wr)) {
+        const UINT f = SWP_NOMOVE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE;
+        SetWindowPos(m_hwnd, nullptr, 0, 0, wr.right - wr.left, wr.bottom - wr.top + 1, f);
+        SetWindowPos(m_hwnd, nullptr, 0, 0, wr.right - wr.left, wr.bottom - wr.top, f);
+    }
+}
+
+void QuickLookWindow::SetTheme(const macui::GradientTheme& theme) {
+    m_theme = theme;
+    ApplyBackdrop(false);
+    if (m_hwnd && IsWindowVisible(m_hwnd)) InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
 void QuickLookWindow::PositionOverOwner(HWND owner) {
@@ -334,9 +405,8 @@ bool QuickLookWindow::EnsureCreated(HWND owner) {
     if (!m_hwnd) return false;
 
     m_dpiScale = macui::GetWindowDpiScale(m_hwnd);
-    macui::ApplyMacLiquidGlassBackdrop(m_hwnd, MARGINS{-1, -1, -1, -1});
-    COLORREF rim = RGB(84, 92, 110);
-    DwmSetWindowAttribute(m_hwnd, static_cast<DWMWINDOWATTRIBUTE>(34), &rim, sizeof(rim));
+    m_theme = macui::LoadGradientTheme();
+    ApplyBackdrop(true);
 
     if (!m_textBgBrush) m_textBgBrush = CreateSolidBrush(RGB(18, 21, 28));
 
@@ -370,8 +440,11 @@ bool QuickLookWindow::ShowOrToggle(HWND owner,
     bool wasHidden = !IsVisible();
     if (!EnsureCreated(owner)) return false;
     if (wasHidden) PositionOverOwner(owner);
+    SetTheme(macui::LoadGradientTheme());
     StartLoadForItem(item);
     ShowWindow(m_hwnd, SW_SHOW);
+    BounceHgSurfaceIfNeeded();
+    SyncHyperGlass(false);
     SetForegroundWindow(m_hwnd);
     SetFocus(m_kind == ContentKind::Text && m_textEdit ? m_textEdit : m_hwnd);
     return true;
@@ -682,10 +755,9 @@ void QuickLookWindow::Paint(HDC targetDc) {
         ComPtr<ID2D1SolidColorBrush> br;
         rt->CreateSolidColorBrush(macui::D2DColor(0x0D1017, 0.72f), &br);
         if (br) {
-            const macui::GradientTheme qlTheme = macui::LoadGradientTheme();
-            const D2D1_COLOR_F qlAccent = macui::GetThemeAccentD2D(qlTheme, 0.88f);
+            const D2D1_COLOR_F qlAccent = macui::GetThemeAccentD2D(m_theme, 0.88f);
             // Base dark Liquid Glass background
-            macui::FillThemeGradientBackdrop(rt, D2D1::RectF(0, 0, dipW, dipH), D2D1::RectF(0, 0, dipW, dipH), qlTheme, 0.96f);
+            macui::FillThemeGradientBackdrop(rt, D2D1::RectF(0, 0, dipW, dipH), D2D1::RectF(0, 0, dipW, dipH), m_theme, 0.96f, true);
 
             // Header bar separator
             br->SetColor(macui::D2DColor(0xFFFFFF, 0.05f));
@@ -861,7 +933,22 @@ LRESULT CALLBACK QuickLookWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LP
 }
 
 LRESULT QuickLookWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == macui::GetGradientThemeChangedMessage()) {
+        SetTheme(macui::LoadGradientTheme());
+        return 0;
+    }
+    if (msg == hyperglass::HyperGlassHost::ReadyMessage()) {
+        if (IsWindowVisible(m_hwnd)) InvalidateRect(m_hwnd, nullptr, FALSE);
+        return 0;
+    }
     switch (msg) {
+        case WM_ACTIVATE:
+            m_active = (LOWORD(wParam) != WA_INACTIVE);
+            if (m_hyperGlass.IsAttached()) SyncHyperGlass(false);
+            break;
+        case WM_WINDOWPOSCHANGED:
+            if (m_hyperGlass.IsAttached()) m_hyperGlass.UpdateBounds();
+            break;
         case WM_NCCALCSIZE:
             return 0;
         case WM_NCHITTEST: {
@@ -894,6 +981,7 @@ LRESULT QuickLookWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             const auto* prc = reinterpret_cast<const RECT*>(lParam);
             SetWindowPos(m_hwnd, nullptr, prc->left, prc->top, prc->right - prc->left, prc->bottom - prc->top,
                          SWP_NOZORDER | SWP_NOACTIVATE);
+            if (m_hyperGlass.IsAttached()) SyncHyperGlass(true);
             LayoutChildren();
             InvalidateRect(m_hwnd, nullptr, FALSE);
             return 0;

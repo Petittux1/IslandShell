@@ -113,6 +113,7 @@ FinderPreviewWing::~FinderPreviewWing() {
         KillTimer(m_hwnd, kHideDebounceTimerId);
     }
     DiscardD2D();
+    m_hyperGlass.Detach();
     if (m_hwnd && IsWindow(m_hwnd)) {
         DestroyWindow(m_hwnd);
         m_hwnd = nullptr;
@@ -174,10 +175,20 @@ bool FinderPreviewWing::EnsureCreated() {
 
 void FinderPreviewWing::ApplyBackdrop(bool forceRefresh) {
     if (!m_hwnd || !IsWindow(m_hwnd)) return;
-    bool wantAcrylic = m_theme.transparencyEnabled && m_theme.transparency > 0.005f;
-    if (forceRefresh || wantAcrylic != m_lastAcrylicEnabled) {
+    const bool wantHg = (m_theme.backdropMode == 2);
+    const bool wantAcrylic = (m_theme.backdropMode == 1) && m_theme.transparency > 0.005f;
+    if (forceRefresh || wantAcrylic != m_lastAcrylicEnabled || m_theme.backdropMode != m_lastBackdropMode) {
+        if (wantHg && m_lastBackdropMode != 2 && !IsWindowVisible(m_hwnd)) {
+            m_needHgSurfaceBounce = true;
+        }
+        if (!wantHg) {
+            m_needHgSurfaceBounce = false;
+        }
         m_lastAcrylicEnabled = wantAcrylic;
-        macui::ApplyMacLiquidGlassBackdrop(m_hwnd, MARGINS{-1, -1, -1, -1}, wantAcrylic, forceRefresh);
+        m_lastBackdropMode = m_theme.backdropMode;
+        macui::ApplyMacLiquidGlassBackdrop(m_hwnd, MARGINS{-1, -1, -1, -1}, wantAcrylic, forceRefresh, wantHg);
+        SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
     DWORD cornerPref = 2;  // DWMWCP_ROUND
     DwmSetWindowAttribute(m_hwnd, static_cast<DWMWINDOWATTRIBUTE>(33), &cornerPref, sizeof(cornerPref));
@@ -190,6 +201,48 @@ void FinderPreviewWing::ApplyBackdrop(bool forceRefresh) {
         rim = RGB(r, g, b);
     }
     DwmSetWindowAttribute(m_hwnd, static_cast<DWMWINDOWATTRIBUTE>(34), &rim, sizeof(rim));
+    SyncHyperGlass(true);
+}
+
+void FinderPreviewWing::SyncHyperGlass(bool forceParams) {
+    if (!m_hwnd || !IsWindow(m_hwnd)) return;
+    if (m_theme.backdropMode == 2) {
+        const bool newlyAttached = !m_hyperGlass.IsAttached();
+        if (m_hyperGlass.Attach(m_hwnd, false)) {
+            if (newlyAttached || forceParams) {
+                hyperglass::HyperGlassParams hp{};
+                hp.frost = m_theme.hgFrost;
+                hp.refraction = m_theme.hgRefraction;
+                hp.tint = m_theme.hgTint;
+                hp.saturation = m_theme.hgSaturation;
+                hp.freezeUnfocused = m_theme.hgFreezeUnfocused;
+                hp.cornerRadiusPx = 11.0f * m_dpiScale;
+                m_hyperGlass.SetParams(hp);
+            }
+            const bool visible = IsWindowVisible(m_hwnd) && m_animState != AnimState::Hidden;
+            m_hyperGlass.SetCare(visible
+                ? (m_ownerActive ? hyperglass::GlassCare::Front
+                    : (m_theme.hgFreezeUnfocused ? hyperglass::GlassCare::Frozen : hyperglass::GlassCare::Behind))
+                : hyperglass::GlassCare::Hidden);
+            if (visible) {
+                m_hyperGlass.UpdateBounds();
+                m_hyperGlass.RenderNow();
+            }
+        }
+    } else {
+        m_hyperGlass.Detach();
+    }
+}
+
+void FinderPreviewWing::BounceHgSurfaceIfNeeded() {
+    if (!m_needHgSurfaceBounce || m_theme.backdropMode != 2 || !m_hwnd || !IsWindowVisible(m_hwnd)) return;
+    m_needHgSurfaceBounce = false;
+    RECT wr{};
+    if (GetWindowRect(m_hwnd, &wr)) {
+        const UINT f = SWP_NOMOVE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE;
+        SetWindowPos(m_hwnd, nullptr, 0, 0, wr.right - wr.left, wr.bottom - wr.top + 1, f);
+        SetWindowPos(m_hwnd, nullptr, 0, 0, wr.right - wr.left, wr.bottom - wr.top, f);
+    }
 }
 
 bool FinderPreviewWing::IsOpenOrOpening() const {
@@ -202,11 +255,17 @@ void FinderPreviewWing::SetTheme(const macui::GradientTheme& theme) {
     if (m_hwnd && IsWindowVisible(m_hwnd)) Paint();
 }
 
+void FinderPreviewWing::SetOwnerActive(bool active) {
+    m_ownerActive = active;
+    if (m_hyperGlass.IsAttached()) SyncHyperGlass(false);
+}
+
 void FinderPreviewWing::SetDpiScale(float dpiScale) {
     if (dpiScale <= 0.0f) return;
     if (std::fabs(dpiScale - m_dpiScale) < 0.001f) return;
     m_dpiScale = dpiScale;
     DiscardD2D();
+    if (m_hyperGlass.IsAttached()) SyncHyperGlass(true);
     SyncToOwner();
 }
 
@@ -378,6 +437,7 @@ void FinderPreviewWing::PositionWindowForProgress(float progress) {
     int w = std::max<int>(1, pl.animRect.right - pl.animRect.left);
     int h = std::max<int>(1, pl.animRect.bottom - pl.animRect.top);
     SetWindowPos(m_hwnd, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (m_hyperGlass.IsAttached()) m_hyperGlass.UpdateBounds();
 }
 
 void FinderPreviewWing::EnsureAnimTimer() {
@@ -414,6 +474,8 @@ void FinderPreviewWing::ShowForItem(const FinderItem& item, bool forceReload) {
             m_animDurationMs = kOpenAnimMs;
             PositionWindowForProgress(m_openProgress);
             ShowWindow(m_hwnd, SW_SHOWNOACTIVATE);
+            BounceHgSurfaceIfNeeded();
+            SyncHyperGlass(false);
             EnsureAnimTimer();
         }
         Paint();
@@ -456,6 +518,8 @@ void FinderPreviewWing::ShowForItem(const FinderItem& item, bool forceReload) {
         m_animDurationMs = kOpenAnimMs;
         PositionWindowForProgress(m_openProgress);
         ShowWindow(m_hwnd, SW_SHOWNOACTIVATE);
+        BounceHgSurfaceIfNeeded();
+        SyncHyperGlass(false);
         EnsureAnimTimer();
     } else {
         PositionWindowForProgress(m_openProgress);
@@ -603,6 +667,7 @@ void FinderPreviewWing::HideImmediate() {
     m_prevBitmap.Reset();
     m_hoverZone = HitZone::None;
     ShowWindow(m_hwnd, SW_HIDE);
+    if (m_hyperGlass.IsAttached()) m_hyperGlass.SetCare(hyperglass::GlassCare::Hidden);
 }
 
 void FinderPreviewWing::SyncToOwner() {
@@ -643,6 +708,7 @@ void FinderPreviewWing::OnAnimTick() {
             m_prevBitmap.Reset();
             m_hoverZone = HitZone::None;
             ShowWindow(m_hwnd, SW_HIDE);
+            if (m_hyperGlass.IsAttached()) m_hyperGlass.SetCare(hyperglass::GlassCare::Hidden);
             StopAnimTimerIfIdle();
             return;
         }
@@ -719,7 +785,8 @@ void FinderPreviewWing::Paint(HDC targetDc) {
         rt->CreateSolidColorBrush(macui::D2DColor(0xFFFFFF, 1.0f), &br);
         if (br) {
             const maci18n::UiLang lang = maci18n::GetUiLang();
-            const bool acrylicOn = m_theme.transparencyEnabled && m_theme.transparency > 0.005f;
+            const bool isHg = (m_theme.backdropMode == 2);
+            const bool acrylicOn = (m_theme.backdropMode == 1) && m_theme.transparency > 0.005f;
             const D2D1_COLOR_F accent = macui::GetThemeAccentD2D(m_theme, 1.0f);
             const D2D1_RECT_F localRect = D2D1::RectF(0, 0, curDipW, wingH);
 
@@ -738,7 +805,9 @@ void FinderPreviewWing::Paint(HDC targetDc) {
             macui::FillThemeGradientBackdrop(rt, alignedOwnerRect, localRect, m_theme, 1.0f, true);
 
             // Exterior mode keeps glass airy; Overlay mode uses richer frosted scrim so Size column never bleeds through.
-            float veilAlpha = m_lastIsExterior ? (acrylicOn ? 0.30f : 0.58f) : (acrylicOn ? 0.78f : 0.94f);
+            float veilAlpha = isHg
+                ? (m_lastIsExterior ? 0.08f : 0.36f)
+                : (m_lastIsExterior ? (acrylicOn ? 0.30f : 0.58f) : (acrylicOn ? 0.78f : 0.94f));
             br->SetColor(macui::D2DColor(0x0A0D14, veilAlpha));
             rt->FillRectangle(localRect, br.Get());
 
@@ -802,7 +871,7 @@ void FinderPreviewWing::Paint(HDC targetDc) {
             // 2. Hero Preview Stage
             {
                 D2D1_ROUNDED_RECT heroRR = D2D1::RoundedRect(m_heroRect, 12.0f, 12.0f);
-                br->SetColor(macui::D2DColor(0x080B12, 0.52f * contentAlpha));
+                br->SetColor(macui::D2DColor(0x080B12, (isHg ? 0.28f : 0.52f) * contentAlpha));
                 rt->FillRoundedRectangle(heroRR, br.Get());
                 br->SetColor(macui::D2DColor(0xFFFFFF, (m_hoverZone == HitZone::HeroImage ? 0.16f : 0.09f) * contentAlpha));
                 rt->DrawRoundedRectangle(heroRR, br.Get(), 1.0f);
@@ -1038,9 +1107,16 @@ LRESULT CALLBACK FinderPreviewWing::WndProc(HWND hwnd, UINT msg, WPARAM wParam, 
 }
 
 LRESULT FinderPreviewWing::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == hyperglass::HyperGlassHost::ReadyMessage()) {
+        if (IsWindowVisible(m_hwnd)) Paint();
+        return 0;
+    }
     switch (msg) {
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
+        case WM_WINDOWPOSCHANGED:
+            if (m_hyperGlass.IsAttached()) m_hyperGlass.UpdateBounds();
+            break;
         case WM_ERASEBKGND:
             return 1;
         case WM_PAINT: {

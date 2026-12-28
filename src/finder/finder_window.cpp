@@ -772,6 +772,7 @@ void MacFinderWindow::ApplyTheme(const macui::GradientTheme& theme) {
     }
     if (m_settingsView) m_settingsView->SetTheme(m_theme);
     if (m_previewWing) m_previewWing->SetTheme(m_theme);
+    if (m_quickLook) m_quickLook->SetTheme(m_theme);
     RenderChrome();
 }
 
@@ -5088,6 +5089,7 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                     : (m_theme.hgFreezeUnfocused ? hyperglass::GlassCare::Frozen : hyperglass::GlassCare::Behind));
                 m_hyperGlass.UpdateBounds();
             }
+            if (m_previewWing) m_previewWing->SetOwnerActive(m_active);
             RenderChrome();
             return 0;
         case WM_DPICHANGED: {
