@@ -109,7 +109,8 @@ inline void EnableMacDarkModeForApp() {
 }
 
 inline void ApplyMacLiquidGlassBackdrop(HWND hwnd, const MARGINS& glassMargins,
-                                        bool enableAcrylic = true, bool forceRefresh = false) {
+                                        bool enableAcrylic = true, bool forceRefresh = false,
+                                        bool enableTransparentGlass = false) {
     if (!hwnd) return;
     if (HMODULE ux = GetModuleHandleW(L"uxtheme.dll")) {
         using AllowDarkModeForWindow_t = BOOL(WINAPI*)(HWND, BOOL);
@@ -131,6 +132,23 @@ inline void ApplyMacLiquidGlassBackdrop(HWND hwnd, const MARGINS& glassMargins,
     DWORD backdrop = enableAcrylic ? 3u : 1u;  // 3 = DWMSBT_TRANSIENTWINDOW (Win11 Acrylic), 1 = DWMSBT_NONE
     DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38), &backdrop, sizeof(backdrop));
     DwmExtendFrameIntoClientArea(hwnd, &glassMargins);
+    if (enableTransparentGlass) {
+        // On Win11, DWMSBT_NONE + ExtendFrame renders an opaque black sheet unless
+        // BlurBehind is enabled with an empty region (0x0 -> per-pixel alpha pass-through,
+        // zero DWM blur, lets the HyperGlass DComp underlay shine through cleanly).
+        HRGN emptyRgn = CreateRectRgn(0, 0, -1, -1);
+        DWM_BLURBEHIND bb{};
+        bb.dwFlags = DWM_BB_ENABLE | DWM_BB_BLURREGION;
+        bb.fEnable = TRUE;
+        bb.hRgnBlur = emptyRgn;
+        DwmEnableBlurBehindWindow(hwnd, &bb);
+        if (emptyRgn) DeleteObject(emptyRgn);
+    } else {
+        DWM_BLURBEHIND bb{};
+        bb.dwFlags = DWM_BB_ENABLE;
+        bb.fEnable = FALSE;
+        DwmEnableBlurBehindWindow(hwnd, &bb);
+    }
 }
 
 inline void ApplyMacDarkWindowFrame(HWND hwnd) {

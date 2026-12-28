@@ -414,6 +414,8 @@ void MacMonitorWindow::ApplyTheme(const macui::GradientTheme& theme) {
         m_lastAcrylicEnabled = wantAcrylic;
         m_lastBackdropMode = m_theme.backdropMode;
         UpdateLiquidGlassMargins();
+        SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
     SyncEditGlassLayer(m_searchEdit, m_theme.backdropMode == 2);
     if (m_hwnd && m_theme.backdropMode == 2) {
@@ -534,7 +536,7 @@ void MacMonitorWindow::UpdateLiquidGlassMargins(bool forceRefresh) {
         };
     m_lastAcrylicEnabled = (m_theme.backdropMode == 1) && m_theme.transparency > 0.005f;
     m_lastBackdropMode = m_theme.backdropMode;
-    macui::ApplyMacLiquidGlassBackdrop(m_hwnd, m, m_lastAcrylicEnabled, forceRefresh);
+    macui::ApplyMacLiquidGlassBackdrop(m_hwnd, m, m_lastAcrylicEnabled, forceRefresh, isHg);
     SyncEditGlassLayer(m_searchEdit, isHg);
 }
 

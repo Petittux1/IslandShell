@@ -25,10 +25,16 @@ constexpr PCWSTR kInputClass = L"MacIslandDock_HyperMouseInput";
 constexpr DWORD kWdaExcludeFromCapture = 0x00000011u;
 
 constexpr double kReportGapSec = 0.030;   // bridge 125 Hz mouse reports on 180+ Hz screens
-constexpr double kIdleSleepSec = 0.120;   // drop back to blocking wait 120 ms after stop
+constexpr double kIdleSleepSec = 0.040;   // quickly drop back to blocking wait when mouse slows/stops
 constexpr size_t kMaxTrailPoints = 512;
-constexpr int kMaxCopies = 40;
+constexpr int kMaxCopies = 24;
 constexpr int kMaxBoxPx = 1024;
+
+inline uint32_t ScalePremul(uint32_t px, uint32_t a256) {
+    uint32_t rb = ((px & 0x00FF00FFu) * a256 >> 8) & 0x00FF00FFu;
+    uint32_t ag = (((px >> 8) & 0x00FF00FFu) * a256) & 0xFF00FF00u;
+    return rb | ag;
+}
 
 int ReadRegInt(PCWSTR name, int fallback, int lo, int hi) {
     DWORD val = 0;
@@ -141,6 +147,36 @@ bool ExtractCursorBitmap(HCURSOR hCur, CachedCursorBmp& out) {
     ReleaseDC(nullptr, hdc);
     if (ii.hbmColor) DeleteObject(ii.hbmColor);
     if (ii.hbmMask) DeleteObject(ii.hbmMask);
+
+    // Tight-crop transparent border so each trail copy blits only visible cursor pixels
+    int minX = out.w, minY = out.h, maxX = -1, maxY = -1;
+    for (int y = 0; y < out.h; y++) {
+        for (int x = 0; x < out.w; x++) {
+            if ((out.pbgra[static_cast<size_t>(y) * out.w + x] >> 24) != 0) {
+                if (x < minX) minX = x;
+                if (y < minY) minY = y;
+                if (x > maxX) maxX = x;
+                if (y > maxY) maxY = y;
+            }
+        }
+    }
+    if (maxX >= minX && maxY >= minY) {
+        const int cw = maxX - minX + 1;
+        const int ch = maxY - minY + 1;
+        if (cw < out.w || ch < out.h) {
+            std::vector<uint32_t> cropped(static_cast<size_t>(cw) * ch, 0);
+            for (int y = 0; y < ch; y++) {
+                std::memcpy(cropped.data() + static_cast<size_t>(y) * cw,
+                            out.pbgra.data() + static_cast<size_t>(minY + y) * out.w + minX,
+                            static_cast<size_t>(cw) * 4);
+            }
+            out.pbgra.swap(cropped);
+            out.w = cw;
+            out.h = ch;
+            out.hotX -= minX;
+            out.hotY -= minY;
+        }
+    }
     return true;
 }
 
@@ -175,6 +211,10 @@ struct HmState {
     double prevFrameSec = 0.0;
     double sinceMoveSec = 0.0;
     float fade = 0.0f;
+    HMONITOR cachedMon = nullptr;
+    UINT cachedDpi = 96;
+    double lastFsCheckSec = 0.0;
+    bool pausedFullscreen = false;
 
     std::vector<TrailSample> trail;  // oldest -> newest, pre-reserved to kMaxTrailPoints
     std::unordered_map<HCURSOR, CachedCursorBmp> cursorCache;
@@ -237,8 +277,38 @@ struct HmState {
         }
     }
 
+    UINT GetCachedDpi(POINT pt) {
+        HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if (mon != cachedMon) {
+            cachedMon = mon;
+            cachedDpi = QueryPointDpi(pt);
+        }
+        return cachedDpi ? cachedDpi : 96;
+    }
+
     void StepAndRenderFrame(double nowSec) {
         if (!overlay) return;
+
+        // Never compete with DWM during left-button window drags
+        if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) {
+            HideOverlay();
+            ResetTrail();
+            return;
+        }
+
+        // Pause over fullscreen games / presentation mode (checked at most every 500 ms)
+        if (nowSec - lastFsCheckSec >= 0.5) {
+            lastFsCheckSec = nowSec;
+            QUERY_USER_NOTIFICATION_STATE qns = QUNS_ACCEPTS_NOTIFICATIONS;
+            pausedFullscreen = SUCCEEDED(SHQueryUserNotificationState(&qns)) &&
+                               (qns == QUNS_RUNNING_D3D_FULL_SCREEN || qns == QUNS_BUSY);
+        }
+        if (pausedFullscreen) {
+            HideOverlay();
+            ResetTrail();
+            return;
+        }
+
         const double windowSec = std::max(0.010, cfg.lengthMs / 1000.0);
         const double dt = (prevFrameSec > 0.0)
             ? std::clamp(nowSec - prevFrameSec, 0.001, 0.050)
@@ -262,7 +332,7 @@ struct HmState {
             const double moveDt = std::max(sinceMoveSec, 0.001);
             const float speedPxPerSec = static_cast<float>(distPx / moveDt);
             const float threshPxPerSec = (static_cast<float>(cfg.speedCmS) / 2.54f) *
-                                         static_cast<float>(QueryPointDpi(pt));
+                                         static_cast<float>(GetCachedDpi(pt));
             if (speedPxPerSec >= threshPxPerSec) {
                 fade = 1.0f;
             } else {
@@ -383,32 +453,27 @@ struct HmState {
             std::memset(dibBits + static_cast<size_t>(y) * dibW, 0, static_cast<size_t>(bw) * 4);
         }
 
-        // Composite ghosts oldest -> newest (premultiplied alpha-over)
+        // Composite ghosts oldest -> newest (zero-division 2-channel premultiplied alpha-over)
         for (int gi = static_cast<int>(ghosts.size()) - 1; gi >= 0; gi--) {
             const auto& g = ghosts[gi];
             const int ox = g.x - minX;
             const int oy = g.y - minY;
-            const uint32_t alpha255 = static_cast<uint32_t>(std::clamp(g.alpha, 0.0f, 1.0f) * 255.0f);
+            const uint32_t alpha8 = static_cast<uint32_t>(std::clamp(g.alpha, 0.0f, 1.0f) * 255.0f);
+            if (alpha8 == 0) continue;
+            const uint32_t a256 = alpha8 + (alpha8 >> 7);
             for (int sy = 0; sy < cur->h; sy++) {
                 const int dy = oy + sy;
                 if (dy < 0 || dy >= bh) continue;
+                const uint32_t* srcRow = cur->pbgra.data() + static_cast<size_t>(sy) * cur->w;
+                uint32_t* dstRow = dibBits + static_cast<size_t>(dy) * dibW;
                 for (int sx = 0; sx < cur->w; sx++) {
+                    const uint32_t sp = srcRow[sx];
+                    if (sp == 0) continue;
                     const int dx = ox + sx;
                     if (dx < 0 || dx >= bw) continue;
-                    const uint32_t sp = cur->pbgra[static_cast<size_t>(sy) * cur->w + sx];
-                    const uint32_t sa = ((sp >> 24) * alpha255) / 255;
-                    if (sa == 0) continue;
-                    const uint32_t sr = (((sp >> 16) & 0xFF) * alpha255) / 255;
-                    const uint32_t sg = (((sp >> 8) & 0xFF) * alpha255) / 255;
-                    const uint32_t sb = ((sp & 0xFF) * alpha255) / 255;
-
-                    uint32_t& dp = dibBits[static_cast<size_t>(dy) * dibW + dx];
-                    const uint32_t invA = 255 - sa;
-                    const uint32_t da = sa + (((dp >> 24) & 0xFF) * invA) / 255;
-                    const uint32_t dr = std::min<uint32_t>(255, sr + (((dp >> 16) & 0xFF) * invA) / 255);
-                    const uint32_t dg = std::min<uint32_t>(255, sg + (((dp >> 8) & 0xFF) * invA) / 255);
-                    const uint32_t db = std::min<uint32_t>(255, sb + ((dp & 0xFF) * invA) / 255);
-                    dp = (da << 24) | (dr << 16) | (dg << 8) | db;
+                    const uint32_t s = ScalePremul(sp, a256);
+                    uint32_t& dp = dstRow[dx];
+                    dp = s + ScalePremul(dp, 256u - (s >> 24));
                 }
             }
         }

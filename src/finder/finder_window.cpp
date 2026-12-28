@@ -490,7 +490,7 @@ bool MacFinderWindow::Create(const std::wstring& initialPath, const std::wstring
             macui::DipToPx(kTitlebarH + kCardRadius, m_dpiScale),
             macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale)
         };
-    macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, m_lastAcrylicEnabled);
+    macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, m_lastAcrylicEnabled, false, m_theme.backdropMode == 2);
     SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
 
@@ -732,7 +732,9 @@ void MacFinderWindow::ApplyTheme(const macui::GradientTheme& theme) {
                 macui::DipToPx(kTitlebarH + kCardRadius, m_dpiScale),
                 macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale)
             };
-        macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, wantAcrylic);
+        macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, wantAcrylic, false, m_theme.backdropMode == 2);
+        SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
     SyncEditGlassLayer(m_searchEdit, m_theme.backdropMode == 2);
     SyncEditGlassLayer(m_addressEdit, m_theme.backdropMode == 2);
@@ -4744,7 +4746,7 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             };
         m_lastAcrylicEnabled = (m_theme.backdropMode == 1) && m_theme.transparency > 0.005f;
         m_lastBackdropMode = m_theme.backdropMode;
-        macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, m_lastAcrylicEnabled, true);
+        macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, m_lastAcrylicEnabled, true, m_theme.backdropMode == 2);
         SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         if (m_hyperGlass.IsAttached()) {
@@ -4853,7 +4855,7 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 };
             m_lastAcrylicEnabled = (m_theme.backdropMode == 1) && m_theme.transparency > 0.005f;
             m_lastBackdropMode = m_theme.backdropMode;
-            macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, m_lastAcrylicEnabled);
+            macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, m_lastAcrylicEnabled, false, m_theme.backdropMode == 2);
             for (auto& p : m_panes) {
                 if (p.listView) p.listView->SetDpiScale(m_dpiScale);
                 if (p.photosView) p.photosView->SetDpiScale(m_dpiScale);

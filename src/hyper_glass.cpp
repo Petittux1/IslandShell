@@ -37,7 +37,7 @@ namespace hyperglass {
 namespace {
 
 constexpr uint32_t kShaderCacheMagic = 0x48475343u;  // 'HGSC'
-constexpr uint32_t kShaderCacheVersion = 2u;
+constexpr uint32_t kShaderCacheVersion = 3u;
 constexpr DWORD kWdaNone = 0u;
 constexpr DWORD kWdaExcludeFromCapture = 0x00000011u;
 constexpr DWORD kMaxLogBytes = 64u * 1024u;
@@ -300,7 +300,7 @@ float4 PSComposite(VSOut i) : SV_TARGET {
     col = saturate(lerp(float3(lum, lum, lum), col, gParams.z));
 
     // Tint mix
-    col = lerp(col, gTintColor.rgb, gTintColor.w * 0.58);
+    col = lerp(col, gTintColor.rgb, gTintColor.w * 0.48);
 
     // Directional top-left glass specular highlight + Fresnel rim
     float2 lightDir = normalize(float2(-0.55, -0.83));
@@ -536,6 +536,7 @@ struct HyperGlassHost::Impl {
     winrt::event_token wgcFrameToken{};
     int wgcPoolW = 0;
     int wgcPoolH = 0;
+    int lastWgcIntervalMs = 33;
 
     // DXGI Desktop Duplication fallback
     ComPtr<IDXGIOutputDuplication> dupl;
@@ -883,7 +884,8 @@ struct HyperGlassHost::Impl {
             }
 
             try {
-                wgcSession.MinUpdateInterval(std::chrono::milliseconds(16));
+                wgcSession.MinUpdateInterval(std::chrono::milliseconds(33));
+                lastWgcIntervalMs = 33;
             } catch (...) {}
 
             // Exclude our own target & underlay windows from THIS capture session ONLY
@@ -1215,6 +1217,7 @@ struct HyperGlassHost::Impl {
             return;
         }
 
+        bool hasRenderedFrozenFrame = false;
         while (!stopFlag.load(std::memory_order_acquire)) {
             HyperGlassParams p;
             GlassCare c;
@@ -1237,6 +1240,7 @@ struct HyperGlassHost::Impl {
                 ReleaseDuplication();
                 ReleaseMirror();
                 TrimDevice();
+                hasRenderedFrozenFrame = false;
                 WaitForSingleObject(wakeEvent, INFINITE);
                 continue;
             }
@@ -1248,8 +1252,10 @@ struct HyperGlassHost::Impl {
                 continue;
             }
 
-            if (c == GlassCare::Frozen || (c == GlassCare::Behind && p.freezeUnfocused)) {
-                if ((dParams || dBounds || fRender) && sr.right > sr.left && sr.bottom > sr.top) {
+            const bool wantFrozen = (c == GlassCare::Frozen) || (c == GlassCare::Behind && p.freezeUnfocused);
+            if (wantFrozen) {
+                if ((dParams || dBounds || fRender || !hasRenderedFrozenFrame) &&
+                    sr.right > sr.left && sr.bottom > sr.top) {
                     int w = sr.right - sr.left;
                     int h = sr.bottom - sr.top;
                     if (EnsureSized(w, h)) {
@@ -1257,12 +1263,19 @@ struct HyperGlassHost::Impl {
                         bool gotNew = false;
                         if (UpdateMirror(mon, gotNew) && CropFromMirror(sr)) {
                             RenderPass(p);
+                            hasRenderedFrozenFrame = true;
                         }
                     }
                 }
+                // Shut down WGC/duplication session while unfocused & frozen (0% CPU/GPU + frees dwm.exe memory)
+                ReleaseDuplication();
+                ReleaseMirror();
+                TrimDevice();
                 WaitForSingleObject(wakeEvent, INFINITE);
                 continue;
             }
+
+            hasRenderedFrozenFrame = false;
 
             // Active Front or un-frozen Behind
             if (sr.right > sr.left && sr.bottom > sr.top) {
@@ -1272,6 +1285,15 @@ struct HyperGlassHost::Impl {
                     HMONITOR mon = MonitorFromRect(&sr, MONITOR_DEFAULTTONEAREST);
                     bool gotNew = false;
                     bool haveMirror = UpdateMirror(mon, gotNew);
+                    if (usingWgc && wgcSession) {
+                        const int wantMs = (c == GlassCare::Front) ? 33 : 100;
+                        if (wantMs != lastWgcIntervalMs) {
+                            try {
+                                wgcSession.MinUpdateInterval(std::chrono::milliseconds(wantMs));
+                                lastWgcIntervalMs = wantMs;
+                            } catch (...) {}
+                        }
+                    }
                     if (haveMirror && (gotNew || dParams || dBounds || fRender)) {
                         if (CropFromMirror(sr)) {
                             RenderPass(p);
@@ -1280,7 +1302,7 @@ struct HyperGlassHost::Impl {
                 }
             }
 
-            DWORD waitMs = (c == GlassCare::Front) ? 16u : 66u;
+            DWORD waitMs = usingWgc ? 250u : ((c == GlassCare::Front) ? 33u : 100u);
             WaitForSingleObject(wakeEvent, waitMs);
         }
 

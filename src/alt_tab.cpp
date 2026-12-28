@@ -216,7 +216,7 @@ bool AltTabSwitcher::Init(std::atomic<bool>* switchingFlag) {
         0, 0, 100, 100, nullptr, nullptr, hInst, this);
     if (!m_hwnd) return false;
 
-    macui::ApplyMacLiquidGlassBackdrop(m_hwnd, MARGINS{-1, -1, -1, -1}, !m_useHyperGlass);
+    macui::ApplyMacLiquidGlassBackdrop(m_hwnd, MARGINS{-1, -1, -1, -1}, !m_useHyperGlass, false, m_useHyperGlass);
     COLORREF rim = RGB(78, 84, 98);
     DwmSetWindowAttribute(m_hwnd, static_cast<DWMWINDOWATTRIBUTE>(34), &rim, sizeof(rim));
     SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
@@ -371,7 +371,7 @@ void AltTabSwitcher::LayoutAndRegister() {
     // Temporarily clear WS_EX_NOACTIVATE so fullscreen games release ClipCursor on SetForegroundWindow
     LONG_PTR ex = GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE);
     SetWindowLongPtrW(m_hwnd, GWL_EXSTYLE, ex & ~WS_EX_NOACTIVATE);
-    macui::ApplyMacLiquidGlassBackdrop(m_hwnd, MARGINS{-1, -1, -1, -1}, !m_useHyperGlass);
+    macui::ApplyMacLiquidGlassBackdrop(m_hwnd, MARGINS{-1, -1, -1, -1}, !m_useHyperGlass, false, m_useHyperGlass);
     COLORREF rim = RGB(78, 84, 98);
     DwmSetWindowAttribute(m_hwnd, static_cast<DWMWINDOWATTRIBUTE>(34), &rim, sizeof(rim));
     SetWindowPos(m_hwnd, HWND_TOPMOST, winX, winY, m_winW, m_winH,

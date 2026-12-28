@@ -219,7 +219,7 @@ void MacTerminalWindow::ApplyTheme(const macui::GradientTheme& th) {
     bool wantAcrylic = (m_theme.backdropMode == 1);
     m_lastAcrylic = wantAcrylic;
     MARGINS m{-1, -1, -1, -1};
-    macui::ApplyMacLiquidGlassBackdrop(m_hwnd, m, wantAcrylic);
+    macui::ApplyMacLiquidGlassBackdrop(m_hwnd, m, wantAcrylic, false, m_theme.backdropMode == 2);
     if (m_theme.backdropMode == 2) {
         if (m_hyperGlass.Attach(m_hwnd, false)) {
             hyperglass::HyperGlassParams hp{};
