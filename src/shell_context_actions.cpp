@@ -869,16 +869,44 @@ bool IsTrimmableVideoFile(const std::wstring& path) {
 
 bool LaunchVideoEditorForPath(const std::wstring& path) {
     if (path.empty()) return false;
-    WCHAR mod[MAX_PATH]{};
+    std::wstring snipExe;
+    WCHAR mod[MAX_PATH * 2]{};
     const DWORD n = GetModuleFileNameW(nullptr, mod, ARRAYSIZE(mod));
-    if (n == 0 || n >= ARRAYSIZE(mod)) return false;
-    WCHAR* slash = wcsrchr(mod, L'\\');
-    if (!slash) return false;
-    slash[1] = L'\0';
-    const std::wstring snipExe = std::wstring(mod) + L"MacSnip.exe";
-    if (GetFileAttributesW(snipExe.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        return false;
+    if (n > 0 && n < ARRAYSIZE(mod)) {
+        if (WCHAR* slash = wcsrchr(mod, L'\\')) {
+            slash[1] = L'\0';
+            std::wstring candidate = std::wstring(mod) + L"MacSnip.exe";
+            if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                snipExe = std::move(candidate);
+            }
+        }
     }
+    if (snipExe.empty()) {
+        WCHAR pf[MAX_PATH]{};
+        if (GetEnvironmentVariableW(L"ProgramFiles", pf, ARRAYSIZE(pf)) > 0) {
+            std::wstring candidate = std::wstring(pf) + L"\\MacIslandDock\\MacSnip.exe";
+            if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                snipExe = std::move(candidate);
+            }
+        }
+    }
+    if (snipExe.empty()) return false;
+
+    std::wstring cmdLine = L"\"" + snipExe + L"\" --trim \"" + path + L"\"";
+    std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
+    cmdBuf.push_back(L'\0');
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(snipExe.c_str(), cmdBuf.data(), nullptr, nullptr, FALSE,
+                       0, nullptr, nullptr, &si, &pi)) {
+        AllowSetForegroundWindow(pi.dwProcessId);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return true;
+    }
+
     const std::wstring args = L"--trim \"" + path + L"\"";
     HINSTANCE hi = ShellExecuteW(nullptr, L"open", snipExe.c_str(), args.c_str(),
                                  nullptr, SW_SHOWNORMAL);

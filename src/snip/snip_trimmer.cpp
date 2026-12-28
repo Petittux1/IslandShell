@@ -718,6 +718,8 @@ public:
         MARGINS m{-1, -1, -1, -1};
         macui::ApplyMacLiquidGlassBackdrop(m_hwnd, m, m_theme.backdropMode != 0, false, false);
         ShowWindow(m_hwnd, SW_SHOW);
+        SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        SetWindowPos(m_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
         SetForegroundWindow(m_hwnd);
 
         OpenPreviewAndSeek(0);
@@ -1210,6 +1212,11 @@ private:
             self = reinterpret_cast<VideoTrimmerWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         }
         if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
+
+        if (macui::HandleOpenAnimUncloakMessage(hwnd, msg, wp)) {
+            self->Render();
+            return 0;
+        }
 
         if (msg == self->m_themeMsg || msg == self->m_langMsg) {
             self->m_theme = macui::LoadGradientTheme();
