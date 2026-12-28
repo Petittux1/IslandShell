@@ -11,6 +11,7 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 
 using Microsoft::WRL::ComPtr;
 
@@ -174,16 +175,31 @@ HICON CopyWindowIcon(HWND hwnd, int pxSize) {
         const WCHAR* fname = slash ? slash + 1 : exe.c_str();
         if (_wcsicmp(fname, L"ApplicationFrameHost.exe") != 0 &&
             _wcsicmp(fname, L"rundll32.exe") != 0) {
+            // Kept across openings: extracting reads every exe from disk (UI thread only).
+            static std::unordered_map<std::wstring, HICON> s_icons;
+            const std::wstring key = exe + L"|" + std::to_wstring(pxSize);
+            if (auto it = s_icons.find(key); it != s_icons.end()) return CopyIcon(it->second);
             HICON hIcon = nullptr;
             UINT id = 0;
             if (PrivateExtractIconsW(exe.c_str(), 0, pxSize, pxSize, &hIcon, &id, 1, LR_LOADFROMFILE) > 0 && hIcon) {
-                return hIcon;
+                if (s_icons.size() >= 64) {
+                    for (auto& [k, icon] : s_icons) DestroyIcon(icon);
+                    s_icons.clear();
+                }
+                s_icons.emplace(key, hIcon);
+                return CopyIcon(hIcon);
             }
         }
     }
-    HICON h = reinterpret_cast<HICON>(SendMessageW(hwnd, WM_GETICON, ICON_BIG, 0));
+    // A hung window must not block the switcher.
+    auto askIcon = [hwnd](WPARAM kind) {
+        DWORD_PTR res = 0;
+        SendMessageTimeoutW(hwnd, WM_GETICON, kind, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 50, &res);
+        return reinterpret_cast<HICON>(res);
+    };
+    HICON h = askIcon(ICON_BIG);
     if (!h) h = reinterpret_cast<HICON>(GetClassLongPtrW(hwnd, GCLP_HICON));
-    if (!h) h = reinterpret_cast<HICON>(SendMessageW(hwnd, WM_GETICON, ICON_SMALL2, 0));
+    if (!h) h = askIcon(ICON_SMALL2);
     if (!h) h = reinterpret_cast<HICON>(GetClassLongPtrW(hwnd, GCLP_HICONSM));
     if (h) return CopyIcon(h);
     return CopyIcon(LoadIconW(nullptr, IDI_APPLICATION));
@@ -201,6 +217,7 @@ int AltTabSwitcher::Sc(int dip) const {
 
 bool AltTabSwitcher::Init(std::atomic<bool>* switchingFlag) {
     m_switchingFlag = switchingFlag;
+    m_surface.preferSoftware = true;
     macui::EnableMacDarkModeForApp();
     HINSTANCE hInst = GetModuleHandleW(nullptr);
     WNDCLASSEXW wc{sizeof(wc)};
@@ -362,10 +379,18 @@ void AltTabSwitcher::LayoutAndRegister() {
         if (scaleChanged && m_entries[i].icon) {
             DestroyIcon(m_entries[i].icon);
             m_entries[i].icon = nullptr;
+            m_entries[i].iconBmp.Reset();
         }
         if (!m_entries[i].icon) {
             m_entries[i].icon = CopyWindowIcon(m_entries[i].hwnd, Sc(40));
         }
+    }
+
+    if (!m_hasSelGlassRect && m_sel < n) {  // opening: the pill starts on the selected card
+        const RECT& r = m_entries[m_sel].cardRc;
+        m_selGlassRect = D2D1::RectF(static_cast<float>(r.left), static_cast<float>(r.top),
+                                     static_cast<float>(r.right), static_cast<float>(r.bottom));
+        m_hasSelGlassRect = true;
     }
 
     // Temporarily clear WS_EX_NOACTIVATE so fullscreen games release ClipCursor on SetForegroundWindow
@@ -374,10 +399,14 @@ void AltTabSwitcher::LayoutAndRegister() {
     macui::ApplyMacLiquidGlassBackdrop(m_hwnd, MARGINS{-1, -1, -1, -1}, !m_useHyperGlass, false, m_useHyperGlass);
     COLORREF rim = RGB(78, 84, 98);
     DwmSetWindowAttribute(m_hwnd, static_cast<DWMWINDOWATTRIBUTE>(34), &rim, sizeof(rim));
+    // Opening: stay cloaked until thumbnails and cards are drawn, or an empty/stale frame flashes.
+    const bool opening = !IsWindowVisible(m_hwnd);
+    if (opening) {
+        BOOL cloak = TRUE;
+        DwmSetWindowAttribute(m_hwnd, DWMWA_CLOAK, &cloak, sizeof(cloak));
+    }
     SetWindowPos(m_hwnd, HWND_TOPMOST, winX, winY, m_winW, m_winH,
-                 SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-    SetForegroundWindow(m_hwnd);
-    ClipCursor(nullptr);
+                 SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
 
     UnregisterThumbs();
     int titleH = Sc(30);
@@ -410,13 +439,56 @@ void AltTabSwitcher::LayoutAndRegister() {
     }
 
     InvalidateRect(m_hwnd, nullptr, FALSE);
+    if (opening) {
+        UpdateWindow(m_hwnd);
+        BOOL cloak = FALSE;
+        DwmSetWindowAttribute(m_hwnd, DWMWA_CLOAK, &cloak, sizeof(cloak));
+        macui::RefreshSystemBackdropAfterUncloak(m_hwnd);  // Acrylic only; no-op for HyperGlass
+        return;  // Step() takes the focus once the glass is up too
+    }
+    SetForegroundWindow(m_hwnd);
+    ClipCursor(nullptr);
+}
+
+void AltTabSwitcher::InvalidateCard(size_t idx) {
+    if (idx >= m_entries.size()) return;
+    RECT rc = m_entries[idx].cardRc;
+    InflateRect(&rc, Sc(3), Sc(3));  // borders are drawn centered on the edge
+    InvalidateRect(m_hwnd, &rc, FALSE);
+}
+
+void AltTabSwitcher::InvalidateSelGlass() {
+    RECT rc{static_cast<LONG>(std::floor(m_selGlassRect.left)), static_cast<LONG>(std::floor(m_selGlassRect.top)),
+            static_cast<LONG>(std::ceil(m_selGlassRect.right)), static_cast<LONG>(std::ceil(m_selGlassRect.bottom))};
+    InflateRect(&rc, Sc(3), Sc(3));
+    InvalidateRect(m_hwnd, &rc, FALSE);
+}
+
+void AltTabSwitcher::StartSlide() {
+    if (!m_useSlidingGlass) return;
+    if (!m_slidingActive) {
+        QueryPerformanceFrequency(&m_qpcFreq);
+        QueryPerformanceCounter(&m_lastSlideQpc);
+        m_slidingActive = true;
+    }
+    m_slidePacer.Start(m_hwnd, WM_APP_ALTTAB_SLIDE_TICK);
+}
+
+void AltTabSwitcher::SelectCard(size_t idx) {
+    InvalidateCard(m_sel);
+    m_sel = idx;
+    InvalidateCard(m_sel);
+    StartSlide();
 }
 
 void AltTabSwitcher::Step(bool backwards) {
     if (!m_hwnd) return;
     if (!m_open) {
+        m_useHyperGlass = (WhShim_GetSettingInt(L"alttab.backdropMode", 0) == 1);
+        if (m_useHyperGlass) m_hyperGlass.Prewarm();  // capture takes ~60 ms to start
         CollectWindows();
         if (m_entries.empty()) {
+            m_hyperGlass.SetCare(hyperglass::GlassCare::Hidden);
             if (m_switchingFlag) m_switchingFlag->store(false, std::memory_order_release);
             return;
         }
@@ -424,7 +496,6 @@ void AltTabSwitcher::Step(bool backwards) {
         m_hoverArmed = false;
         GetCursorPos(&m_openCursor);
         m_sel = m_entries.size() > 1 ? (backwards ? m_entries.size() - 1 : 1) : 0;
-        m_useHyperGlass = (WhShim_GetSettingInt(L"alttab.backdropMode", 0) == 1);
         m_useSlidingGlass = (WhShim_GetSettingInt(L"alttab.slidingGlass", 1) != 0);
         m_hasSelGlassRect = false;
         if (m_useHyperGlass) {
@@ -432,13 +503,6 @@ void AltTabSwitcher::Step(bool backwards) {
         }
         if (m_switchingFlag) m_switchingFlag->store(true, std::memory_order_release);
         LayoutAndRegister();
-        if (m_sel < m_entries.size()) {
-            const auto& r = m_entries[m_sel].cardRc;
-            m_selGlassRect = D2D1::RectF(
-                static_cast<float>(r.left), static_cast<float>(r.top),
-                static_cast<float>(r.right), static_cast<float>(r.bottom));
-            m_hasSelGlassRect = true;
-        }
         if (m_useHyperGlass) {
             if (m_hyperGlass.Attach(m_hwnd, false)) {
                 const auto& th = m_cachedHgTheme;
@@ -453,24 +517,20 @@ void AltTabSwitcher::Step(bool backwards) {
                 hp.lensRectPx = m_selGlassRect;
                 hp.lensRadiusPx = 10.0f * m_dpiScale;
                 m_hyperGlass.SetParams(hp);
-                m_hyperGlass.SetCare(hyperglass::GlassCare::Front);
+                // Behind = 10 captures/s, enough under a blur; 30/s takes frames from the sliding lens.
+                m_hyperGlass.SetCare(hyperglass::GlassCare::Behind);
                 m_hyperGlass.UpdateBounds();
                 m_hyperGlass.RenderNow();
             }
         } else {
             m_hyperGlass.Detach();
         }
+        SetForegroundWindow(m_hwnd);
+        ClipCursor(nullptr);
         SetTimer(m_hwnd, kAltTabClipTimerId, 25, nullptr);
     } else if (!m_entries.empty()) {
         size_t n = m_entries.size();
-        m_sel = backwards ? (m_sel == 0 ? n - 1 : m_sel - 1) : ((m_sel + 1) % n);
-        if (m_useSlidingGlass) {
-            if (m_qpcFreq.QuadPart <= 0) QueryPerformanceFrequency(&m_qpcFreq);
-            QueryPerformanceCounter(&m_lastSlideQpc);
-            m_slidingActive = true;
-            m_slidePacer.Start(m_hwnd, WM_APP_ALTTAB_SLIDE_TICK);
-        }
-        InvalidateRect(m_hwnd, nullptr, FALSE);
+        SelectCard(backwards ? (m_sel == 0 ? n - 1 : m_sel - 1) : ((m_sel + 1) % n));
     }
 }
 
@@ -523,6 +583,7 @@ void AltTabSwitcher::CloseCardAt(size_t idx) {
     }
     if (m_sel >= m_entries.size()) m_sel = m_entries.size() - 1;
     LayoutAndRegister();
+    StartSlide();
 }
 
 void AltTabSwitcher::CloseSelected() {
@@ -539,13 +600,18 @@ int AltTabSwitcher::HitTestCard(int x, int y) const {
     return -1;
 }
 
-void AltTabSwitcher::Paint(HDC hdc) {
-    if (m_winW <= 0 || m_winH <= 0) return;
+// Redraws only `dirty`; the surface keeps the rest from earlier frames.
+void AltTabSwitcher::Paint(HDC hdc, const RECT& dirty) {
+    if (m_winW <= 0 || m_winH <= 0 || IsRectEmpty(&dirty)) return;
     auto& gfx = GetAltTabGfx();
     if (!gfx.Ensure()) return;
 
-    ID2D1DCRenderTarget* rt = m_surface.Begin(gfx.d2d.Get(), m_winW, m_winH, m_dpiScale);
+    ID2D1DCRenderTarget* rt = m_surface.Begin(gfx.d2d.Get(), m_winW, m_winH, m_dpiScale, false);
     if (!rt) return;
+    rt->PushAxisAlignedClip(D2D1::RectF(macui::PxToDip(dirty.left, m_dpiScale), macui::PxToDip(dirty.top, m_dpiScale),
+                                        macui::PxToDip(dirty.right, m_dpiScale), macui::PxToDip(dirty.bottom, m_dpiScale)),
+                            D2D1_ANTIALIAS_MODE_ALIASED);
+    rt->Clear(D2D1::ColorF(0, 0, 0, 0));
 
     const float dipW = macui::PxToDip(m_winW, m_dpiScale);
     const float dipH = macui::PxToDip(m_winH, m_dpiScale);
@@ -580,12 +646,9 @@ void AltTabSwitcher::Paint(HDC hdc) {
 
         // Spring-animated sliding glass selection pill behind cards
         if (m_useSlidingGlass && m_hasSelGlassRect) {
-            D2D1_RECT_F sDip{
-                macui::PxToDip(static_cast<int>(m_selGlassRect.left), m_dpiScale),
-                macui::PxToDip(static_cast<int>(m_selGlassRect.top), m_dpiScale),
-                macui::PxToDip(static_cast<int>(m_selGlassRect.right), m_dpiScale),
-                macui::PxToDip(static_cast<int>(m_selGlassRect.bottom), m_dpiScale),
-            };
+            // Subpixel position: whole pixels make the end of the slide step visibly.
+            D2D1_RECT_F sDip{m_selGlassRect.left / m_dpiScale, m_selGlassRect.top / m_dpiScale,
+                             m_selGlassRect.right / m_dpiScale, m_selGlassRect.bottom / m_dpiScale};
             D2D1_ROUNDED_RECT srr = D2D1::RoundedRect(sDip, 10.5f, 10.5f);
             brush->SetColor(macui::D2DColor(0x3D8BFF, 0.24f));
             rt->FillRoundedRectangle(srr, brush.Get());
@@ -594,7 +657,10 @@ void AltTabSwitcher::Paint(HDC hdc) {
         }
 
         for (size_t i = 0; i < m_entries.size(); i++) {
-            const auto& e = m_entries[i];
+            auto& e = m_entries[i];
+            RECT reach = e.cardRc, hit{};
+            InflateRect(&reach, Sc(3), Sc(3));
+            if (!IntersectRect(&hit, &reach, &dirty)) continue;
             const bool isSel = (i == m_sel);
             D2D1_RECT_F card{
                 macui::PxToDip(e.cardRc.left, m_dpiScale),
@@ -612,10 +678,11 @@ void AltTabSwitcher::Paint(HDC hdc) {
                                   : macui::D2DColor(0xFFFFFF, 0.10f));
             rt->DrawRoundedRectangle(rr, brush.Get(), isSel ? 2.0f : 1.0f);
 
-            ComPtr<ID2D1Bitmap> iconBmp;
-            if (e.icon) {
-                iconBmp = CreateD2DBitmapFromHicon(rt, gfx.wic.Get(), e.icon);
+            if (e.icon && (!e.iconBmp || e.iconBmpGen != m_surface.RenderTargetGen())) {
+                e.iconBmp = CreateD2DBitmapFromHicon(rt, gfx.wic.Get(), e.icon);
+                e.iconBmpGen = m_surface.RenderTargetGen();
             }
+            const auto& iconBmp = e.iconBmp;
 
             if (iconBmp) {
                 float ix = card.left + 8.0f;
@@ -661,6 +728,7 @@ void AltTabSwitcher::Paint(HDC hdc) {
         }
     }
 
+    rt->PopAxisAlignedClip();
     m_surface.EndAndBlit(hdc);
 }
 
@@ -676,6 +744,11 @@ LRESULT CALLBACK AltTabSwitcher::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
 
     switch (msg) {
         case WM_NCCALCSIZE:
+            return 0;
+        case WM_NCACTIVATE:
+            // -1: no classic white frame painted over the client area when the focus changes.
+            return DefWindowProcW(hWnd, msg, wParam, -1);
+        case WM_NCPAINT:
             return 0;
         case WM_NCHITTEST:
             return HTCLIENT;
@@ -699,6 +772,7 @@ LRESULT CALLBACK AltTabSwitcher::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
             const auto& tr = self->m_entries[self->m_sel].cardRc;
             float a = 1.0f - std::exp(-24.0f * dt);
             auto lerp = [a](float cur, float dst) { return cur + (dst - cur) * a; };
+            self->InvalidateSelGlass();  // where it was
             self->m_selGlassRect.left = lerp(self->m_selGlassRect.left, static_cast<float>(tr.left));
             self->m_selGlassRect.top = lerp(self->m_selGlassRect.top, static_cast<float>(tr.top));
             self->m_selGlassRect.right = lerp(self->m_selGlassRect.right, static_cast<float>(tr.right));
@@ -726,14 +800,15 @@ LRESULT CALLBACK AltTabSwitcher::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
                 hp.lensRadiusPx = 10.0f * self->m_dpiScale;
                 self->m_hyperGlass.SetParams(hp);
             }
-            InvalidateRect(hWnd, nullptr, FALSE);
+            self->InvalidateSelGlass();  // where it is now
+            UpdateWindow(hWnd);
             self->m_slidePacer.AckTick();
             return 0;
         }
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             HDC hdc = BeginPaint(hWnd, &ps);
-            self->Paint(hdc);
+            self->Paint(hdc, ps.rcPaint);
             EndPaint(hWnd, &ps);
             return 0;
         }
@@ -775,8 +850,7 @@ LRESULT CALLBACK AltTabSwitcher::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
             }
             int idx = self->HitTestCard(static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)));
             if (idx >= 0 && static_cast<size_t>(idx) != self->m_sel) {
-                self->m_sel = static_cast<size_t>(idx);
-                InvalidateRect(hWnd, nullptr, FALSE);
+                self->SelectCard(static_cast<size_t>(idx));
             }
             return 0;
         }

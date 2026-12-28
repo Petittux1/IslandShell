@@ -1,4 +1,4 @@
-﻿<div align="center">
+<div align="center">
 
 # IslandShell
 
@@ -42,7 +42,7 @@
 
 Run it safely alongside stock Windows (`--hide-taskbar`) or replace `explorer.exe` completely as your `Winlogon\Shell` (`--shell`) — **no Windhawk required at runtime**. You get a unified dark **Liquid Glass** desktop shell, custom Finder, custom Activity Monitor, GPU window animations, and instant whole-PC search while using **59% less private RAM and 73% fewer handles** than the stock Windows 11 shell stack.
 
-> **Unified UI Languages:** Switching the language inside **Island Settings** live-updates the Island, Dock, Desktop, Launcher, `MacFinder`, `MacActivityMonitor`, Volume OSD, and `Win+R` dialog across **English**, **French**, and **Simplified Chinese**.
+> **Unified UI Languages:** Switching the language inside **Island Settings** live-updates the Island, Dock, Desktop, Launcher, `MacFinder`, `MacActivityMonitor`, `MacTerminal`, Volume OSD, and `Win+R` dialog across **English**, **French**, and **Simplified Chinese**.
 
 **Who is this for?** Anyone who wants a fast, open-source, native **C++23 / Win32 / Direct2D** Windows 11 customization suite and Explorer replacement — without Electron/WebView2 memory bloat, without keeping Windhawk running in the background, and with full rollback to stock `explorer.exe` at any time.
 
@@ -69,6 +69,12 @@ Run it safely alongside stock Windows (`--hide-taskbar`) or replace `explorer.ex
 
 - **📊 MacActivityMonitor (`MacActivityMonitor.exe`)**
   **100% Direct2D virtualized process list** with 60–240 Hz smooth scrolling and **middle-click auto-scroll**, live 60 s CPU (total + per-core), memory, multi-GPU (DXGI + PDH), disk & network graphs, 1-click Startup toggle, a fallback button for stock `Taskmgr.exe`, and **live-synced gradients, accent color, Acrylic transparency, and custom Window Control Buttons** with MacFinder.
+
+- **⌨️ MacTerminal (`MacTerminal.exe`)**
+  Native ConPTY terminal (PowerShell, PowerShell 7, CMD) with tabs, split panes, Opaque / Acrylic / HyperGlass backdrops, menus in English, French and Chinese.
+
+- **🧩 Also included**
+  **HyperGlass** backdrop (Dock, MacFinder, MacActivityMonitor, MacTerminal; sliders in MacFinder settings, the Island's Dock settings and the Terminal gear menu), optional **HyperMouse** cursor motion blur, **Win+Arrows / Win+M** window snapping (`--shell`), MacFinder **Shelf** and tab **Workspaces**, and Activity Monitor **Quiet background** (throttles the apps you tick, only while Activity Monitor is open).
 
 - **🎛️ Hardware Audio Interface & Liquid Glass Volume OSD**
   Keyboard volume wheels and media keys work natively in `--shell` mode with a smooth non-linear Liquid Glass HUD. Optional direct USB audio interface DSP control (e.g., **LEWITT CONNECT 6** — Speakers / Headphone 1 / Headphone 2 / Loopback 1) shows **dB + %** in both the OSD and Island Control Center.
@@ -107,9 +113,9 @@ Measured live and simultaneously on **Windows 11 x64 (`v3.10.0`, 24T Ryzen AI 9 
 Grab the latest `IslandShell-v*-win64.zip` from [**Releases**](https://github.com/Petittux1/IslandShell/releases), **right-click → Extract All** into a permanent folder (e.g., `C:\Tools\IslandShell\`). Included contents:
 - **`Install-IslandShell.cmd`** & **`Restore-Windows.cmd`** *(1-click install / revert)*
 - `MacIslandDock.exe`, `MacIslandDock_uiaccess.exe`, `MacIslandLauncher.exe`, `MacAnimHook.dll`
-- `MacFinder.exe`, `MacActivityMonitor.exe`
+- `MacFinder.exe`, `MacActivityMonitor.exe`, `MacTerminal.exe`
 - `icons\macos\` *(optional macOS Light & Dark icon pack)*
-- `scripts\` (`install_uiaccess.ps1`, `toggle_shell.ps1`, `reload_shell.ps1`, `toggle_default_finder.ps1`, `debloat.ps1`)
+- `scripts\` (`install_uiaccess.ps1`, `toggle_shell.ps1`, `reload_shell.ps1`, `toggle_default_finder.ps1`, `debloat.ps1`, `uninstall.ps1`)
 
 ### 2. Choose Your Mode
 
@@ -118,7 +124,7 @@ Double-click **`MacIslandDock.exe`** from the extracted folder (or run `.\MacIsl
 
 #### Option B — Full Shell Mode *(Recommended, replaces `explorer.exe` — no terminal needed)*
 1. Double-click **`Install-IslandShell.cmd`** and accept the Administrator prompt.
-   *(Automatically unblocks downloaded files, creates a trusted local certificate, signs & installs **all 5 binaries** + macOS icons to `$env:ProgramFiles\MacIslandDock\`, sets `Winlogon\Shell`, and optionally sets MacFinder as default.)*
+   *(Automatically unblocks downloaded files, creates a trusted local certificate, signs & installs **all 6 binaries** + macOS icons to `$env:ProgramFiles\MacIslandDock\`, sets `Winlogon\Shell`, and optionally sets MacFinder as default.)*
 2. **Sign out and sign back in** *(or reboot)* when prompted so `explorer.exe` is cleanly replaced.
 
 > **Good to know on first boot in `--shell` mode:**
@@ -128,6 +134,8 @@ Double-click **`MacIslandDock.exe`** from the extracted folder (or run `.\MacIsl
 ### 3. Revert to Stock Windows / Emergency Recovery
 - **Normal revert:** Double-click **`Restore-Windows.cmd`** and sign out/back in.
 - **Emergency recovery:** Press **`Ctrl + Shift + Esc`** → **File → Run new task** → run **`explorer.exe`**. An automatic watchdog also restarts `explorer.exe` after 5 crashes within 60 seconds and writes diagnostics to `%LOCALAPPDATA%\MacIslandDock\crash.log`.
+- **Quit from the Dock menu** in `--shell` mode starts Explorer again for the current session.
+- **Uninstall completely** (programs, settings, certificate, startup entry, default folder handler): preview with `.\scripts\uninstall.ps1 -DryRun`, then run `.\scripts\uninstall.ps1` in an Administrator PowerShell and type `UNINSTALL`.
 
 <details>
 <summary><b>⚙️ Optional PowerShell Commands (Auto-start, Debloat, CLI Install)</b></summary>
@@ -163,6 +171,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Undo
 ```
 
 </details>
+
+---
+
+## Settings, Backup & Sharing
+
+In the Island's settings, **Backup**: *Export* / *Import* keep the Island's own backup. **Share** saves Island + Dock settings, theme and pinned apps to one file you can give to someone else; screens, icon/sound/wallpaper files, personal paths and pins with arguments are left out. *Import* accepts either file; before importing a shared one, the current settings are saved to `%LOCALAPPDATA%\MacIslandDock\before-import-<date>.txt`. **Reset Dock settings** resets every Dock option and nothing else.
 
 ---
 
@@ -213,18 +227,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Undo
 1. **Windows 11 (x64)**
 2. **Clang 20+ (`x86_64-w64-mingw32`)** — defaults to Windhawk's bundled `C:\Program Files\Windhawk\Compiler\bin\clang++.exe` (override with `-ClangPath` or `$env:CLANG_PATH`).
 3. **Python 3.10+** — patches upstream core and embeds `src/app.manifest`.
-4. **Upstream `mac-island-dock.wh.cpp` (v4.0.0)** *(only needed for `-Target shell` or `all`)* — install via [Windhawk](https://windhawk.net) and set `$env:MAC_ISLAND_SRC` if installed in a custom path. `MacFinder` and `MacActivityMonitor` compile standalone with zero upstream files.
+4. **Upstream `mac-island-dock.wh.cpp` (v4.0.0)** *(only needed for `-Target shell` or `all`)* — install via [Windhawk](https://windhawk.net) and set `$env:MAC_ISLAND_SRC` if installed in a custom path. `MacFinder`, `MacActivityMonitor` and `MacTerminal` compile standalone with zero upstream files.
 
 ```powershell
-# Build everything (shell, launcher, MacAnimHook.dll, finder, monitor)
+# Build everything (shell, launcher, MacAnimHook.dll, finder, monitor, terminal)
 .\build.ps1 -Target all
 
 # Build UIAccess shell + launcher + MacAnimHook.dll
 .\build.ps1 -Target shell -OutputName 'MacIslandDock_uiaccess.exe' -UiAccess
 
-# Build only MacFinder or MacActivityMonitor
+# Build only MacFinder, MacActivityMonitor or MacTerminal
 .\build.ps1 -Target finder
 .\build.ps1 -Target monitor
+.\build.ps1 -Target terminal
 
 # Install signed UIAccess build to $env:ProgramFiles\MacIslandDock\
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild

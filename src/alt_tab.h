@@ -29,6 +29,8 @@ class AltTabSwitcher {
         HWND hwnd = nullptr;
         std::wstring title;
         HICON icon = nullptr;
+        Microsoft::WRL::ComPtr<ID2D1Bitmap> iconBmp;  // made once per surface render target
+        uint64_t iconBmpGen = 0;
         bool iconic = false;
         HTHUMBNAIL thumb = nullptr;
         RECT cardRc{};
@@ -38,7 +40,11 @@ class AltTabSwitcher {
     void ClearEntries();
     void UnregisterThumbs();
     void LayoutAndRegister();
-    void Paint(HDC hdc);
+    void Paint(HDC hdc, const RECT& dirty);
+    void SelectCard(size_t idx);
+    void StartSlide();
+    void InvalidateCard(size_t idx);
+    void InvalidateSelGlass();
     int HitTestCard(int x, int y) const;
     RECT CloseButtonRect(const RECT& cardRc) const;
     void CloseCardAt(size_t idx);

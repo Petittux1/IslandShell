@@ -90,13 +90,11 @@ if ($Target -eq 'all' -or $Target -eq 'shell') {
 
     $coreObj = Join-Path $buildDir 'island_core.o'
     $shimHdr = Join-Path $srcDir 'windhawk_api.h'
-    $utilsHdr = Join-Path $srcDir 'windhawk_utils.h'
     $needCore = $Clean -or -not (Test-Path $coreObj)
     if (-not $needCore) {
         $objTime = (Get-Item $coreObj).LastWriteTime
-        if (((Get-Item $genCpp).LastWriteTime -gt $objTime) -or
-            ((Get-Item $shimHdr).LastWriteTime -gt $objTime) -or
-            ((Get-Item $utilsHdr).LastWriteTime -gt $objTime)) {
+        # The generated core includes several src headers: any newer one rebuilds it.
+        if (@(Get-Item $genCpp) + @(Get-ChildItem $srcDir -Filter *.h) | Where-Object { $_.LastWriteTime -gt $objTime }) {
             $needCore = $true
         }
     }
@@ -109,7 +107,7 @@ if ($Target -eq 'all' -or $Target -eq 'shell') {
     }
 
     $shellObjs = @($coreObj) + (Compile-CppUnits @(
-        'windhawk_shim.cpp', 'shared_shell_gpu.cpp', 'hyper_glass.cpp', 'hyper_mouse.cpp', 'usn_index.cpp', 'file_search.cpp', 'mac_glass_menu.cpp', 'mac_gradient_theme.cpp', 'mac_icon_pack.cpp', 'shell_context_actions.cpp', 'window_animator.cpp', 'standalone_dock.cpp', 'alt_tab.cpp',
+        'windhawk_shim.cpp', 'shared_shell_gpu.cpp', 'hyper_glass.cpp', 'hyper_mouse.cpp', 'usn_index.cpp', 'file_search.cpp', 'mac_glass_menu.cpp', 'mac_gradient_theme.cpp', 'mac_icon_pack.cpp', 'shell_context_actions.cpp', 'window_animator.cpp', 'standalone_dock.cpp', 'alt_tab.cpp', 'config_share.cpp',
         'desktop_icons.cpp', 'run_dialog.cpp', 'audio_interface_ctl.cpp', 'volume_osd.cpp', 'shell_host.cpp', 'main.cpp'
     ) 'shell_objs')
 
@@ -129,6 +127,15 @@ if ($Target -eq 'all' -or $Target -eq 'shell') {
     $shellManifest = if ($UiAccess) { $uiAccessManifestPath } else { $manifestPath }
     Embed-AppManifest $shellExe $shellManifest
     Write-Host "BUILD SUCCESS: $shellExe"
+
+    # The installer takes the UIAccess exe: keep it in step with a full build.
+    if ($Target -eq 'all' -and -not $UiAccess) {
+        $uiExe = Join-Path $buildDir 'MacIslandDock_uiaccess.exe'
+        & $clang -s -target x86_64-w64-mingw32 -static-libstdc++ -static-libgcc @shellObjs -o $uiExe @shellLibs
+        if ($LASTEXITCODE -ne 0) { throw "UIAccess shell linking failed" }
+        Embed-AppManifest $uiExe $uiAccessManifestPath
+        Write-Host "BUILD SUCCESS: $uiExe"
+    }
 
     $launcherObjs = @(Compile-CppUnits @('launcher_main.cpp') 'shell_objs')
     $launcherExe = Join-Path $buildDir 'MacIslandLauncher.exe'

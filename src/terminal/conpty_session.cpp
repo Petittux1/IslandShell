@@ -136,7 +136,7 @@ bool ConPtySession::Start(HWND notifyWnd, ShellKind shell, const std::wstring& c
         m_utf8Buf.clear();
     }
 
-    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, FALSE};  // ConPTY duplicates what it needs
     HANDLE inRead = nullptr, inWrite = nullptr;
     HANDLE outRead = nullptr, outWrite = nullptr;
     if (!CreatePipe(&inRead, &inWrite, &sa, 0) || !CreatePipe(&outRead, &outWrite, &sa, 0)) {
@@ -210,18 +210,28 @@ bool ConPtySession::Start(HWND notifyWnd, ShellKind shell, const std::wstring& c
     m_stop.store(false, std::memory_order_release);
     m_alive.store(true, std::memory_order_release);
     m_reader = std::thread([this]() { ReaderLoop(); });
+    // ConPTY keeps the output pipe open after the shell exits, so watch the process itself.
+    if (!RegisterWaitForSingleObject(&m_procWait, m_proc, [](void* self, BOOLEAN) {
+            static_cast<ConPtySession*>(self)->NotifyExited();
+        }, this, INFINITE, WT_EXECUTEONLYONCE)) {
+        m_procWait = nullptr;
+    }
     return true;
 }
 
 void ConPtySession::Close() {
     m_stop.store(true, std::memory_order_release);
+    // Blocks until a running exit callback is done.
+    if (m_procWait) { UnregisterWaitEx(m_procWait, INVALID_HANDLE_VALUE); m_procWait = nullptr; }
     if (m_inWrite) { CloseHandle(m_inWrite); m_inWrite = nullptr; }
     if (m_hpc) {
         GetConPtyApi().close(m_hpc);
         m_hpc = nullptr;
     }
-    if (m_outRead) { CloseHandle(m_outRead); m_outRead = nullptr; }
+    // Closing the pseudoconsole breaks the pipe, which ends the reader's ReadFile.
+    // Only close our read end after the join, or the reader would use a dead handle.
     if (m_reader.joinable()) m_reader.join();
+    if (m_outRead) { CloseHandle(m_outRead); m_outRead = nullptr; }
     if (m_proc) {
         TerminateProcess(m_proc, 0);
         WaitForSingleObject(m_proc, 300);
@@ -320,7 +330,9 @@ void ConPtySession::NotifyDirty() {
 
 void ConPtySession::ReaderLoop() {
     char buf[8192];
-    while (!m_stop.load(std::memory_order_acquire)) {
+    // No m_stop check here: on Close() the reader must keep draining until the pipe
+    // breaks, because ClosePseudoConsole can block while conhost still has output pending.
+    for (;;) {
         HANDLE h = m_outRead;
         if (!h) break;
         DWORD got = 0;
@@ -330,6 +342,10 @@ void ConPtySession::ReaderLoop() {
         FeedBytes(buf, got);
         NotifyDirty();
     }
+    NotifyExited();
+}
+
+void ConPtySession::NotifyExited() {
     m_alive.store(false, std::memory_order_release);
     if (m_notifyWnd && IsWindow(m_notifyWnd) && !m_stop.load(std::memory_order_acquire)) {
         PostMessageW(m_notifyWnd, WM_APP_TERM_EXITED, reinterpret_cast<WPARAM>(this), 0);

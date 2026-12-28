@@ -81,6 +81,7 @@ private:
 
     HWND m_hwnd = nullptr;
     float m_dpiScale = 1.0f;
+    HMONITOR m_paintMonitor = nullptr;
     bool m_active = true;
     bool m_cursorBlinkOn = true;
     bool m_trackingMouse = false;

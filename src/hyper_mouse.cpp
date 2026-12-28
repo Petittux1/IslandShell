@@ -293,6 +293,7 @@ struct HmState {
         if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) {
             HideOverlay();
             ResetTrail();
+            woken = false;  // Raw Input wakes us again on the next movement
             return;
         }
 
@@ -306,6 +307,7 @@ struct HmState {
         if (pausedFullscreen) {
             HideOverlay();
             ResetTrail();
+            woken = false;  // re-checked (>=500 ms) on the next wake-up
             return;
         }
 
@@ -558,17 +560,27 @@ int RunHyperMouseProcess() {
         SetWindowDisplayAffinity(state.overlay, kWdaExcludeFromCapture);
     }
 
-    if (hInput) {
+    // Raw Input is only needed while idle (to wake up); while animating we poll at
+    // vsync, so unregister to avoid one WM_INPUT per mouse report (1-8 kHz).
+    bool rawOn = false;
+    auto setRaw = [&](bool on) {
         RAWINPUTDEVICE rid{};
         rid.usUsagePage = 0x01;  // Generic Desktop
         rid.usUsage = 0x02;      // Mouse
-        rid.dwFlags = RIDEV_INPUTSINK;
-        rid.hwndTarget = hInput;
-        RegisterRawInputDevices(&rid, 1, sizeof(rid));
-    }
+        rid.dwFlags = on ? RIDEV_INPUTSINK : RIDEV_REMOVE;
+        rid.hwndTarget = on ? hInput : nullptr;  // must be null with RIDEV_REMOVE
+        return RegisterRawInputDevices(&rid, 1, sizeof(rid)) != FALSE;
+    };
 
     bool running = true;
     while (running) {
+        // Invariant: raw input is on whenever we are about to block (woken == false),
+        // so every path that clears `woken` re-registers here. If (re)registering
+        // fails, keep polling (woken = true) rather than block forever.
+        if (hInput && rawOn == state.woken) {
+            if (setRaw(!state.woken)) rawOn = !state.woken;
+            else if (!state.woken) state.woken = true;
+        }
         // Sleep in kernel wait when idle -> 0.000% CPU usage
         DWORD timeout = state.woken ? 0 : INFINITE;
         DWORD wr = MsgWaitForMultipleObjects(1, &hStop, FALSE, timeout, QS_ALLINPUT);

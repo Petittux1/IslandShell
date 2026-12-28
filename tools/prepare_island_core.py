@@ -11,7 +11,7 @@ DST = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 
 if not os.path.isfile(SRC):
     print(
         f"ERROR: Upstream source file not found: {SRC}\n"
-        "Install caliberda's 'Mac Island & Dock' (v3.4.1) in Windhawk, or set MAC_ISLAND_SRC "
+        "Install caliberda's 'Mac Island & Dock' (v4.0.0) in Windhawk, or set MAC_ISLAND_SRC "
         "(or pass the path as argv[1]) to mac-island-dock.wh.cpp.",
         file=sys.stderr,
     )
@@ -1983,8 +1983,8 @@ old_size_row_decl = (
     f"        m_sizeSlider[kIslandSliderCount]{{}}, m_sizeReset[kIslandSliderCount]{{}};"
 )
 new_size_row_decl = (
-    f"    static constexpr int kDockToggleCount = 21;{nl}"
-    f"    static constexpr int kDockSliderCount = 13;{nl}"
+    f"    static constexpr int kDockToggleCount = 23;{nl}"
+    f"    static constexpr int kDockSliderCount = 17;{nl}"
     f"    static constexpr int kAnimSliderCount = 3;{nl}"
     f"    static constexpr int kDragDockSlider = -500;{nl}"
     f"    static constexpr int kDragAnimSlider = -600;{nl}"
@@ -2073,6 +2073,10 @@ new_size_row_decl = (
     f"         L\"Spring-animate the active selection highlight in Alt+Tab\", L\"\\u5728 Alt+Tab \\u4e2d\\u5e73\\u6ed1\\u6ed1\\u52a8\\u9009\\u4e2d\\u73bb\\u7483\\u5361\\u7247\", L\"Anime le surlignage en verre glissant dans Alt+Tab\"}},{nl}"
     f"        {{L\"hypermouse.enabled\", 0, 0xE8B0, L\"HyperMouse cursor motion blur\", L\"HyperMouse \\u9f20\\u6807\\u8fd0\\u52a8\\u6a21\\u7cca\", L\"HyperMouse (flou de mouvement du curseur)\",{nl}"
     f"         L\"Optional Raw Input cursor trail helper (0.000% idle CPU, off by default)\", L\"\\u53ef\\u9009 Raw Input \\u9f20\\u6807\\u62d6\\u5f71 (\\u7a7a\\u95f2 0% CPU\\uff0c\\u9ed8\\u8ba4\\u5173\\u95ed)\", L\"Tra\\u00een\\u00e9e fluide du curseur via Raw Input (0% CPU au repos, d\\u00e9sactiv\\u00e9 par d\\u00e9faut)\"}},{nl}"
+    f"        {{L\"dock.showOverMaximized\", 0, 0xE923, L\"Show Dock over maximized windows\", L\"\\u6700\\u5927\\u5316\\u7a97\\u53e3\\u4e0a\\u663e\\u793a\\u7a0b\\u5e8f\\u575e\", L\"Afficher le Dock sur les fen\\u00eatres agrandies\",{nl}"
+    f"         L\"Keep the Dock reachable over maximized windows (matters in Shell mode)\", L\"\\u6700\\u5927\\u5316\\u7a97\\u53e3\\u4e0a\\u4ecd\\u53ef\\u5524\\u51fa\\u7a0b\\u5e8f\\u575e\\uff08Shell \\u6a21\\u5f0f\\u4e0b\\u751f\\u6548\\uff09\", L\"Garde le Dock accessible sur les fen\\u00eatres agrandies (utile en mode Shell)\"}},{nl}"
+    f"        {{L\"theme.hgFreeze\", 1, 0xE769, L\"Freeze HyperGlass when unfocused\", L\"\\u5931\\u53bb\\u7126\\u70b9\\u65f6\\u51bb\\u7ed3 HyperGlass\", L\"Figer HyperGlass hors focus\",{nl}"
+    f"         L\"Stop capturing behind unfocused windows (0% GPU)\", L\"\\u672a\\u805a\\u7126\\u65f6\\u505c\\u6b62\\u6355\\u83b7\\u80cc\\u666f\\uff080% GPU\\uff09\", L\"Arr\\u00eate la capture quand la fen\\u00eatre est inactive (0% GPU)\"}},{nl}"
     f"    }};{nl}"
     f"    static inline PCWSTR AnimOpenLabel(int idx) {{{nl}"
     f"        switch (idx) {{{nl}"
@@ -2173,6 +2177,14 @@ new_size_row_decl = (
     f"         L\"Temporal shutter length of the motion blur trail\", L\"\\u6a21\\u7cca\\u62d6\\u5f71\\u65f6\\u95f4\\u7a97\\u53e3\", L\"Dur\\u00e9e de r\\u00e9manence du flou de mouvement\"}},{nl}"
     f"        {{L\"hypermouse.speedCmS\", 10, 120, 35, 5, L\" cm/s\", 0xEC4A, L\"HyperMouse speed threshold\", L\"HyperMouse \\u89e6\\u53d1\\u901f\\u5ea6\\u9608\\u503c\", L\"Seuil de vitesse HyperMouse\",{nl}"
     f"         L\"Minimum physical cursor speed required to activate the trail\", L\"\\u89e6\\u53d1\\u62d6\\u5f71\\u6240\\u9700\\u7684\\u6700\\u5c0f\\u7269\\u7406\\u79fb\\u52a8\\u901f\\u5ea6\", L\"Vitesse minimale du curseur pour activer le flou\"}},{nl}"
+    f"        {{L\"theme.hgFrost\", 0, 100, 65, 5, L\"%\", 0xE790, L\"HyperGlass frost\", L\"HyperGlass \\u78e8\\u7802\", L\"Givre HyperGlass\",{nl}"
+    f"         L\"Blur of the HyperGlass backdrop\", L\"HyperGlass \\u80cc\\u666f\\u6a21\\u7cca\\u7a0b\\u5ea6\", L\"Flou du fond HyperGlass\"}},{nl}"
+    f"        {{L\"theme.hgRefraction\", 0, 100, 45, 5, L\"%\", 0xE790, L\"HyperGlass refraction\", L\"HyperGlass \\u6298\\u5c04\", L\"R\\u00e9fraction HyperGlass\",{nl}"
+    f"         L\"Bending of light at the edges\", L\"\\u8fb9\\u7f18\\u5149\\u7ebf\\u6298\\u5c04\\u5f3a\\u5ea6\", L\"D\\u00e9viation de la lumi\\u00e8re sur les bords\"}},{nl}"
+    f"        {{L\"theme.hgTint\", 0, 100, 35, 5, L\"%\", 0xE790, L\"HyperGlass tint\", L\"HyperGlass \\u7740\\u8272\", L\"Teinte HyperGlass\",{nl}"
+    f"         L\"Color tint of the glass\", L\"\\u73bb\\u7483\\u7740\\u8272\\u5f3a\\u5ea6\", L\"Intensit\\u00e9 de la teinte du verre\"}},{nl}"
+    f"        {{L\"theme.hgSaturation\", 50, 180, 118, 5, L\"%\", 0xE790, L\"HyperGlass saturation\", L\"HyperGlass \\u9971\\u548c\\u5ea6\", L\"Saturation HyperGlass\",{nl}"
+    f"         L\"Color saturation behind the glass\", L\"\\u73bb\\u7483\\u540e\\u65b9\\u7684\\u8272\\u5f69\\u9971\\u548c\\u5ea6\", L\"Saturation des couleurs derri\\u00e8re le verre\"}},{nl}"
     f"    }};{nl}"
     f"    static inline bool GetDockToggleValue(int idx) {{{nl}"
     f"        if (idx < 0 || idx >= kDockToggleCount) return false;{nl}"
@@ -2183,10 +2195,14 @@ new_size_row_decl = (
     f"        const auto& sl = kDockSliders[idx];{nl}"
     f"        return std::clamp(WhShim_GetSettingInt(sl.key, sl.usual), sl.min, sl.max);{nl}"
     f"    }}{nl}"
+    f"    static inline bool IsDockKey(PCWSTR k) {{{nl}"
+    f"        return !wcsncmp(k, L\"dock.\", 5) || !wcsncmp(k, L\"hiding.\", 7) || !wcsncmp(k, L\"icons.\", 6);{nl}"
+    f"    }}{nl}"
     f"    static inline void ResetAllDockSettings() {{{nl}"
-    f"        for (int i = 0; i < 12; ++i) WhShim_SetSettingInt(kDockToggles[i].key, kDockToggles[i].defVal);{nl}"
+    f"        for (const auto& t : kDockToggles) if (IsDockKey(t.key)) WhShim_SetSettingInt(t.key, t.defVal);{nl}"
     f"        for (const auto& sl : kDockSliders) WhShim_SetSettingInt(sl.key, sl.usual);{nl}"
     f"        WhShim_SetSettingInt(L\"dock.iconTheme\", 0);{nl}"
+    f"        WhShim_SetSettingInt(L\"dock.backdropMode\", 0);{nl}"
     f"        WhShim_NotifyDockSettingsChanged();{nl}"
     f"    }}{nl}"
     f"    void SetDockSliderAt(int si, POINT pt, bool keep);{nl}"
@@ -2414,8 +2430,14 @@ new_dock_spec = (
     f"            {{(int)SettingKind::Dock, 10, kSectionDock}},{nl}"
     f"            {{(int)SettingKind::Dock, 11, kSectionDock}},{nl}"
     f"            {{(int)SettingKind::Dock, 16, kSectionDock}},{nl}"
+    f"            {{(int)SettingKind::Dock, 21, kSectionDock}},{nl}"
     f"            {{(int)SettingKind::Dock, 17, kSectionDock}},{nl}"
     f"            {{(int)SettingKind::Dock, 206, kSectionDock}},{nl}"
+    f"            {{(int)SettingKind::Dock, 113, kSectionDock}},{nl}"
+    f"            {{(int)SettingKind::Dock, 114, kSectionDock}},{nl}"
+    f"            {{(int)SettingKind::Dock, 115, kSectionDock}},{nl}"
+    f"            {{(int)SettingKind::Dock, 116, kSectionDock}},{nl}"
+    f"            {{(int)SettingKind::Dock, 22, kSectionDock}},{nl}"
     f"            {{(int)SettingKind::Dock, 100, kSectionDock}},{nl}"
     f"            {{(int)SettingKind::Dock, 101, kSectionDock}},{nl}"
     f"            {{(int)SettingKind::Dock, 102, kSectionDock}},{nl}"
@@ -2427,16 +2449,17 @@ new_dock_spec = (
     f"            {{(int)SettingKind::Dock, 108, kSectionDock}},{nl}"
     f"            {{(int)SettingKind::Dock, 109, kSectionDock}},{nl}"
     f"            {{(int)SettingKind::Dock, 200, kSectionDock}},{nl}"
-    f"            {{(int)SettingKind::Dock, 12, kSectionSystem}},{nl}"
+    f"            {{(int)SettingKind::Dock, 12, kSectionDock}},{nl}"
     f"            {{(int)SettingKind::Dock, 201, kSectionSystem}},{nl}"
-    f"            {{(int)SettingKind::Dock, 13, kSectionAnimations}},{nl}"
+    f"            {{(int)SettingKind::Dock, 13, kSectionSystem}},{nl}"
+    f"            {{(int)SettingKind::Dock, 14, kSectionAnimations}},{nl}"
     f"            {{(int)SettingKind::Dock, 202, kSectionAnimations}},{nl}"
     f"            {{(int)SettingKind::Dock, 300, kSectionAnimations}},{nl}"
     f"            {{(int)SettingKind::Dock, 203, kSectionAnimations}},{nl}"
     f"            {{(int)SettingKind::Dock, 301, kSectionAnimations}},{nl}"
     f"            {{(int)SettingKind::Dock, 204, kSectionAnimations}},{nl}"
     f"            {{(int)SettingKind::Dock, 302, kSectionAnimations}},{nl}"
-    f"            {{(int)SettingKind::Dock, 14, kSectionAnimations}},{nl}"
+    f"            {{(int)SettingKind::Dock, 15, kSectionAnimations}},{nl}"
     f"            {{(int)SettingKind::Dock, 18, kSectionSystem}},{nl}"
     f"            {{(int)SettingKind::Dock, 207, kSectionAnimations}},{nl}"
     f"            {{(int)SettingKind::Dock, 19, kSectionAnimations}},{nl}"
@@ -3082,9 +3105,9 @@ _dock_helpers = r'''    static inline int g_dockScreenCount = -1;
 '''
 text = replace_exact(
     text,
-    "    static constexpr int kDockSliderCount = 13;",
-    "    static constexpr int kDockSliderCount = 13;" + nl +
-    "    static constexpr int kDockSliderMaxCount = 21;",
+    "    static constexpr int kDockSliderCount = 17;",
+    "    static constexpr int kDockSliderCount = 17;" + nl +
+    "    static constexpr int kDockSliderMaxCount = 25;",
     "Dock_SliderMaxCount"
 )
 text = replace_exact(
@@ -3125,8 +3148,22 @@ text = replace_exact(
     text,
     "        for (const auto& sl : kDockSliders) WhShim_SetSettingInt(sl.key, sl.usual);",
     "        EnsureDockSliders();" + nl +
-    "        for (int si = 0; si < DockSliderCount(); si++) WhShim_SetSettingInt(kDockSliders[si].key, kDockSliders[si].usual);",
+    "        for (int si = 0; si < DockSliderCount(); si++) if (IsDockKey(kDockSliders[si].key)) WhShim_SetSettingInt(kDockSliders[si].key, si < kDockSliderCount ? kDockSliders[si].usual : 0);",  # per screen: 0 = Auto
     "Dock_ResetAllSliders"
+)
+text = replace_exact(
+    text,
+    "                WhShim_SetSettingInt(kDockSliders[si].key, kDockSliders[si].usual);",
+    "                WhShim_SetSettingInt(kDockSliders[si].key, si < kDockSliderCount ? kDockSliders[si].usual : 0);",
+    "Dock_ResetOneSlider"
+)
+text = replace_exact(
+    text,
+    "m_hover.part == Part::DockReset && m_hover.index == si," + nl +
+    "                                  val == info.usual, 1);",
+    "m_hover.part == Part::DockReset && m_hover.index == si," + nl +
+    "                                  si < kDockSliderCount ? val == info.usual : WhShim_GetSettingInt(info.key, 0) == 0, 1);",
+    "Dock_ResetButtonAuto"
 )
 text = replace_exact(
     text,
@@ -7235,6 +7272,245 @@ text = replace_exact(
     f"    return bitmap.get();",
     "P1_CapTrayBitmapCache"
 )
+
+# 6c-bis. Export / import of the Island + Dock settings in one file.
+_share_code = r'''
+// The Island + Dock file (see config_share.h): the island's own lines follow.
+PCWSTR ShareText(PCWSTR en, PCWSTR zh, PCWSTR fr) {
+    const TextLanguage lang = IslandTextLanguage();
+    return lang == TextLanguage::Chinese ? zh : lang == TextLanguage::French ? fr : en;
+}
+
+// This PC's own (screens, files): never exported, never taken from a file.
+constexpr PCWSTR kLocalShareKeys[] = {
+    L"islandIconFolder", L"islandIconFiles", L"islandWallpaperEnginePick",
+    L"islandPetSoundList", L"monitorPlaces", L"islandMonitor"};
+
+std::wstring SharedConfigText() {
+    IslandScope scope(MainIsland());
+    SaveActiveProfile();
+    std::wstring island;
+    for (const auto& line : SplitTextLines(WithoutPcPaths(CaptureProfile()))) {
+        const bool local = std::any_of(std::begin(kLocalShareKeys), std::end(kLocalShareKeys), [&](PCWSTR k) {
+            return line.starts_with(std::wstring(L"s") + k + L"=");
+        });
+        if (!local && !line.empty()) {
+            island += line + L"\n";
+        }
+    }
+    return std::wstring(cfgshare::kHeader) + L"\n" + cfgshare::Serialize(cfgshare::Capture()) + island;
+}
+
+// The tray and app-position lists: the export leaves personal entries out, so
+// this PC's entries the file doesn't name stay. False: no room for both, keep ours.
+bool MergeLocalEntries(const std::wstring& name, std::wstring& value) {
+    const bool anchors = name == L"trayAnchors";
+    const bool places = name.starts_with(L"appPlaces");
+    if (!anchors && !places && name != L"trayPinned" && name != L"trayOrder") {
+        return true;
+    }
+    size_t room = 0;
+    for (const auto& kept : kProfileTexts) {
+        if (name == kept.name) {
+            room = kept.room;
+        }
+    }
+    // What names an entry: the icon, or the app at the line's end.
+    auto key = [&](const std::wstring& line) {
+        const size_t tab = anchors ? line.find(L'\t') : places ? line.rfind(L'\t') : std::wstring::npos;
+        return tab == std::wstring::npos ? line : line.substr(tab + 1);
+    };
+    std::unordered_set<std::wstring> named;
+    std::wstring merged;
+    auto add = [&](const std::wstring& line) {
+        merged += (merged.empty() ? L"" : L"\n") + line;
+    };
+    for (const auto& line : SplitTextLines(value)) {
+        named.insert(key(line));
+        add(line);
+    }
+    for (const auto& line : SplitTextLines(GetWholeStringValue(name.c_str(), room))) {
+        if (!named.count(key(line))) {
+            add(line);
+        }
+    }
+    value = std::move(merged);
+    return value.size() < room;
+}
+
+std::wstring ImportSharedConfig(std::wstring text) {
+    if (!text.empty() && text[0] == 0xFEFF) {
+        text.erase(0, 1);
+    }
+    cfgshare::Config config;
+    if (!cfgshare::Parse(text, config)) {
+        return ShareText(L"Invalid settings file: nothing changed", L"\u8bbe\u7f6e\u6587\u4ef6\u65e0\u6548\uff1a\u672a\u505a\u4efb\u4f55\u66f4\u6539",
+                         L"Fichier de r\u00e9glages invalide : rien n'a chang\u00e9");
+    }
+    IslandScope scope(MainIsland());
+    SaveActiveProfile();
+    // The current settings first, in the same format.
+    WCHAR backup[MAX_PATH] = L"";
+    ExpandEnvironmentStrings(L"%LOCALAPPDATA%\\MacIslandDock\\before-import-", backup, ARRAYSIZE(backup));
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    swprintf_s(backup + wcslen(backup), ARRAYSIZE(backup) - wcslen(backup), L"%04u%02u%02u-%02u%02u%02u-%03u.txt",
+               now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds);
+    const std::wstring current = std::wstring(cfgshare::kHeader) + L"\n" +
+                                 cfgshare::Serialize(cfgshare::Capture()) + CaptureProfile();
+    const std::string bytes = "\xEF\xBB\xBF" + EncodeUtf8(current);
+    if (!SaveWhole(backup, bytes.data(), bytes.size())) {
+        return ShareText(L"Couldn't back up the current settings: nothing changed",
+                         L"\u65e0\u6cd5\u5907\u4efd\u5f53\u524d\u8bbe\u7f6e\uff1a\u672a\u505a\u4efb\u4f55\u66f4\u6539",
+                         L"Sauvegarde impossible : rien n'a chang\u00e9");
+    }
+    std::unordered_map<std::wstring, int> knownNumbers, numbers;
+    std::unordered_map<std::wstring, std::wstring> knownTexts, texts;
+    ParseProfileLines(CaptureProfile().c_str(), &knownNumbers, &knownTexts);
+    ParseProfileLines(config.island.c_str(), &numbers, &texts);
+    int leftOut = config.skipped;
+    leftOut += (int)std::erase_if(numbers, [&](const auto& v) { return !knownNumbers.count(v.first); });
+    leftOut += (int)std::erase_if(texts, [&](const auto& v) {
+        if (!knownTexts.count(v.first)) {
+            return true;
+        }
+        for (PCWSTR k : kLocalShareKeys) {
+            if (v.first == k) {
+                return true;
+            }
+        }
+        for (const auto& kept : kProfileTexts) {
+            if (v.first == kept.name) {
+                return v.second.size() >= kept.room;
+            }
+        }
+        return true;
+    });
+    // The options' own ranges (sliders and colors are clamped as applied).
+    for (const auto& info : kIslandPrefs) {
+        if (!info.key) {
+            continue;
+        }
+        if (const auto it = numbers.find(info.key); it != numbers.end()) {
+            const PrefField& field = kPrefFields[(int)info.pref];
+            int& v = it->second;
+            if (field.number) {
+                v = field.max == kPrefColor ? v & 0xFFFFFF : std::clamp(v, field.min, field.max);
+            } else if (info.pref == IslandPref::Bar) {
+                v = std::clamp(v, 0, 2);
+            } else if (info.pref == IslandPref::Theme) {
+                v = std::clamp(v, 0, (int)ThemeId::Count - 1);
+            } else {
+                v = v != 0;
+            }
+        }
+    }
+    for (auto it = texts.begin(); it != texts.end();) {
+        it = MergeLocalEntries(it->first, it->second) ? std::next(it) : texts.erase(it);
+    }
+    if (ApplyProfileSettings(numbers, texts)) {
+        ForEachIsland(&Island::OnProfileApplied);
+        SaveActiveProfileSoon();
+    }
+    cfgshare::Apply(config);  // after: the island's animation rate yields to the file's
+    std::wstring said = ShareText(L"\u2713 Imported", L"\u2713 \u5df2\u5bfc\u5165", L"\u2713 Import\u00e9");
+    if (leftOut) {
+        said += L" \u00B7 " + std::to_wstring(leftOut) + L" " +
+                ShareText(L"entries left out", L"\u9879\u5df2\u8df3\u8fc7", L"\u00e9l\u00e9ments ignor\u00e9s");
+    }
+    return said;
+}
+
+'''.replace("\n", nl)
+
+def _share_sub(old, new, label):
+    global text
+    text = replace_exact(text, old.replace("\n", nl), new.replace("\n", nl), label)
+
+# ProfileFileText's path removal, shared with the export.
+_a = text.index("    constexpr WCHAR kSoundsLine[] = L\"sislandPetSoundList=\";")
+_b = text.index("    return std::wstring(kProfileFileMark) + L\"\\nname=\"", _a)
+_loop = text[_a:_b]
+text = text[:_a] + "    const std::wstring body = WithoutPcPaths(all);" + nl + text[_b:]
+_share_sub("std::wstring ProfileFileText(int id) {\n    const auto it",
+           "std::wstring WithoutPcPaths(const std::wstring& all) {\n" + _loop.replace(nl, "\n") +
+           "    return body;\n}\n\nstd::wstring ProfileFileText(int id) {\n    const auto it",
+           "Share_WithoutPcPaths")
+_share_sub("std::wstring ImportProfileFile(std::wstring text);",
+           "std::wstring ImportProfileFile(std::wstring text);\nstd::wstring SharedConfigText();\nstd::wstring ImportSharedConfig(std::wstring text);\nPCWSTR ShareText(PCWSTR en, PCWSTR zh, PCWSTR fr);",
+           "Share_Decls")
+_share_sub("// A profile applied with Wallpaper Engine's wallpapers on: the one it kept\n",
+           _share_code.replace(nl, "\n") + "// A profile applied with Wallpaper Engine's wallpapers on: the one it kept\n",
+           "Share_Code")
+_share_sub("return HasBackupBeforeRestore() ? 4 : 3;", "return HasBackupBeforeRestore() ? 5 : 4;", "Share_Count")
+_share_sub(": index == 3 ? Tr(L\"Undo the last restore\",",
+           ": index == 3 ? ShareText(L\"Share\", L\"\\u5206\\u4eab\", L\"Partager\")\n                   : index == 4 ? Tr(L\"Undo the last restore\",",
+           "Share_Label")
+_share_sub("} else if (id == kChoiceBackup && index == 3) {", "} else if (id == kChoiceBackup && index == 4) {", "Share_Undo")
+_share_sub("StartBackupDialog(index == 0);", "StartBackupDialog(index == 0 || index == 3, index == 3);", "Share_Click")
+_share_sub("void StartBackupDialog(bool save);", "void StartBackupDialog(bool save, bool share = false);", "Share_DialogDecl")
+_share_sub("void ControlPanel::StartBackupDialog(bool save) {", "void ControlPanel::StartBackupDialog(bool save, bool share) {", "Share_Dialog")
+_share_sub("        text = CaptureBackup();\n    }\n    auto* job = new BackupJob{m_hwnd, save, std::move(text)};\n",
+           "        text = share ? SharedConfigText() : CaptureBackup();\n    }\n    auto* job = new BackupJob{m_hwnd, save, std::move(text)};\n    job->share = share;\n",
+           "Share_Job")
+_share_sub("    bool profile = false;\n};\n\nDWORD WINAPI BackupThreadProc",
+           "    bool profile = false;\n    bool share = false;  // the Island + Dock file (SharedConfigText)\n};\n\nDWORD WINAPI BackupThreadProc",
+           "Share_JobField")
+_share_sub("        } else if (job->save) {\n            m_backupStatus =\n",
+           "        } else if (job->share) {\n            m_backupStatus = job->done ? ShareText(\n"
+           "                L\"\\u2713 Saved (left out: screens, icon/sound/wallpaper files, personal paths, pins with arguments)\",\n"
+           "                L\"\\u2713 \\u5df2\\u4fdd\\u5b58\\uff08\\u4e0d\\u542b\\uff1a\\u5c4f\\u5e55\\u3001\\u56fe\\u6807/\\u58f0\\u97f3/\\u58c1\\u7eb8\\u6587\\u4ef6\\u3001\\u4e2a\\u4eba\\u8def\\u5f84\\u3001\\u5e26\\u53c2\\u6570\\u7684\\u56fa\\u5b9a\\u9879\\uff09\",\n"
+           "                L\"\\u2713 Enregistr\\u00e9 (sans : \\u00e9crans, fichiers d'ic\\u00f4nes/sons/fonds, chemins personnels, \\u00e9pingles avec arguments)\") : L\"\";\n"
+           "        } else if (job->save) {\n            m_backupStatus =\n",
+           "Share_Saved")
+_share_sub("        } else if (job->done) {\n            // Put back (as the main island's settings), the island starts\n",
+           "        } else if (job->done && cfgshare::IsShared(job->text)) {\n            m_backupStatus = ImportSharedConfig(job->text);\n"
+           "        } else if (job->done) {\n            // Put back (as the main island's settings), the island starts\n",
+           "Share_Import")
+# A GPU frame redraws the whole island (~5 ms, 30/s per monitor while the pet moves): she gets the
+# small window she already has when she leaves the pill, so only it is drawn for her pictures.
+_share_sub("    return (g_settings.islandPetLeak || g_settings.islandPetSize > 100) &&\n           !AnyPanelOpen()",
+           "    return (m_useGpu || g_settings.islandPetLeak || g_settings.islandPetSize > 100) &&\n           !AnyPanelOpen()",
+           "PetWindow_Gpu")
+_share_sub("    const double now = NowSeconds();\n    DrawPetFaisca(target, m_petPillCenter, m_petPillSize, m_petPill, now,\n                  m_petMood, PetStyleNow(m_petPillOpacity));\n",
+           "    const double now = NowSeconds();\n    // (Kept in the pill unless she may leave it, as when the pill draws her.)\n"
+           "    const bool inPill = !g_settings.islandPetLeak && g_settings.islandPetSize <= 100;\n"
+           "    if (inPill) target->PushAxisAlignedClip(m_pill, D2D1_ANTIALIAS_MODE_ALIASED);\n"
+           "    DrawPetFaisca(target, m_petPillCenter, m_petPillSize, m_petPill, now,\n                  m_petMood, PetStyleNow(m_petPillOpacity));\n"
+           "    if (inPill) target->PopAxisAlignedClip();\n",
+           "PetWindow_Clip")
+# Her light in the pill (islandPetGlow) moves with every picture too: drawn in her window, inside the
+# pill's shape. (A notch keeps it in the island: its shape is a geometry made for that frame.)
+_share_sub("    bool m_petWindowLast = false;\n",
+           "    bool m_petWindowLast = false;\n    D2D1_ROUNDED_RECT m_petGlowIn{};  // the pill, for her light in her window\n"
+           "    float m_petGlowAmount = 0;        // 0: none there\n",
+           "PetGlow_Members")
+_share_sub("    m_petKinds = 0;\n    m_neonArea = {};\n",
+           "    m_petKinds = 0;\n    m_petGlowAmount = 0;\n    m_neonArea = {};\n", "PetGlow_Reset")
+_share_sub("        !PetPillShown()) {\n        return;\n    }\n    for (const IslandSlot& slot : m_slots) {\n        if (slot.item != IslandItem::Pet || slot.alpha < 0.01f) {",
+           "        !PetPillShown()) {\n        return;\n    }\n    if (m_useGpu && !shape && PetWindowWanted()) {\n"
+           "        m_petGlowIn = {rect, radius, radius};\n        m_petGlowAmount = amount;\n        return;\n    }\n"
+           "    for (const IslandSlot& slot : m_slots) {\n        if (slot.item != IslandItem::Pet || slot.alpha < 0.01f) {",
+           "PetGlow_Defer")
+_share_sub("    RECT box{};\n    if (!IntersectRect(&box, &around, &m_monitor)) {\n        hide();",
+           "    RECT wanted = around;\n    if (m_petGlowAmount > 0) {\n        // (As far as her waves go, see DrawPetWash, inside the pill.)\n"
+           "        const float reachMost = std::ceil(m_petPillSize * 4.2f);\n"
+           "        RECT glow{(LONG)std::floor(middle.x - reachMost), (LONG)std::floor(middle.y - reachMost),\n"
+           "                  (LONG)std::ceil(middle.x + reachMost), (LONG)std::ceil(middle.y + reachMost)};\n"
+           "        const RECT pill = TransformedBox(m_petPillTurn, m_petGlowIn.rect);\n"
+           "        if (IntersectRect(&glow, &glow, &pill)) {\n"
+           "            OffsetRect(&glow, m_position.x, m_position.y);\n"
+           "            UnionRect(&wanted, &wanted, &glow);\n        }\n    }\n"
+           "    RECT box{};\n    if (!IntersectRect(&box, &wanted, &m_monitor)) {\n        hide();",
+           "PetGlow_Box")
+_share_sub("    if (inPill) target->PushAxisAlignedClip(m_pill,",
+           "    if (m_petGlowAmount > 0) {\n        DrawPetWash(target, m_petPill, m_petPillCenter, m_petPillSize, now,\n"
+           "                    PetStyleNow(m_petPillOpacity), m_petGlowIn, nullptr, m_petGlowAmount);\n    }\n"
+           "    if (inPill) target->PushAxisAlignedClip(m_pill,",
+           "PetGlow_Draw")
+assert text.count('L"Mac Island & Dock " WH_MOD_VERSION') == 3, "version strings"
+text = text.replace('L"Mac Island & Dock " WH_MOD_VERSION', 'L"Mac Island & Dock " ISLANDSHELL_VERSION')
+text = '#include "config_share.h"' + nl + '#include "version.h"' + nl + '#include <unordered_set>' + nl + text
 
 with open(DST, "w", encoding="utf-8") as f:
     f.write(text)

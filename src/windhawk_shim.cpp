@@ -1,6 +1,8 @@
 #include "windhawk_shim.h"
 #include "windhawk_api.h"
 #include "mac_i18n.h"
+#include "version.h"
+#include "mac_gradient_theme.h"
 
 #include <dwmapi.h>
 #include <shlobj.h>
@@ -181,6 +183,15 @@ void EnsureSettingDefaults() {
     if (WhShim_GetSettingInt(L"dock.macosIconPack", -1) == -1) {
         WhShim_SetSettingInt(L"dock.macosIconPack", 0);
     }
+}
+
+// "theme.hg*" settings live in theme_gradient.ini (shared with the apps), as percentages.
+float* HgField(macui::GradientTheme& t, PCWSTR name) {
+    if (wcscmp(name, L"theme.hgFrost") == 0) return &t.hgFrost;
+    if (wcscmp(name, L"theme.hgRefraction") == 0) return &t.hgRefraction;
+    if (wcscmp(name, L"theme.hgTint") == 0) return &t.hgTint;
+    if (wcscmp(name, L"theme.hgSaturation") == 0) return &t.hgSaturation;
+    return nullptr;
 }
 
 struct UrlContentOwned {
@@ -369,6 +380,12 @@ size_t WhShim_GetModStoragePath(PWSTR pathBuffer, size_t bufferChars) {
 
 int WhShim_GetSettingInt(PCWSTR name, int fallback) {
     if (!name) return fallback;
+    if (wcsncmp(name, L"theme.hg", 8) == 0) {
+        macui::GradientTheme t = macui::LoadGradientTheme();
+        if (wcscmp(name, L"theme.hgFreeze") == 0) return t.hgFreezeUnfocused ? 1 : 0;
+        const float* f = HgField(t, name);
+        return f ? static_cast<int>(*f * 100.0f + 0.5f) : fallback;
+    }
     DWORD val = 0;
     DWORD sz = sizeof(val);
     if (RegGetValueW(HKEY_CURRENT_USER, kRegSettings, name,
@@ -386,6 +403,13 @@ int WhShim_GetSettingInt(PCWSTR name, int fallback) {
 
 bool WhShim_SetSettingInt(PCWSTR name, int value) {
     if (!name) return false;
+    if (wcsncmp(name, L"theme.hg", 8) == 0) {
+        macui::GradientTheme t = macui::LoadGradientTheme();
+        if (wcscmp(name, L"theme.hgFreeze") == 0) t.hgFreezeUnfocused = value != 0;
+        else if (float* f = HgField(t, name)) *f = value / 100.0f;
+        macui::SaveAndBroadcastGradientTheme(t);
+        return true;
+    }
     HKEY hKey = nullptr;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, kRegSettings, 0, nullptr, 0,
                           KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS) {
@@ -475,7 +499,7 @@ const WH_URL_CONTENT* WhShim_GetUrlContent(PCWSTR url, const WH_GET_URL_CONTENT_
         return nullptr;
     }
 
-    HINTERNET hSession = WinHttpOpen(L"MacIslandDock/3.4.1",
+    HINTERNET hSession = WinHttpOpen(L"MacIslandDock/" ISLANDSHELL_VERSION,
                                      WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) return nullptr;

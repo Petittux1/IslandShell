@@ -140,6 +140,7 @@ inline void ApplyMacLiquidGlassBackdrop(HWND hwnd, const MARGINS& glassMargins,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         DwmFlush();
     }
+    const bool enteringTransparentGlass = enableTransparentGlass && !GetPropW(hwnd, L"MacHgTransparent");
     if (enableTransparentGlass) {
         SetPropW(hwnd, L"MacHgTransparent", reinterpret_cast<HANDLE>(1));
     }
@@ -161,6 +162,15 @@ inline void ApplyMacLiquidGlassBackdrop(HWND hwnd, const MARGINS& glassMargins,
         bb.hRgnBlur = emptyRgn;
         DwmEnableBlurBehindWindow(hwnd, &bb);
         if (emptyRgn) DeleteObject(emptyRgn);
+        // A window already shown keeps its opaque redirection surface (black sheet) until DWM
+        // reallocates it on a size change; SWP_FRAMECHANGED alone is not enough (pixel-verified).
+        // shortcut: a window hidden during the switch is not bounced, if it shows black later, bounce on show.
+        RECT wr{};
+        if (enteringTransparentGlass && IsWindowVisible(hwnd) && !IsIconic(hwnd) && GetWindowRect(hwnd, &wr)) {
+            const UINT f = SWP_NOMOVE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE;
+            SetWindowPos(hwnd, nullptr, 0, 0, wr.right - wr.left, wr.bottom - wr.top + 1, f);
+            SetWindowPos(hwnd, nullptr, 0, 0, wr.right - wr.left, wr.bottom - wr.top, f);
+        }
     } else {
         DWM_BLURBEHIND bb{};
         bb.dwFlags = DWM_BB_ENABLE;
@@ -486,9 +496,134 @@ inline bool HandleBorderlessNcCalcSize(HWND hwnd, WPARAM wParam, LPARAM lParam, 
 }
 
 // 32-bit premultiplied BGRA surface enabling true DWM Acrylic alpha blending.
+// True when DWM composes this monitor in linear light (HDR or advanced colour on).
+inline bool IsAdvancedColorMonitor(HMONITOR mon) {
+    thread_local HMONITOR s_mon = nullptr;
+    thread_local ULONGLONG s_at = 0;
+    thread_local bool s_on = false;
+    const ULONGLONG now = GetTickCount64();
+    if (mon == s_mon && now - s_at < 2000) return s_on;  // re-read: HDR can be toggled at any time
+    s_mon = mon;
+    s_at = now;
+    s_on = false;
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    UINT32 np = 0, nm = 0;
+    if (!mon || !GetMonitorInfoW(mon, &mi) ||
+        GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS) return false;
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(np);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(nm);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, paths.data(), &nm, modes.data(), nullptr) != ERROR_SUCCESS) return false;
+    for (UINT32 i = 0; i < np; i++) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME src{};
+        src.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, sizeof(src), paths[i].sourceInfo.adapterId, paths[i].sourceInfo.id};
+        if (DisplayConfigGetDeviceInfo(&src.header) != ERROR_SUCCESS || wcscmp(src.viewGdiDeviceName, mi.szDevice) != 0) continue;
+        DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO col{};
+        col.header = {DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, sizeof(col), paths[i].targetInfo.adapterId, paths[i].targetInfo.id};
+        if (DisplayConfigGetDeviceInfo(&col.header) == ERROR_SUCCESS && col.advancedColorEnabled) s_on = true;
+    }
+    return s_on;
+}
+
+// There DWM mixes in linear light with a luminance-dependent alpha, a' = a + a(1-a)((g0 f + g1)a + g2 f + g3)
+// (fitted on 560 measured patches, mean error 1/255): a faint coloured tint over dark glass comes out much
+// lighter and more saturated than on an SDR monitor. Returns the premultiplied pixel that looks like SDR blending.
+// shortcut: exact only for glass around 48/255, off by ~10-20 levels over very light or black glass;
+// for an exact match, blend the window and the glass in one surface.
+inline uint32_t CompensateLinearBlend(uint32_t v) {
+    auto lin = [](float x) { return x <= 0.04045f ? x / 12.92f : std::pow((x + 0.055f) / 1.055f, 2.4f); };
+    auto enc = [](float x) { return x <= 0.0031308f ? x * 12.92f : 1.055f * std::pow(x, 1.0f / 2.4f) - 0.055f; };
+    constexpr float kGlass = 48.0f / 255.0f;
+    static const float s_glassLin = lin(kGlass);
+    const float a = (v >> 24) / 255.0f;
+    float c[3];  // B, G, R in linear light
+    for (int i = 0; i < 3; i++) {
+        const float want = std::min(1.0f, ((v >> (8 * i)) & 0xFF) / 255.0f + (1.0f - a) * kGlass);
+        c[i] = std::clamp((lin(want) - (1.0f - a) * s_glassLin) / a, 0.0f, 1.0f);
+    }
+    const float f = 0.114f * c[0] + 0.587f * c[1] + 0.299f * c[2];
+    float lo = 0.0f, hi = 1.0f;  // alpha that DWM turns into `a`
+    for (int i = 0; i < 12; i++) {
+        const float m = (lo + hi) * 0.5f;
+        const float got = m + m * (1.0f - m) * ((0.1371f * f - 0.1609f) * m - 1.7387f * f + 0.9138f);
+        (got < a ? lo : hi) = m;
+    }
+    const uint32_t outA = std::max(1u, static_cast<uint32_t>(std::lround(hi * 255.0f)));
+    uint32_t out = outA << 24;
+    for (int i = 0; i < 3; i++) out |= static_cast<uint32_t>(std::lround(enc(c[i]) * outA)) << (8 * i);
+    return out;
+}
+
+inline void CompensateLinearBlend(uint32_t* px, size_t count) {
+    struct Entry { uint32_t in, out; };
+    thread_local std::vector<Entry> cache(8192);  // {0,0} is valid: 0 maps to 0
+    for (size_t i = 0; i < count; i++) {
+        const uint32_t v = px[i];
+        const uint32_t a = v >> 24;
+        if (a == 0 || a == 255) continue;
+        Entry& e = cache[(v * 2654435761u) >> 19];
+        if (e.in != v) e = {v, CompensateLinearBlend(v)};
+        px[i] = e.out;
+    }
+}
+
+// Call from WM_WINDOWPOSCHANGED: monitors can blend differently even at the same DPI.
+inline void RepaintOnMonitorChange(HWND hwnd, HMONITOR& last) {
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if (mon == last) return;
+    last = mon;
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
+// HyperGlass text fields: the parent paints a thin veil and the edit's own background is colour-keyed
+// away, so the veil and glass show through while text stays opaque.
+inline constexpr float kFieldGlassAlpha = 0.25f;
+
+inline void SyncEditGlassLayer(HWND edit, bool fullGlass, COLORREF background) {
+    if (!edit || !IsWindow(edit)) return;
+    const LONG_PTR ex = GetWindowLongPtrW(edit, GWL_EXSTYLE);
+    if (fullGlass) {
+        if (!(ex & WS_EX_LAYERED)) SetWindowLongPtrW(edit, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+        SetLayeredWindowAttributes(edit, background, 0, LWA_COLORKEY);
+    } else if (ex & WS_EX_LAYERED) {
+        SetWindowLongPtrW(edit, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+    }
+}
+
+// GDI text blends its edges with the key colour, which survives keying and shows as a dark second copy over
+// bright glass. So in HyperGlass the parent draws the placeholder (and the edit font is grayscale-smoothed).
+inline void SetSearchCue(HWND edit, bool fullGlass, PCWSTR text) {
+    SendMessageW(edit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(fullGlass ? L"" : text));
+}
+
+// Colour-keyed pixels are click-through: hand the parent's mouse messages back to the edit under them.
+inline bool ForwardToKeyedEdit(HWND parent, HWND edit, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg != WM_SETCURSOR && msg != WM_LBUTTONDOWN && msg != WM_LBUTTONDBLCLK &&
+        msg != WM_RBUTTONDOWN && msg != WM_RBUTTONUP) return false;
+    if (!edit || !(GetWindowLongPtrW(edit, GWL_STYLE) & WS_VISIBLE) ||
+        !(GetWindowLongPtrW(edit, GWL_EXSTYLE) & WS_EX_LAYERED)) return false;
+    POINT pt{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+    if (msg == WM_SETCURSOR) GetCursorPos(&pt);
+    else ClientToScreen(parent, &pt);
+    RECT r{};
+    GetWindowRect(edit, &r);
+    if (!PtInRect(&r, pt)) return false;
+    if (msg == WM_SETCURSOR) {
+        SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
+    } else {
+        ScreenToClient(edit, &pt);
+        SendMessageW(edit, msg, wParam, MAKELPARAM(pt.x, pt.y));
+    }
+    return true;
+}
+
 class MacGlassSurface {
 public:
     ~MacGlassSurface() { Release(); }
+
+    // CPU rasterizer: no GPU device to create (~0.7 s cold) and no GPU->DIB readback on each frame.
+    // Faster for small or partial redraws; set before the first Begin().
+    bool preferSoftware = false;
 
     uint64_t RenderTargetGen() const { return m_rtGen; }
 
@@ -546,6 +681,27 @@ public:
             m_rtGen = 0;
             return false;
         }
+        HWND root = GetAncestor(WindowFromDC(dstDc), GA_ROOT);
+        if (root && GetPropW(root, L"MacHgTransparent") &&
+            IsAdvancedColorMonitor(MonitorFromWindow(root, MONITOR_DEFAULTTONEAREST))) {
+            GdiFlush();
+            auto* bits = static_cast<uint32_t*>(m_bits);
+            if (preferSoftware) {
+                // Partial redraws build on these pixels: convert only the rows shown now, then put them back.
+                RECT clip{};
+                GetClipBox(dstDc, &clip);
+                const int top = std::clamp(static_cast<int>(clip.top), 0, m_h);
+                const int bottom = std::clamp(static_cast<int>(clip.bottom), top, m_h);
+                uint32_t* first = bits + static_cast<size_t>(top) * m_w;
+                const std::vector<uint32_t> keep(first, first + static_cast<size_t>(bottom - top) * m_w);
+                CompensateLinearBlend(first, keep.size());
+                BitBlt(dstDc, 0, 0, m_w, m_h, m_dc, 0, 0, SRCCOPY);
+                GdiFlush();
+                std::copy(keep.begin(), keep.end(), first);
+                return true;
+            }
+            CompensateLinearBlend(bits, static_cast<size_t>(m_w) * m_h);
+        }
         BitBlt(dstDc, 0, 0, m_w, m_h, m_dc, 0, 0, SRCCOPY);
         return true;
     }
@@ -597,7 +753,7 @@ private:
 
         if (!m_rt) {
             D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
-                D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                preferSoftware ? D2D1_RENDER_TARGET_TYPE_SOFTWARE : D2D1_RENDER_TARGET_TYPE_DEFAULT,
                 D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
                 96.0f * dpiScale, 96.0f * dpiScale);
             if (FAILED(factory->CreateDCRenderTarget(&props, &m_rt)) || !m_rt) {

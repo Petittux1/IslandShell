@@ -7,6 +7,7 @@
 #include <cmath>
 
 #include "standalone_dock.h"
+#include "config_share.h"
 #include "hyper_glass.h"
 #include "hyper_mouse.h"
 #include "mac_glass_menu.h"
@@ -49,6 +50,7 @@ constexpr UINT_PTR kRefreshDebounceTimerId = 103;
 constexpr UINT_PTR kTriggerHidePollId = 104;
 constexpr UINT_PTR kPreviewShowTimerId = 105;
 constexpr UINT_PTR kPreviewHideTimerId = 106;
+constexpr UINT_PTR kFullscreenPollId = 107;
 constexpr UINT WM_APP_DOCK_VSYNC = WM_APP + 201;
 constexpr UINT WM_APP_DOCK_RELOAD = WM_APP + 202;
 
@@ -803,6 +805,8 @@ bool StandaloneDock::Start() {
         }
     });
     ShowWindow(m_hwnd, m_dockVisible ? SW_SHOWNA : SW_HIDE);
+    ChangeWindowMessageFilterEx(m_hwnd, macui::GetGradientThemeChangedMessage(), MSGFLT_ALLOW, nullptr);
+    UpdateFullscreenPoll();
     return true;
 }
 
@@ -855,6 +859,7 @@ void StandaloneDock::ReloadSettings() {
     bool prevPack = m_cfg.macosIconPack;
     int prevIconTheme = m_cfg.iconTheme;
     LoadSettings();
+    MergeImportedPins();
     if (m_gfx) {
         m_gfx->iconCache.erase(L"__sys_recyclebin__");
     }
@@ -880,6 +885,7 @@ void StandaloneDock::ReloadSettings() {
     if (m_cfg.autoHide && m_dockVisible) {
         SetTimer(m_hwnd, kTriggerHidePollId, 180, nullptr);
     }
+    UpdateFullscreenPoll();
 }
 
 void StandaloneDock::OnDisplayChange() {
@@ -921,8 +927,9 @@ void StandaloneDock::LoadSettings() {
     m_cfg.showTaskManager = WhShim_GetSettingInt(L"dock.showTaskManager", 0) != 0;
     m_cfg.showRecycleBin = WhShim_GetSettingInt(L"dock.showRecycleBin", 0) != 0;
     m_cfg.showTerminal = WhShim_GetSettingInt(L"dock.showTerminal", 0) != 0;
+    m_cfg.showOverMaximized = WhShim_GetSettingInt(L"dock.showOverMaximized", 0) != 0;
     m_cfg.backdropMode = std::clamp(WhShim_GetSettingInt(L"dock.backdropMode", 0), 0, 1);
-    if (m_cfg.backdropMode == 1 && m_hwnd && m_dockVisible) {
+    if (m_cfg.backdropMode == 1 && m_cfg.background && m_hwnd && m_dockVisible) {
         m_hgTheme = macui::LoadGradientTheme();
         if (m_hyperGlass.Attach(m_hwnd, true)) {
             m_lastHgPillPx = {};
@@ -979,6 +986,7 @@ void StandaloneDock::LoadOrImportPins() {
         }
         CloseHandle(hFile);
         if (!m_pins.empty()) {
+            PublishPins();
             bool anyHealed = false;
             for (auto& pin : m_pins) {
                 if (HealPin(pin)) {
@@ -1043,7 +1051,40 @@ void StandaloneDock::LoadOrImportPins() {
     SavePins();
 }
 
+void StandaloneDock::PublishPins() {
+    std::vector<cfgshare::Pin> shared;
+    for (const auto& p : m_pins) {
+        if (!p.args.empty()) continue;  // arguments can carry anything: never exported
+        std::wstring target = cfgshare::ShareableTarget(p.target);
+        if (!target.empty()) shared.push_back({p.name, std::move(target)});
+    }
+    cfgshare::SetCurrentPins(std::move(shared));
+}
+
+// Imported pins are added next to the existing ones; apps missing here are skipped.
+void StandaloneDock::MergeImportedPins() {
+    bool added = false;
+    for (const auto& in : cfgshare::TakeImportedPins()) {
+        DockPin pin;
+        pin.name = in.name;
+        pin.target = in.target;
+        if (!in.target.starts_with(L"__sys_") && !in.target.starts_with(L"shell:")) {
+            WCHAR full[MAX_PATH * 2]{};
+            const DWORD n = ExpandEnvironmentStringsW(in.target.c_str(), full, ARRAYSIZE(full));
+            if (!n || n > ARRAYSIZE(full) || !FileExistsW(full)) continue;
+            pin.target = full;
+            pin.iconPath = full;
+        }
+        const std::wstring key = ToLower(pin.target);
+        if (std::any_of(m_pins.begin(), m_pins.end(), [&](const DockPin& p) { return ToLower(p.target) == key; })) continue;
+        m_pins.push_back(std::move(pin));
+        added = true;
+    }
+    if (added) SavePins();
+}
+
 void StandaloneDock::SavePins() {
+    PublishPins();
     std::wstring pinsPath = GetAppDataFolder() + L"\\dock_pins.json";
     std::wstring wjson = L"[\n";
     for (size_t i = 0; i < m_pins.size(); i++) {
@@ -2815,8 +2856,8 @@ void StandaloneDock::ApplyMonitorFrameRate(HMONITOR mon) {
                       std::memory_order_release);
 }
 
-bool StandaloneDock::IsFullscreenOnMonitor(HMONITOR mon) const {
-    if ((!m_cfg.fullscreenGuard && !m_cfg.hideOverBorderlessFullscreen) || !mon) return false;
+bool StandaloneDock::IsFullscreenOnMonitor(HMONITOR mon, bool ignoreMaximized) const {
+    if ((!m_cfg.fullscreenGuard && !m_cfg.hideOverBorderlessFullscreen && !m_shellMode) || !mon) return false;
     if (IsIslandPanelOpen()) return false;
 
     HWND fg = GetForegroundWindow();
@@ -2865,6 +2906,11 @@ bool StandaloneDock::IsFullscreenOnMonitor(HMONITOR mon) const {
             wr.left <= mi.rcMonitor.left + tol && wr.top <= mi.rcMonitor.top + tol &&
             wr.right >= mi.rcMonitor.right - tol && wr.bottom >= mi.rcMonitor.bottom - tol;
         if (!coversMonitor) return false;
+        // Without a taskbar (Shell mode) a maximized window covers the whole monitor.
+        if (IsZoomed(w) && (hasCaption || (style & WS_THICKFRAME))) {
+            if (m_cfg.showOverMaximized || ignoreMaximized) return false;
+            if (m_shellMode) return true;
+        }
         if (isBorderless && !m_cfg.hideOverBorderlessFullscreen) return false;
         if (!isBorderless && !m_cfg.fullscreenGuard) return false;
         // Normal zoomed app with caption should not trigger borderless game guard
@@ -3110,7 +3156,7 @@ void StandaloneDock::ShowDock(bool bypassFullscreen) {
         }
         Render();
         ShowWindow(m_hwnd, SW_SHOWNA);
-        if (m_cfg.backdropMode == 1) {
+        if (m_cfg.backdropMode == 1 && m_cfg.background) {
             m_hgTheme = macui::LoadGradientTheme();
             if (m_hyperGlass.Attach(m_hwnd, true)) {
                 m_lastHgPillPx = {};
@@ -3131,6 +3177,24 @@ void StandaloneDock::ShowDock(bool bypassFullscreen) {
     if (m_cfg.autoHide) {
         SetTimer(m_hwnd, kTriggerHidePollId, 180, nullptr);
     }
+}
+
+// With auto-hide off nothing else hides the Dock over a fullscreen app.
+void StandaloneDock::PollFullscreen() {
+    if (m_cfg.autoHide || m_dragging || m_menuOpen || !m_hwnd) return;
+    const bool hide = QpcSeconds() >= m_startSummonUntil && IsFullscreenOnMonitor(m_monitor, !m_shellMode);
+    if (!hide && !m_dockVisible) {
+        ShowDock(true);
+    } else if (hide != !m_dockTargetVisible) {
+        m_dockTargetVisible = !hide;
+        StartAnimTimer();
+    }
+}
+
+void StandaloneDock::UpdateFullscreenPoll() {
+    if (!m_hwnd) return;
+    if (m_cfg.autoHide) KillTimer(m_hwnd, kFullscreenPollId);
+    else SetTimer(m_hwnd, kFullscreenPollId, 700, nullptr);
 }
 
 void StandaloneDock::ScheduleHide() {
@@ -4747,6 +4811,7 @@ void StandaloneDock::OnRightClick(int x, int y) {
             ReloadSettings();
             break;
         case kCmdQuit:
+            m_userQuit = true;
             if (HANDLE hStop = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\MacIslandDock_StopSupervisor")) {
                 SetEvent(hStop);
                 CloseHandle(hStop);
@@ -4770,6 +4835,13 @@ void CALLBACK StandaloneDock::WinEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd
                     (idObject == OBJID_WINDOW && idChild == CHILDID_SELF &&
                      hwnd && GetAncestor(hwnd, GA_ROOT) == hwnd);
     if (!relevant) return;
+    // Overlays/tooltips (e.g. HyperMouse) never become Dock items (IsTaskbarWindow
+    // rejects them) but show/hide constantly. A destroyed window has no readable
+    // style, so DESTROY of real windows still passes.
+    if (event >= EVENT_OBJECT_CREATE && event <= EVENT_OBJECT_HIDE && IsWindow(hwnd)) {
+        LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if ((ex & WS_EX_TRANSPARENT) || ((ex & WS_EX_TOOLWINDOW) && !(ex & WS_EX_APPWINDOW))) return;
+    }
     SetTimer(g_dockInstance->m_hwnd, kRefreshDebounceTimerId, 120, nullptr);
 }
 
@@ -4782,6 +4854,11 @@ LRESULT CALLBACK StandaloneDock::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
         return TRUE;
     }
     if (!self) return DefWindowProcW(hWnd, msg, wParam, lParam);
+
+    if (msg == macui::GetGradientThemeChangedMessage()) {
+        PostMessageW(hWnd, WM_APP_DOCK_RELOAD, 0, 0);
+        return 0;
+    }
 
     switch (msg) {
         case WM_NCHITTEST: {
@@ -4843,6 +4920,10 @@ LRESULT CALLBACK StandaloneDock::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
             self->OnRightClick(static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)));
             return 0;
         case WM_TIMER:
+            if (wParam == kFullscreenPollId) {
+                self->PollFullscreen();
+                return 0;
+            }
             if (wParam == kHideDelayTimerId) {
                 KillTimer(hWnd, kHideDelayTimerId);
                 if (IsIslandPanelOpen() || QpcSeconds() < self->m_startSummonUntil ||

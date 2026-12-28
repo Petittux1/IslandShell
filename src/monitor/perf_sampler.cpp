@@ -921,6 +921,15 @@ void PerfSampler::WorkerLoop() {
                         row.efficiencyMode = cached.efficiencyMode;
                         std::wstring lowName = ToLowerCopy(row.name);
                         row.isQuietListed = (quietSet.count(lowName) > 0);
+                        if ((!row.isQuietListed || !quietOn) && quietAppliedSet.count(pid)) {  // unticked or off: give it back
+                            if (SetProcessEfficiencyMode(pid, false, nullptr)) {
+                                quietAppliedSet.erase(pid);
+                                cached.efficiencyMode = false;
+                                cached.priorityClass = NORMAL_PRIORITY_CLASS;
+                                row.efficiencyMode = false;
+                                row.priorityClass = NORMAL_PRIORITY_CLASS;
+                            }
+                        }
                         if (quietOn && row.isQuietListed) {
                             if (pid == fgPid) {
                                 if (quietAppliedSet.count(pid)) {

@@ -37,7 +37,7 @@ namespace hyperglass {
 namespace {
 
 constexpr uint32_t kShaderCacheMagic = 0x48475343u;  // 'HGSC'
-constexpr uint32_t kShaderCacheVersion = 3u;
+constexpr uint32_t kShaderCacheVersion = 4u;
 constexpr DWORD kWdaNone = 0u;
 constexpr DWORD kWdaExcludeFromCapture = 0x00000011u;
 constexpr DWORD kMaxLogBytes = 64u * 1024u;
@@ -72,11 +72,15 @@ CreateDirect3D11DeviceFromDXGIDeviceFn GetCreateD3D11WinrtDeviceFn() {
 }
 
 bool IsBorderlessWgcAllowed() {
+    static std::atomic<bool> s_allowed{false};  // only a grant is cached; a denial is re-checked
+    if (s_allowed.load(std::memory_order_relaxed)) return true;
     try {
         using winrt::Windows::Security::Authorization::AppCapabilityAccess::AppCapability;
         using winrt::Windows::Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus;
         auto cap = AppCapability::Create(L"graphicsCaptureWithoutBorder");
-        return cap && cap.CheckAccess() == AppCapabilityAccessStatus::Allowed;
+        const bool ok = cap && cap.CheckAccess() == AppCapabilityAccessStatus::Allowed;
+        if (ok) s_allowed.store(true, std::memory_order_relaxed);
+        return ok;
     } catch (...) {
         return false;
     }
@@ -203,7 +207,7 @@ cbuffer GlassCB : register(b0) {
     float4 gTintColor;     // rgb + tint amount in w
     float4 gParams;        // x=frost, y=refraction, z=saturation, w=cornerRadiusPx
     float4 gLensRect;      // l, t, r, b in px
-    float4 gLensParams;    // x=hasLens, y=lensRadiusPx, z=useClipRect, w=0
+    float4 gLensParams;    // x=hasLens, y=lensRadiusPx, z=useClipRect, w=dpiScale
     float4 gClipRect;      // l, t, r, b in px
 };
 
@@ -247,6 +251,12 @@ float4 PSUpsample(VSOut i) : SV_TARGET {
     return float4(c / 16.0, 1.0);
 }
 
+// Keeps only pixels that differ between t0 and t1 (counted by an occlusion query, no output)
+void PSDiff(VSOut i) {
+    int3 p = int3(i.pos.xy, 0);
+    if (all(gTex.Load(p).rgb == gSharpTex.Load(p).rgb)) discard;
+}
+
 float SdRoundBox(float2 p, float2 b, float r) {
     float2 q = abs(p) - b + r;
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
@@ -280,10 +290,11 @@ float4 PSComposite(VSOut i) : SV_TARGET {
     nrm = (nlen > 0.0001) ? (nrm / nlen) : normalize(p + float2(0.0001, 0.0001));
 
     float shortSide = min(boxSize.x, boxSize.y);
-    float rimBandW = clamp(shortSide * 0.14, 12.0, 44.0);
+    float s = gLensParams.w;
+    float rimBandW = clamp(shortSide * 0.14, 12.0 * s, 44.0 * s);
     float edgeBand = smoothstep(rimBandW, 0.0, -d);
 
-    float2 baseRef = nrm * (edgeBand * edgeBand) * gParams.y * 26.0 / max(gSizePx, float2(1.0, 1.0));
+    float2 baseRef = nrm * (edgeBand * edgeBand) * gParams.y * 26.0 * s / max(gSizePx, float2(1.0, 1.0));
     float blurW = saturate(gParams.x * (1.0 - edgeBand * 0.45));
 
     // Subtle chromatic dispersion along beveled glass rim
@@ -305,9 +316,9 @@ float4 PSComposite(VSOut i) : SV_TARGET {
     // Directional top-left glass specular highlight + Fresnel rim
     float2 lightDir = normalize(float2(-0.55, -0.83));
     float specAlign = saturate(dot(nrm, lightDir) * 0.5 + 0.5);
-    float rimLine = saturate(1.0 - abs(d + 1.0) / 1.9);
+    float rimLine = saturate(1.0 - abs(d / s + 1.0) / 1.9);
     float rimStrength = rimLine * (0.14 + 0.22 * gParams.y + 0.16 * specAlign);
-    float topSheen = saturate(1.0 - (px.y - box.y) / max(boxSize.y * 0.35, 16.0)) * 0.055;
+    float topSheen = saturate(1.0 - (px.y - box.y) / max(boxSize.y * 0.35, 16.0 * s)) * 0.055;
     col += float3(rimStrength, rimStrength * 1.03, rimStrength * 1.08) + float3(topSheen, topSheen, topSheen * 1.06);
 
     // Optional sliding elevated inner lens (e.g. Alt+Tab active card)
@@ -335,6 +346,7 @@ struct ShaderBlobs {
     std::vector<uint8_t> psDown;
     std::vector<uint8_t> psUp;
     std::vector<uint8_t> psComp;
+    std::vector<uint8_t> psDiff;
 };
 
 struct alignas(16) GlassConstants {
@@ -354,11 +366,11 @@ bool LoadShaderCache(uint64_t hash, ShaderBlobs& out) {
     if (hf == INVALID_HANDLE_VALUE) return false;
     DWORD magic = 0, ver = 0, got = 0;
     uint64_t fhash = 0;
-    uint32_t lens[4]{};
+    uint32_t lens[5]{};
     bool ok = ReadFile(hf, &magic, 4, &got, nullptr) && got == 4 && magic == kShaderCacheMagic &&
               ReadFile(hf, &ver, 4, &got, nullptr) && got == 4 && ver == kShaderCacheVersion &&
               ReadFile(hf, &fhash, 8, &got, nullptr) && got == 8 && fhash == hash &&
-              ReadFile(hf, lens, 16, &got, nullptr) && got == 16;
+              ReadFile(hf, lens, sizeof(lens), &got, nullptr) && got == sizeof(lens);
     auto rd = [&](std::vector<uint8_t>& v, uint32_t n) {
         if (!ok || n == 0 || n > 1024 * 1024) { ok = false; return; }
         v.resize(n);
@@ -368,6 +380,7 @@ bool LoadShaderCache(uint64_t hash, ShaderBlobs& out) {
     rd(out.psDown, lens[1]);
     rd(out.psUp, lens[2]);
     rd(out.psComp, lens[3]);
+    rd(out.psDiff, lens[4]);
     CloseHandle(hf);
     return ok;
 }
@@ -378,20 +391,22 @@ void SaveShaderCache(uint64_t hash, const ShaderBlobs& blobs) {
     HANDLE hf = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
     if (hf == INVALID_HANDLE_VALUE) return;
     DWORD wr = 0;
-    uint32_t lens[4] = {
+    uint32_t lens[5] = {
         static_cast<uint32_t>(blobs.vs.size()),
         static_cast<uint32_t>(blobs.psDown.size()),
         static_cast<uint32_t>(blobs.psUp.size()),
         static_cast<uint32_t>(blobs.psComp.size()),
+        static_cast<uint32_t>(blobs.psDiff.size()),
     };
     WriteFile(hf, &kShaderCacheMagic, 4, &wr, nullptr);
     WriteFile(hf, &kShaderCacheVersion, 4, &wr, nullptr);
     WriteFile(hf, &hash, 8, &wr, nullptr);
-    WriteFile(hf, lens, 16, &wr, nullptr);
+    WriteFile(hf, lens, sizeof(lens), &wr, nullptr);
     WriteFile(hf, blobs.vs.data(), lens[0], &wr, nullptr);
     WriteFile(hf, blobs.psDown.data(), lens[1], &wr, nullptr);
     WriteFile(hf, blobs.psUp.data(), lens[2], &wr, nullptr);
     WriteFile(hf, blobs.psComp.data(), lens[3], &wr, nullptr);
+    WriteFile(hf, blobs.psDiff.data(), lens[4], &wr, nullptr);
     CloseHandle(hf);
 }
 
@@ -426,7 +441,8 @@ bool CompileOrLoadShaders(ShaderBlobs& out) {
     bool ok = compile("VSMain", "vs_5_0", out.vs) &&
               compile("PSDownsample", "ps_5_0", out.psDown) &&
               compile("PSUpsample", "ps_5_0", out.psUp) &&
-              compile("PSComposite", "ps_5_0", out.psComp);
+              compile("PSComposite", "ps_5_0", out.psComp) &&
+              compile("PSDiff", "ps_5_0", out.psDiff);
     if (ok) SaveShaderCache(hash, out);
     return ok;
 }
@@ -502,6 +518,7 @@ struct HyperGlassHost::Impl {
     bool dirtyParams = true;
     bool dirtyBounds = true;
     bool forceRender = false;
+    bool prewarm = false;
     std::atomic<bool> stopFlag{false};
     HANDLE wakeEvent = nullptr;
     HANDLE initDoneEvent = nullptr;
@@ -523,6 +540,8 @@ struct HyperGlassHost::Impl {
     ComPtr<ID3D11PixelShader> psDown;
     ComPtr<ID3D11PixelShader> psUp;
     ComPtr<ID3D11PixelShader> psComp;
+    ComPtr<ID3D11PixelShader> psDiff;
+    ComPtr<ID3D11Query> diffQuery;
     ComPtr<ID3D11SamplerState> samp;
     ComPtr<ID3D11Buffer> cb;
 
@@ -530,7 +549,8 @@ struct HyperGlassHost::Impl {
     bool usingWgc = false;
     bool wgcUnsupported = false;
     winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice wgcDevice{nullptr};
-    winrt::Windows::Graphics::Capture::GraphicsCaptureItem wgcItem{nullptr};
+    winrt::Windows::Graphics::Capture::GraphicsCaptureItem wgcItem{nullptr};  // outlives sessions: ~100 ms to create
+    HMONITOR wgcItemMon = nullptr;
     winrt::Windows::Graphics::Capture::Direct3D11CaptureFramePool wgcPool{nullptr};
     winrt::Windows::Graphics::Capture::GraphicsCaptureSession wgcSession{nullptr};
     winrt::event_token wgcFrameToken{};
@@ -552,8 +572,11 @@ struct HyperGlassHost::Impl {
     int height = 0;
     ComPtr<ID3D11Texture2D> captureTex;
     ComPtr<ID3D11ShaderResourceView> captureSrv;
+    ComPtr<ID3D11Texture2D> renderedTex;  // backdrop used by the last Present
+    ComPtr<ID3D11ShaderResourceView> renderedSrv;
+    bool renderedValid = false;           // false = params/bounds changed since, must redraw
 
-    static constexpr int kMipLevels = 4;
+    static constexpr int kMipLevels = 5;
     ComPtr<ID3D11Texture2D> mipTex[kMipLevels];
     ComPtr<ID3D11RenderTargetView> mipRtv[kMipLevels];
     ComPtr<ID3D11ShaderResourceView> mipSrv[kMipLevels];
@@ -570,6 +593,9 @@ struct HyperGlassHost::Impl {
         swapChain.Reset();
         captureSrv.Reset();
         captureTex.Reset();
+        renderedSrv.Reset();
+        renderedTex.Reset();
+        renderedValid = false;
         for (int i = 0; i < kMipLevels; i++) {
             mipSrv[i].Reset();
             mipRtv[i].Reset();
@@ -604,7 +630,6 @@ struct HyperGlassHost::Impl {
             wgcSession = nullptr;
             wgcPool = nullptr;
         }
-        wgcItem = nullptr;
         wgcDevice = nullptr;
         wgcPoolW = wgcPoolH = 0;
         usingWgc = false;
@@ -628,6 +653,8 @@ struct HyperGlassHost::Impl {
         cb.Reset();
         samp.Reset();
         psComp.Reset();
+        psDiff.Reset();
+        diffQuery.Reset();
         psUp.Reset();
         psDown.Reset();
         vs.Reset();
@@ -698,7 +725,8 @@ struct HyperGlassHost::Impl {
         if (FAILED(hr = device->CreateVertexShader(blobs.vs.data(), blobs.vs.size(), nullptr, &vs)) ||
             FAILED(hr = device->CreatePixelShader(blobs.psDown.data(), blobs.psDown.size(), nullptr, &psDown)) ||
             FAILED(hr = device->CreatePixelShader(blobs.psUp.data(), blobs.psUp.size(), nullptr, &psUp)) ||
-            FAILED(hr = device->CreatePixelShader(blobs.psComp.data(), blobs.psComp.size(), nullptr, &psComp))) {
+            FAILED(hr = device->CreatePixelShader(blobs.psComp.data(), blobs.psComp.size(), nullptr, &psComp)) ||
+            FAILED(hr = device->CreatePixelShader(blobs.psDiff.data(), blobs.psDiff.size(), nullptr, &psDiff))) {
             LogHgHrOnce("CreateShader", hr, adapterName.c_str());
             return false;
         }
@@ -710,6 +738,12 @@ struct HyperGlassHost::Impl {
         sd.MaxLOD = D3D11_FLOAT32_MAX;
         if (FAILED(hr = device->CreateSamplerState(&sd, &samp))) {
             LogHgHrOnce("CreateSamplerState", hr, adapterName.c_str());
+            return false;
+        }
+
+        D3D11_QUERY_DESC qd{D3D11_QUERY_OCCLUSION_PREDICATE, 0};
+        if (FAILED(hr = device->CreateQuery(&qd, &diffQuery))) {
+            LogHgHrOnce("CreateQuery", hr, adapterName.c_str());
             return false;
         }
 
@@ -792,7 +826,9 @@ struct HyperGlassHost::Impl {
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         if (FAILED(hr = device->CreateTexture2D(&td, nullptr, &captureTex)) ||
-            FAILED(hr = device->CreateShaderResourceView(captureTex.Get(), nullptr, &captureSrv))) {
+            FAILED(hr = device->CreateShaderResourceView(captureTex.Get(), nullptr, &captureSrv)) ||
+            FAILED(hr = device->CreateTexture2D(&td, nullptr, &renderedTex)) ||
+            FAILED(hr = device->CreateShaderResourceView(renderedTex.Get(), nullptr, &renderedSrv))) {
             LogHgHrOnce("CreateCaptureTex", hr, adapterName.c_str());
             return false;
         }
@@ -827,6 +863,13 @@ struct HyperGlassHost::Impl {
             wgcUnsupported = true;
             return false;
         }
+        const bool cachedItem = wgcItem && wgcItemMon == mon;
+        // A cached item can be stale (display change): try once more with a new one.
+        auto retryFresh = [&]() {
+            ReleaseWgc();
+            wgcItem = nullptr;
+            return cachedItem && TryStartWgcForMonitor(mon, expectedMonRc);
+        };
         try {
             using namespace winrt::Windows::Graphics::Capture;
             using namespace winrt::Windows::Graphics::DirectX;
@@ -845,18 +888,21 @@ struct HyperGlassHost::Impl {
             winrtInsp.Detach();
             if (!wgcDevice) return false;
 
-            auto interop = winrt::get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
-            hr = interop->CreateForMonitor(mon, winrt::guid_of<GraphicsCaptureItem>(), winrt::put_abi(wgcItem));
-            if (FAILED(hr) || !wgcItem) {
-                LogHgHrOnce("WGC_CreateForMonitor", hr, adapterName.c_str(), &expectedMonRc);
-                ReleaseWgc();
-                return false;
+            if (!cachedItem) {
+                wgcItem = nullptr;
+                auto interop = winrt::get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
+                hr = interop->CreateForMonitor(mon, winrt::guid_of<GraphicsCaptureItem>(), winrt::put_abi(wgcItem));
+                if (FAILED(hr) || !wgcItem) {
+                    LogHgHrOnce("WGC_CreateForMonitor", hr, adapterName.c_str(), &expectedMonRc);
+                    ReleaseWgc();
+                    return false;
+                }
+                wgcItemMon = mon;
             }
 
             auto sz = wgcItem.Size();
             if (sz.Width <= 0 || sz.Height <= 0) {
-                ReleaseWgc();
-                return false;
+                return retryFresh();
             }
 
             wgcPool = Direct3D11CaptureFramePool::CreateFreeThreaded(
@@ -922,12 +968,10 @@ struct HyperGlassHost::Impl {
             return true;
         } catch (const winrt::hresult_error& e) {
             LogHgHrOnce("WGC_Exception", static_cast<HRESULT>(e.code()), adapterName.c_str(), &expectedMonRc);
-            ReleaseWgc();
-            return false;
+            return retryFresh();
         } catch (...) {
             LogHgOnce(0x57474303, "WGC_UnknownException");
-            ReleaseWgc();
-            return false;
+            return retryFresh();
         }
     }
 
@@ -1109,6 +1153,43 @@ struct HyperGlassHost::Impl {
         return true;
     }
 
+    // Our own Present marks our rect dirty, so WGC sends a new frame even though we are excluded from
+    // it; redrawing on every frame therefore loops at ~30 fps forever on a still desktop.
+    bool BackdropChanged() {
+        if (!renderedValid) return true;
+        ID3D11ShaderResourceView* srvs[2] = {captureSrv.Get(), renderedSrv.Get()};
+        ID3D11ShaderResourceView* nullSrvs[2] = {nullptr, nullptr};
+        D3D11_VIEWPORT vp{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
+        ctx->OMSetRenderTargets(0, nullptr, nullptr);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->RSSetViewports(1, &vp);
+        ctx->VSSetShader(vs.Get(), nullptr, 0);
+        ctx->PSSetShader(psDiff.Get(), nullptr, 0);
+        ctx->PSSetShaderResources(0, 2, srvs);
+        ctx->Begin(diffQuery.Get());
+        ctx->Draw(3, 0);
+        ctx->End(diffQuery.Get());
+        ctx->PSSetShaderResources(0, 2, nullSrvs);
+        BOOL differs = TRUE;
+        HRESULT hr = S_FALSE;
+        bool woken = false;
+        bool newWork = false;
+        for (int i = 0; i < 20 && !newWork &&
+                        (hr = ctx->GetData(diffQuery.Get(), &differs, sizeof(differs), 0)) == S_FALSE; i++) {
+            // A 1 ms wait lasts ~16 ms in practice: new params (sliding lens) must cut it short.
+            if (woken) {
+                Sleep(1);
+            } else if (WaitForSingleObject(wakeEvent, 1) == WAIT_OBJECT_0) {
+                woken = true;
+                std::lock_guard<std::mutex> lock(mu);
+                newWork = dirtyParams || dirtyBounds || forceRender;
+            }
+        }
+        if (woken) SetEvent(wakeEvent);
+        if (newWork) return false;  // the next loop redraws with this backdrop anyway
+        return hr != S_OK || differs;
+    }
+
     void RenderPass(const HyperGlassParams& p) {
         if (!swapRtv || !captureSrv || !vs || !psDown || !psUp || !psComp) return;
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -1118,7 +1199,9 @@ struct HyperGlassHost::Impl {
         ctx->PSSetConstantBuffers(0, 1, cb.GetAddressOf());
 
         ID3D11ShaderResourceView* nullSrvs[2] = {nullptr, nullptr};
-        const int depth = std::clamp(static_cast<int>(std::lround(1.0f + p.frost * 3.0f)), 1, kMipLevels);
+        // One more level per DPI doubling keeps the same blur radius in DIPs on every monitor.
+        const float dpiScale = std::max(1.0f, GetDpiForWindow(target) / 96.0f);
+        const int depth = std::clamp(static_cast<int>(std::lround(1.0f + p.frost * 3.0f + std::log2(dpiScale))), 1, kMipLevels);
 
         // Downsample pyramid
         ID3D11ShaderResourceView* curSrc = captureSrv.Get();
@@ -1179,6 +1262,7 @@ struct HyperGlassHost::Impl {
         k.lensParams[0] = p.hasLens ? 1.0f : 0.0f;
         k.lensParams[1] = p.lensRadiusPx;
         k.lensParams[2] = p.useClipRect ? 1.0f : 0.0f;
+        k.lensParams[3] = dpiScale;
         k.clipRect[0] = p.clipRectPx.left;
         k.clipRect[1] = p.clipRectPx.top;
         k.clipRect[2] = p.clipRectPx.right;
@@ -1196,6 +1280,8 @@ struct HyperGlassHost::Impl {
         ctx->Draw(3, 0);
         ctx->PSSetShaderResources(0, 2, nullSrvs);
         swapChain->Present(0, 0);
+        ctx->CopyResource(renderedTex.Get(), captureTex.Get());
+        renderedValid = true;
         dcomp->Commit();
     }
 
@@ -1214,15 +1300,34 @@ struct HyperGlassHost::Impl {
         if (initDoneEvent) SetEvent(initDoneEvent);
         if (!initOk) {
             ReleaseAllD3D();
-            return;
+            if (useInlineTarget) return;  // Attach() falls back to the underlay
         }
 
         bool hasRenderedFrozenFrame = false;
+        int frozenRetries = 0;
+        DWORD initBackoffMs = 1000;
+        constexpr int kFrozenMaxRetries = 30;  // 30 x 100 ms: give up after 3 s if capture never delivers
         while (!stopFlag.load(std::memory_order_acquire)) {
+            // GPU reset / driver update, or a failed adapter switch: rebuild instead of staying blank.
+            if (!device || !dcompVisual || FAILED(device->GetDeviceRemovedReason())) {
+                RECT rc{};
+                {
+                    std::lock_guard<std::mutex> lock(mu);
+                    rc = targetRc;
+                    forceRender = true;
+                }
+                if (!InitDeviceForMonitor(MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST))) {
+                    ReleaseAllD3D();
+                    WaitForSingleObject(wakeEvent, initBackoffMs);
+                    initBackoffMs = std::min<DWORD>(initBackoffMs * 2, 30000u);
+                    continue;
+                }
+                initBackoffMs = 1000;
+            }
             HyperGlassParams p;
             GlassCare c;
             RECT sr{};
-            bool dParams = false, dBounds = false, fRender = false;
+            bool dParams = false, dBounds = false, fRender = false, warm = false;
             {
                 std::lock_guard<std::mutex> lock(mu);
                 p = params;
@@ -1231,12 +1336,21 @@ struct HyperGlassHost::Impl {
                 dParams = dirtyParams;
                 dBounds = dirtyBounds;
                 fRender = forceRender;
+                warm = prewarm;
+                prewarm = false;
                 dirtyParams = false;
                 dirtyBounds = false;
                 forceRender = false;
             }
+            if (dParams || dBounds || fRender) renderedValid = false;  // sticky until actually rendered
 
             if (c == GlassCare::Hidden) {
+                // This picture shows again until the first new frame: not with the lens on an old card.
+                if (p.hasLens && usingWgc && hasMirrorFrame && width > 0) {
+                    p.hasLens = false;
+                    RenderPass(p);
+                    renderedValid = false;
+                }
                 ReleaseDuplication();
                 ReleaseMirror();
                 TrimDevice();
@@ -1248,14 +1362,15 @@ struct HyperGlassHost::Impl {
             const bool targetVisible = target && IsWindow(target) && IsWindowVisible(target) &&
                                        !IsIconic(target) && !IsWindowCloaked(target);
             if (!targetVisible) {
+                if (warm) EnsureCaptureForMonitor(MonitorFromRect(&sr, MONITOR_DEFAULTTONEAREST));
                 WaitForSingleObject(wakeEvent, 66u);
                 continue;
             }
 
             const bool wantFrozen = (c == GlassCare::Frozen) || (c == GlassCare::Behind && p.freezeUnfocused);
             if (wantFrozen) {
-                if ((dParams || dBounds || fRender || !hasRenderedFrozenFrame) &&
-                    sr.right > sr.left && sr.bottom > sr.top) {
+                bool frozenPending = !renderedValid || !hasRenderedFrozenFrame;
+                if (frozenPending && sr.right > sr.left && sr.bottom > sr.top) {
                     int w = sr.right - sr.left;
                     int h = sr.bottom - sr.top;
                     if (EnsureSized(w, h)) {
@@ -1264,9 +1379,19 @@ struct HyperGlassHost::Impl {
                         if (UpdateMirror(mon, gotNew) && CropFromMirror(sr)) {
                             RenderPass(p);
                             hasRenderedFrozenFrame = true;
+                            frozenPending = false;
                         }
                     }
                 }
+                // A freshly started WGC/DDA session delivers its first frame asynchronously (FrameArrived
+                // sets wakeEvent): keep it alive until that frame is rendered, else the swap chain is never
+                // presented and the window stays black until it is focused.
+                if (frozenPending && frozenRetries < kFrozenMaxRetries) {
+                    frozenRetries++;
+                    WaitForSingleObject(wakeEvent, 100u);
+                    continue;
+                }
+                frozenRetries = 0;
                 // Shut down WGC/duplication session while unfocused & frozen (0% CPU/GPU + frees dwm.exe memory)
                 ReleaseDuplication();
                 ReleaseMirror();
@@ -1276,6 +1401,7 @@ struct HyperGlassHost::Impl {
             }
 
             hasRenderedFrozenFrame = false;
+            frozenRetries = 0;
 
             // Active Front or un-frozen Behind
             if (sr.right > sr.left && sr.bottom > sr.top) {
@@ -1294,8 +1420,8 @@ struct HyperGlassHost::Impl {
                             } catch (...) {}
                         }
                     }
-                    if (haveMirror && (gotNew || dParams || dBounds || fRender)) {
-                        if (CropFromMirror(sr)) {
+                    if (haveMirror && (gotNew || !renderedValid)) {
+                        if (CropFromMirror(sr) && BackdropChanged()) {
                             RenderPass(p);
                         }
                     }
@@ -1307,6 +1433,7 @@ struct HyperGlassHost::Impl {
         }
 
         ReleaseAllD3D();
+        wgcItem = nullptr;
     }
 
     bool CreateUnderlayHwnd() {
@@ -1339,7 +1466,8 @@ struct HyperGlassHost::Impl {
         initOk = false;
         ResetEvent(initDoneEvent);
         worker = std::thread([this]() { WorkerMain(); });
-        WaitForSingleObject(initDoneEvent, 5000);
+        // Device creation takes ~600 ms: only the inline target needs the result (underlay fallback).
+        if (useInlineTarget) WaitForSingleObject(initDoneEvent, 5000);
     }
 
     void StopWorker() {
@@ -1392,9 +1520,7 @@ bool HyperGlassHost::Attach(HWND targetWnd, bool inlineBehindTopmostDcomp) {
         }
     }
 
-    if (!impl->initOk) {
-        impl->StopWorker();
-        if (impl->underlay && IsWindow(impl->underlay)) DestroyWindow(impl->underlay);
+    if (!impl->worker.joinable()) {
         if (impl->appliedWdaOnTarget.load(std::memory_order_acquire)) {
             SetWindowDisplayAffinity(targetWnd, kWdaNone);
         }
@@ -1414,8 +1540,8 @@ void HyperGlassHost::Detach() {
     if (!m_impl) return;
     HWND target = m_impl->target;
     HWND underlay = m_impl->underlay;
-    bool hadWda = m_impl->appliedWdaOnTarget.load(std::memory_order_acquire);
     m_impl->StopWorker();
+    bool hadWda = m_impl->appliedWdaOnTarget.load(std::memory_order_acquire);  // after join: the worker sets it
     if (underlay && IsWindow(underlay)) {
         DestroyWindow(underlay);
     }
@@ -1511,6 +1637,16 @@ void HyperGlassHost::UpdateBounds() {
     if (boundsChanged && m_impl->wakeEvent) {
         SetEvent(m_impl->wakeEvent);
     }
+}
+
+void HyperGlassHost::Prewarm() {
+    if (!m_impl) return;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mu);
+        m_impl->care = GlassCare::Front;
+        m_impl->prewarm = true;
+    }
+    if (m_impl->wakeEvent) SetEvent(m_impl->wakeEvent);
 }
 
 void HyperGlassHost::RenderNow() {

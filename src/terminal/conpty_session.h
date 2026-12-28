@@ -15,6 +15,7 @@ namespace macterm {
 inline constexpr UINT WM_APP_TERM_DIRTY = WM_APP + 510;
 inline constexpr UINT WM_APP_TERM_TITLE = WM_APP + 511;
 inline constexpr UINT WM_APP_TERM_EXITED = WM_APP + 512;
+inline constexpr UINT WM_APP_TERM_PASTE = WM_APP + 513;  // wp = session, lp = new std::wstring
 
 enum class ShellKind {
     PowerShell5 = 0,
@@ -80,7 +81,9 @@ private:
     void EraseInDisplay(int mode);
     void EraseInLine(int mode);
     void NotifyDirty();
+    void NotifyExited();
 
+    HANDLE m_procWait = nullptr;
     HWND m_notifyWnd = nullptr;
     ShellKind m_shell = ShellKind::PowerShell5;
     void* m_hpc = nullptr;
@@ -126,5 +129,17 @@ private:
 };
 
 std::wstring FindPowerShell7Path();
+
+// Newlines become Enter (a raw CRLF leaves PowerShell at ">>"); ESC is dropped so a
+// clipboard cannot close bracketed paste and run commands.
+inline std::wstring SanitizePaste(std::wstring_view in) {
+    std::wstring out;
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size(); i++) {
+        if (in[i] == L'\x1b' || (in[i] == L'\n' && i > 0 && in[i - 1] == L'\r')) continue;
+        out += in[i] == L'\n' ? L'\r' : in[i];
+    }
+    return out;
+}
 
 }  // namespace macterm

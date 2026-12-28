@@ -21,17 +21,9 @@ namespace {
 
 constexpr PCWSTR kMonitorWndClass = L"MacActivityMonitor_Wnd";
 
-void SyncEditGlassLayer(HWND hEdit, bool fullGlass) {
-    if (!hEdit || !IsWindow(hEdit)) return;
-    LONG_PTR ex = GetWindowLongPtrW(hEdit, GWL_EXSTYLE);
-    if (fullGlass) {
-        if (!(ex & WS_EX_LAYERED)) {
-            SetWindowLongPtrW(hEdit, GWL_EXSTYLE, ex | WS_EX_LAYERED);
-        }
-        SetLayeredWindowAttributes(hEdit, 0, 236, LWA_ALPHA);
-    } else if (ex & WS_EX_LAYERED) {
-        SetWindowLongPtrW(hEdit, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
-    }
+PCWSTR SearchPlaceholder() {
+    return maci18n::Pick(maci18n::GetUiLang(), L"Search process or PID\u2026",
+                         L"Rechercher un processus ou PID\u2026", L"\u641c\u7d22\u8fdb\u7a0b\u6216 PID\u2026");
 }
 constexpr float kTitlebarH = 48.0f;
 constexpr float kFilterBarH = 40.0f;
@@ -366,25 +358,27 @@ void MacMonitorWindow::CreateChildControls() {
         });
     }
 
-    int fontPx = -macui::DipToPx(13.0f, m_dpiScale);
-    m_editFont = CreateFontW(fontPx, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                             CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, macui::kFontUi);
     m_searchEdit = CreateWindowExW(
         0, L"EDIT", L"",
         WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
         0, 0, 100, 20,
         m_hwnd, reinterpret_cast<HMENU>(2003), hInst, nullptr);
-    SendMessageW(m_searchEdit, WM_SETFONT, reinterpret_cast<WPARAM>(m_editFont), TRUE);
-    SendMessageW(m_searchEdit, EM_SETCUEBANNER, TRUE,
-                 reinterpret_cast<LPARAM>(maci18n::Pick(
-                     lang,
-                     L"Search process or PID\u2026",
-                     L"Rechercher un processus ou PID\u2026",
-                     L"\u641c\u7d22\u8fdb\u7a0b\u6216 PID\u2026")));
+    RebuildEditFont();
+    macui::SetSearchCue(m_searchEdit, m_theme.backdropMode == 2, SearchPlaceholder());
+
     SetWindowLongPtrW(m_searchEdit, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     m_origSearchProc = reinterpret_cast<WNDPROC>(
         SetWindowLongPtrW(m_searchEdit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(SearchEditProc)));
+}
+
+void MacMonitorWindow::RebuildEditFont() {
+    HFONT old = m_editFont;
+    int fontPx = -macui::DipToPx(13.0f, m_dpiScale);
+    m_editFont = CreateFontW(fontPx, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                             m_theme.backdropMode == 2 ? ANTIALIASED_QUALITY : CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, macui::kFontUi);
+    SendMessageW(m_searchEdit, WM_SETFONT, reinterpret_cast<WPARAM>(m_editFont), TRUE);
+    if (old) DeleteObject(old);
 }
 
 LRESULT CALLBACK MacMonitorWindow::SearchEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -417,7 +411,7 @@ void MacMonitorWindow::ApplyTheme(const macui::GradientTheme& theme) {
         SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
-    SyncEditGlassLayer(m_searchEdit, m_theme.backdropMode == 2);
+    macui::SyncEditGlassLayer(m_searchEdit, m_theme.backdropMode == 2, macui::GetThemeSurfacePalette(m_theme).surface);
     if (m_hwnd && m_theme.backdropMode == 2) {
         if (m_hyperGlass.Attach(m_hwnd, false)) {
             hyperglass::HyperGlassParams hp{};
@@ -437,6 +431,10 @@ void MacMonitorWindow::ApplyTheme(const macui::GradientTheme& theme) {
     }
     const auto pal = macui::GetThemeSurfacePalette(m_theme);
     macui::SetDarkHeaderThemeColors(pal.header, pal.headerHot, pal.headerSep);
+    if (m_searchEdit) {
+        RebuildEditFont();
+        macui::SetSearchCue(m_searchEdit, m_theme.backdropMode == 2, SearchPlaceholder());
+    }
     if (m_editBgBrush) DeleteObject(m_editBgBrush);
     m_editBgBrush = CreateSolidBrush(pal.surface);
     if (m_searchEdit) InvalidateRect(m_searchEdit, nullptr, TRUE);
@@ -537,7 +535,7 @@ void MacMonitorWindow::UpdateLiquidGlassMargins(bool forceRefresh) {
     m_lastAcrylicEnabled = (m_theme.backdropMode == 1) && m_theme.transparency > 0.005f;
     m_lastBackdropMode = m_theme.backdropMode;
     macui::ApplyMacLiquidGlassBackdrop(m_hwnd, m, m_lastAcrylicEnabled, forceRefresh, isHg);
-    SyncEditGlassLayer(m_searchEdit, isHg);
+    macui::SyncEditGlassLayer(m_searchEdit, isHg, macui::GetThemeSurfacePalette(m_theme).surface);
 }
 
 void MacMonitorWindow::SwitchTab(MonitorTab tab) {
@@ -716,10 +714,20 @@ void MacMonitorWindow::Render(HDC targetDc) {
     // Filter bar & search box inside unified floating rounded card
     if (m_tab == MonitorTab::Processes) {
         D2D1_ROUNDED_RECT sr = D2D1::RoundedRect(m_searchRect, 8.0f, 8.0f);
-        brush->SetColor(surfaceD2D);
+        brush->SetColor(D2D1::ColorF(surfaceD2D.r, surfaceD2D.g, surfaceD2D.b, isHg ? macui::kFieldGlassAlpha : 1.0f));
         m_rt->FillRoundedRectangle(sr, brush.Get());
         brush->SetColor(GetFocus() == m_searchEdit ? accentD2D : macui::D2DColor(0xFFFFFF, 0.065f));
         m_rt->DrawRoundedRectangle(sr, brush.Get(), 1.0f);
+        if (isHg && GetWindowTextLengthW(m_searchEdit) == 0) {
+            RECT er{};
+            GetWindowRect(m_searchEdit, &er);
+            MapWindowPoints(nullptr, m_hwnd, reinterpret_cast<POINT*>(&er), 2);
+            brush->SetColor(macui::kTextSecondaryD2D());
+            const PCWSTR ph = SearchPlaceholder();
+            m_rt->DrawTextW(ph, static_cast<UINT32>(wcslen(ph)), m_fontUi12.Get(),
+                D2D1::RectF(er.left / m_dpiScale, er.top / m_dpiScale, er.right / m_dpiScale, er.bottom / m_dpiScale),
+                brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
 
         brush->SetColor(macui::kTextMutedD2D());
         WCHAR g = L'\uE721';
@@ -1780,12 +1788,8 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
         }
         if (m_searchEdit) {
-            SendMessageW(m_searchEdit, EM_SETCUEBANNER, TRUE,
-                         reinterpret_cast<LPARAM>(maci18n::Pick(
-                             lang,
-                             L"Search process or PID\u2026",
-                             L"Rechercher un processus ou PID\u2026",
-                             L"\u641c\u7d22\u8fdb\u7a0b\u6216 PID\u2026")));
+            macui::SetSearchCue(m_searchEdit, m_theme.backdropMode == 2, SearchPlaceholder());
+
         }
         if (m_procTable) {
             m_procTable->UpdateColumnTitles({
@@ -1810,6 +1814,7 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         Render();
         return 0;
     }
+    if (macui::ForwardToKeyedEdit(m_hwnd, m_searchEdit, msg, wParam, lParam)) return msg == WM_SETCURSOR;
     switch (msg) {
         case WM_NCLBUTTONDBLCLK:
             if (wParam == HTCAPTION) {
@@ -1872,6 +1877,7 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             Render();
             return 0;
         case WM_WINDOWPOSCHANGED:
+            macui::RepaintOnMonitorChange(m_hwnd, m_paintMonitor);
             if (m_hyperGlass.IsAttached()) m_hyperGlass.UpdateBounds();
             break;
         case WM_DPICHANGED: {
@@ -1884,8 +1890,9 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             SetWindowPos(m_hwnd, nullptr, prc->left, prc->top,
                          prc->right - prc->left, prc->bottom - prc->top,
                          SWP_NOZORDER | SWP_NOACTIVATE);
+            RebuildEditFont();
             LayoutChildren();
-            Render();
+            ApplyTheme(m_theme);  // glass corner radius is in px; also repaints
             return 0;
         }
         case WM_SIZE:

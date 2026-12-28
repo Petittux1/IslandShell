@@ -14,7 +14,7 @@ Thanks for your interest in improving **IslandShell**! Contributions of bug fixe
 .\build.ps1 -Target finder
 .\build.ps1 -Target monitor
 
-# Full suite (requires upstream mac-island-dock.wh.cpp v3.4.1 via Windhawk or $env:MAC_ISLAND_SRC)
+# Full suite (requires upstream mac-island-dock.wh.cpp v4.0.0 via Windhawk or $env:MAC_ISLAND_SRC)
 .\build.ps1 -Target all
 ```
 

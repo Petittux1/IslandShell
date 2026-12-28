@@ -162,6 +162,8 @@ std::mutex g_themeMu;
 bool g_themeLoaded = false;
 GradientTheme g_cachedTheme;
 
+GradientTheme ParseThemeText(const std::string& text);
+
 GradientTheme ReadThemeFromDisk() {
     GradientTheme t;
     std::wstring path = GetThemeIniPath(false);
@@ -175,7 +177,11 @@ GradientTheme ReadThemeFromDisk() {
     ReadFile(hFile, buf, sizeof(buf) - 1, &got, nullptr);
     CloseHandle(hFile);
 
-    std::string text(buf, got);
+    return ParseThemeText(std::string(buf, got));
+}
+
+GradientTheme ParseThemeText(const std::string& text) {
+    GradientTheme t;
     size_t pos = 0;
     bool sawBackdropMode = false;
     while (pos < text.size()) {
@@ -238,11 +244,7 @@ GradientTheme ReadThemeFromDisk() {
     return t;
 }
 
-void WriteThemeToDisk(const GradientTheme& t) {
-    std::wstring path = GetThemeIniPath(true);
-    if (path.empty()) return;
-    std::wstring tmp = path + L".tmp";
-
+std::string FormatThemeText(const GradientTheme& t) {
     int btnOrder[3] = {t.windowBtnOrder[0], t.windowBtnOrder[1], t.windowBtnOrder[2]};
     NormalizeWindowBtnOrder(btnOrder);
 
@@ -295,13 +297,22 @@ void WriteThemeToDisk(const GradientTheme& t) {
         t.macosFolderTint ? 1 : 0,
         std::clamp(t.windowBtnStyle, 0, 1),
         btnOrder[0], btnOrder[1], btnOrder[2]);
-    if (len <= 0) return;
+    if (len <= 0) return {};
+    return std::string(buf, static_cast<size_t>(len));
+}
+
+void WriteThemeToDisk(const GradientTheme& t) {
+    std::wstring path = GetThemeIniPath(true);
+    if (path.empty()) return;
+    std::wstring tmp = path + L".tmp";
+    const std::string text = FormatThemeText(t);
+    if (text.empty()) return;
 
     HANDLE hFile = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr,
                                CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hFile == INVALID_HANDLE_VALUE) return;
     DWORD wr = 0;
-    BOOL ok = WriteFile(hFile, buf, static_cast<DWORD>(len), &wr, nullptr);
+    BOOL ok = WriteFile(hFile, text.data(), static_cast<DWORD>(text.size()), &wr, nullptr);
     FlushFileBuffers(hFile);
     CloseHandle(hFile);
     if (ok) {
@@ -1020,6 +1031,9 @@ UINT GetGradientThemeChangedMessage() {
     static UINT msg = RegisterWindowMessageW(L"MacIslandDock_GradientThemeChanged");
     return msg;
 }
+
+GradientTheme ParseGradientTheme(const std::string& text) { return ParseThemeText(text); }
+std::string SerializeGradientTheme(const GradientTheme& theme) { return FormatThemeText(theme); }
 
 GradientTheme LoadGradientTheme() {
     std::lock_guard<std::mutex> lock(g_themeMu);

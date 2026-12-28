@@ -83,6 +83,7 @@ private:
 
     LRESULT OnMessage(UINT msg, WPARAM wParam, LPARAM lParam);
     void CreateChildControls();
+    void RebuildEditFont();
     void LayoutChildren();
     void EnsureD2D();
     void DiscardD2D();
@@ -118,6 +119,7 @@ private:
     std::unique_ptr<macui::D2DTableView> m_startupTable;
     HWND m_searchEdit = nullptr;
     HFONT m_editFont = nullptr;
+    HMONITOR m_paintMonitor = nullptr;
     HBRUSH m_editBgBrush = nullptr;
     WNDPROC m_origSearchProc = nullptr;
 

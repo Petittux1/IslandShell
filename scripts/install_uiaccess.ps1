@@ -91,15 +91,9 @@ function Replace-InstalledFile {
 if (-not $SkipBuild) {
     Write-Host "Building UIAccess shell, launcher, and MacAnimHook.dll..."
     & (Join-Path $root 'build.ps1') -Target shell -OutputName 'MacIslandDock_uiaccess.exe' -UiAccess
-    if (-not (Test-Path (Join-Path $buildDir 'MacFinder.exe'))) {
-        & (Join-Path $root 'build.ps1') -Target finder
-    }
-    if (-not (Test-Path (Join-Path $buildDir 'MacActivityMonitor.exe'))) {
-        & (Join-Path $root 'build.ps1') -Target monitor
-    }
-    if (-not (Test-Path (Join-Path $buildDir 'MacTerminal.exe'))) {
-        & (Join-Path $root 'build.ps1') -Target terminal
-    }
+    & (Join-Path $root 'build.ps1') -Target finder
+    & (Join-Path $root 'build.ps1') -Target monitor
+    & (Join-Path $root 'build.ps1') -Target terminal
 }
 
 $binDir = if (Test-Path (Join-Path $buildDir 'MacIslandDock_uiaccess.exe')) { $buildDir } else { $root }
@@ -108,6 +102,26 @@ $builtLauncher = Join-Path $binDir 'MacIslandLauncher.exe'
 $builtHookDll = Join-Path $binDir 'MacAnimHook.dll'
 if (-not (Test-Path $builtShell)) { throw "Missing $builtShell" }
 if (-not (Test-Path $builtLauncher)) { throw "Missing $builtLauncher" }
+
+# Refuse stale binaries: a *_new.exe left by build.ps1, or (in a source checkout) exes older than the sources.
+foreach ($name in @('MacFinder', 'MacActivityMonitor', 'MacTerminal')) {
+    $base = Join-Path $binDir "$name.exe"
+    $new = Join-Path $binDir "${name}_new.exe"
+    if ((Test-Path $new) -and (Test-Path $base) -and ((Get-Item $new).LastWriteTime -gt (Get-Item $base).LastWriteTime)) {
+        throw "$new is newer than $name.exe. Close $name and rebuild."
+    }
+}
+$srcDir = Join-Path $root 'src'
+if ($binDir -eq $buildDir -and (Test-Path $srcDir)) {
+    $newestSrc = (@(Get-ChildItem $srcDir -Recurse -File) + @(Get-Item (Join-Path $root 'tools\prepare_island_core.py')) |
+        Measure-Object -Property LastWriteTime -Maximum).Maximum
+    foreach ($name in @('MacIslandDock_uiaccess.exe', 'MacIslandLauncher.exe', 'MacAnimHook.dll', 'MacFinder.exe', 'MacActivityMonitor.exe', 'MacTerminal.exe')) {
+        $bin = Join-Path $binDir $name
+        if ((Test-Path $bin) -and (Get-Item $bin).LastWriteTime -lt $newestSrc) {
+            throw "$name is older than the sources. Re-run without -SkipBuild (or run .\build.ps1)."
+        }
+    }
+}
 
 # 1. Create or reuse self-signed code-signing cert in LocalMachine\My
 $now = Get-Date
@@ -189,6 +203,7 @@ try {
     }
 
     # 4. Stop running MacIslandDock / helper processes before replacing Program Files binaries
+    Get-Process MacActivityMonitor -ErrorAction SilentlyContinue | ForEach-Object { if ($_.CloseMainWindow()) { [void]$_.WaitForExit(3000) } }
     foreach ($procName in @('MacFinder', 'MacActivityMonitor', 'MacTerminal', 'MacIslandLauncher')) {
         if (Get-Process -Name $procName -ErrorAction SilentlyContinue) {
             Stop-Process -Name $procName -Force -ErrorAction SilentlyContinue

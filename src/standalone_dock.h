@@ -27,6 +27,8 @@ class StandaloneDock {
     void OnStartKeyPressed();
     bool GetIconScreenRectForHwnd(HWND target, RECT* outRect) const;
     HWND Window() const { return m_hwnd; }
+    void SetShellMode(bool shellMode) { m_shellMode = shellMode; }
+    bool UserQuit() const { return m_userQuit; }  // Quit picked in the Dock menu
 
    private:
     struct DockPin {
@@ -90,6 +92,7 @@ class StandaloneDock {
         bool showTaskManager = false;
         bool showRecycleBin = false;
         bool showTerminal = false;
+        bool showOverMaximized = false;
         int backdropMode = 0;  // 0 = Liquid Glass, 1 = HyperGlass
     };
 
@@ -132,7 +135,11 @@ class StandaloneDock {
     HMONITOR TargetMonitor() const;
     void ApplyMonitorIconSize(HMONITOR mon);
     void ApplyMonitorFrameRate(HMONITOR mon);
-    bool IsFullscreenOnMonitor(HMONITOR mon) const;
+    bool IsFullscreenOnMonitor(HMONITOR mon, bool ignoreMaximized = false) const;
+    void PollFullscreen();
+    void UpdateFullscreenPoll();
+    void PublishPins();
+    void MergeImportedPins();
     void UpdateTriggerWindow();
     void ShowDock(bool bypassFullscreen = false);
     void ScheduleHide();
@@ -194,6 +201,8 @@ class StandaloneDock {
     bool m_mouseInside = false;
     bool m_trackingMouse = false;
     bool m_menuOpen = false;
+    bool m_shellMode = false;
+    bool m_userQuit = false;
     int m_hoverIdx = -1;
     int m_tooltipIdx = -1;
     float m_mouseX = -10000.0f;

@@ -53,6 +53,7 @@ public:
     void SetCare(GlassCare care);
     void UpdateBounds();  // Call on UI thread from WM_WINDOWPOSCHANGED / WM_SIZE / WM_ACTIVATE
     void RenderNow();     // Wakes worker for immediate refresh
+    void Prewarm();       // Leaves Hidden and starts capturing before the target is shown
 
 private:
     struct Impl;

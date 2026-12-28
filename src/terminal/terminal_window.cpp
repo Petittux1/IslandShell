@@ -481,7 +481,7 @@ void MacTerminalWindow::PasteClipboard() {
                     std::wstring text(w);
                     GlobalUnlock(h);
                     if (p->session->BracketedPaste()) p->session->WriteUtf8("\x1b[200~");
-                    p->session->WriteWide(text);
+                    p->session->WriteWide(SanitizePaste(text));
                     if (p->session->BracketedPaste()) p->session->WriteUtf8("\x1b[201~");
                 }
             }
@@ -492,13 +492,15 @@ void MacTerminalWindow::PasteClipboard() {
     // Screenshot / image paste off UI thread -> writes PNG path to PTY
     if (IsClipboardFormatAvailable(CF_BITMAP) || IsClipboardFormatAvailable(CF_DIB)) {
         HWND hwnd = m_hwnd;
+        // The pane may close while encoding: the UI thread looks the session up again.
         ConPtySession* sess = p->session.get();
         std::thread([hwnd, sess]() {
             CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             std::wstring png = SaveClipboardImageToPng(hwnd);
             CoUninitialize();
-            if (!png.empty() && sess && sess->IsAlive()) {
-                sess->WriteWide(L"\"" + png + L"\"");
+            if (!png.empty()) {
+                auto* quoted = new std::wstring(L"\"" + png + L"\"");
+                if (!PostMessageW(hwnd, WM_APP_TERM_PASTE, reinterpret_cast<WPARAM>(sess), reinterpret_cast<LPARAM>(quoted))) delete quoted;
             }
         }).detach();
     }
@@ -513,7 +515,7 @@ void MacTerminalWindow::ShowShellPickerMenu(POINT screenPt) {
     std::vector<macui::GlassMenuItem> items = {
         mk(1, L"PowerShell", true, L'\uE756'),
         mk(2, L"PowerShell 7 (pwsh)", !FindPowerShell7Path().empty(), L'\uE756'),
-        mk(3, L"Command Prompt (CMD)", true, L'\uE756'),
+        mk(3, maci18n::T(L"Command Prompt (CMD)", L"Invite de commandes (CMD)", L"\u547d\u4ee4\u63d0\u793a\u7b26 (CMD)"), true, L'\uE756'),
     };
     int r = macui::ShowMacGlassMenu(m_hwnd, screenPt, items);
     if (r == 1) AddTab(ShellKind::PowerShell5, m_defaultCwd);
@@ -530,13 +532,13 @@ void MacTerminalWindow::ShowSettingsMenu() {
         it.id = id; it.label = lbl; it.checked = chk; it.iconGlyph = glyph;
         return it;
     };
-    macui::GlassMenuItem shMenu{}; shMenu.label = L"Default Shell"; shMenu.iconGlyph = L'\uE756';
+    macui::GlassMenuItem shMenu{}; shMenu.label = maci18n::T(L"Default Shell", L"Shell par d\u00e9faut", L"\u9ed8\u8ba4 Shell"); shMenu.iconGlyph = L'\uE756';
     shMenu.children = {
         mk(10, L"PowerShell", m_settings.defaultShell == ShellKind::PowerShell5),
         mk(11, L"PowerShell 7", m_settings.defaultShell == ShellKind::PowerShell7),
         mk(12, L"CMD", m_settings.defaultShell == ShellKind::Cmd),
     };
-    macui::GlassMenuItem szMenu{}; szMenu.label = L"Font Size"; szMenu.iconGlyph = L'\uE8D2';
+    macui::GlassMenuItem szMenu{}; szMenu.label = maci18n::T(L"Font Size", L"Taille de police", L"\u5b57\u4f53\u5927\u5c0f"); szMenu.iconGlyph = L'\uE8D2';
     szMenu.children = {
         mk(20, L"11 pt", m_settings.fontSize == 11),
         mk(21, L"12 pt", m_settings.fontSize == 12),
@@ -545,20 +547,39 @@ void MacTerminalWindow::ShowSettingsMenu() {
         mk(24, L"16 pt", m_settings.fontSize == 16),
         mk(25, L"18 pt", m_settings.fontSize == 18),
     };
-    macui::GlassMenuItem bgMenu{}; bgMenu.label = L"Backdrop"; bgMenu.iconGlyph = L'\uE790';
+    macui::GlassMenuItem bgMenu{}; bgMenu.label = maci18n::T(L"Backdrop", L"Arri\u00e8re-plan", L"\u80cc\u666f\u6750\u8d28"); bgMenu.iconGlyph = L'\uE790';
     bgMenu.children = {
-        mk(30, L"Opaque", m_theme.backdropMode == 0),
-        mk(31, L"Acrylic", m_theme.backdropMode == 1),
+        mk(30, maci18n::T(L"Opaque", L"Opaque", L"\u4e0d\u900f\u660e"), m_theme.backdropMode == 0),
+        mk(31, maci18n::T(L"Acrylic", L"Acrylique", L"\u4e9a\u514b\u529b"), m_theme.backdropMode == 1),
         mk(32, L"HyperGlass", m_theme.backdropMode == 2),
     };
-    macui::GlassMenuItem cuMenu{}; cuMenu.label = L"Cursor Style"; cuMenu.iconGlyph = L'\uE70F';
+    macui::GlassMenuItem cuMenu{}; cuMenu.label = maci18n::T(L"Cursor Style", L"Style du curseur", L"\u5149\u6807\u6837\u5f0f"); cuMenu.iconGlyph = L'\uE70F';
     cuMenu.children = {
-        mk(40, L"Bar", m_settings.cursorStyle == 0),
-        mk(41, L"Block", m_settings.cursorStyle == 1),
-        mk(42, L"Underline", m_settings.cursorStyle == 2),
+        mk(40, maci18n::T(L"Bar", L"Barre", L"\u7ad6\u7ebf"), m_settings.cursorStyle == 0),
+        mk(41, maci18n::T(L"Block", L"Bloc", L"\u65b9\u5757"), m_settings.cursorStyle == 1),
+        mk(42, maci18n::T(L"Underline", L"Soulign\u00e9", L"\u4e0b\u5212\u7ebf"), m_settings.cursorStyle == 2),
     };
 
     std::vector<macui::GlassMenuItem> items = {shMenu, szMenu, bgMenu, cuMenu};
+    // HyperGlass presets: ids 100+ (10 per setting), values in percent.
+    float* const hgFields[4] = {&m_theme.hgFrost, &m_theme.hgRefraction, &m_theme.hgTint, &m_theme.hgSaturation};
+    static const int kPresets[4][5] = {{0, 25, 45, 65, 90}, {0, 25, 45, 65, 90}, {0, 20, 35, 55, 80}, {80, 100, 118, 140, 170}};
+    std::wstring presetText[4][5];
+    if (m_theme.backdropMode == 2) {
+        const PCWSTR names[4] = {
+            maci18n::T(L"Frost (Blur)", L"Givre (Flou)", L"\u78e8\u7802 (\u6a21\u7cca)"), maci18n::T(L"Refraction", L"R\u00e9fraction", L"\u6298\u5c04"),
+            maci18n::T(L"Tint", L"Teinte", L"\u7740\u8272"), maci18n::T(L"Saturation", L"Saturation", L"\u9971\u548c\u5ea6")};
+        for (int f = 0; f < 4; f++) {
+            macui::GlassMenuItem menu{}; menu.label = names[f]; menu.iconGlyph = L'\uE790';
+            for (int i = 0; i < 5; i++) {
+                presetText[f][i] = std::to_wstring(kPresets[f][i]) + L"%";
+                menu.children.push_back(mk(100 + f * 10 + i, presetText[f][i].c_str(),
+                                           std::lround(*hgFields[f] * 100.0f) == kPresets[f][i]));
+            }
+            items.push_back(menu);
+        }
+        items.push_back(mk(150, maci18n::T(L"Freeze when unfocused", L"Figer hors focus", L"\u5931\u7126\u65f6\u51bb\u7ed3"), m_theme.hgFreezeUnfocused));
+    }
     int cmd = macui::ShowMacGlassMenu(m_hwnd, pt, items);
     if (cmd >= 10 && cmd <= 12) { m_settings.defaultShell = static_cast<ShellKind>(cmd - 10); SaveSettings(); }
     else if (cmd >= 20 && cmd <= 25) {
@@ -570,6 +591,11 @@ void MacTerminalWindow::ShowSettingsMenu() {
     } else if (cmd >= 30 && cmd <= 32) {
         m_theme.backdropMode = cmd - 30;
         m_theme.transparencyEnabled = (m_theme.backdropMode != 0);
+        macui::SaveAndBroadcastGradientTheme(m_theme);
+        ApplyTheme(m_theme);
+    } else if ((cmd >= 100 && cmd < 140) || cmd == 150) {
+        if (cmd == 150) m_theme.hgFreezeUnfocused = !m_theme.hgFreezeUnfocused;
+        else *hgFields[(cmd - 100) / 10] = kPresets[(cmd - 100) / 10][(cmd - 100) % 10] / 100.0f;
         macui::SaveAndBroadcastGradientTheme(m_theme);
         ApplyTheme(m_theme);
     } else if (cmd >= 40 && cmd <= 42) {
@@ -826,7 +852,17 @@ LRESULT MacTerminalWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
             }
             Render();
             return 0;
+        case WM_DPICHANGED: {
+            m_dpiScale = static_cast<float>(HIWORD(wp)) / 96.0f;
+            const auto* prc = reinterpret_cast<const RECT*>(lp);
+            SetWindowPos(m_hwnd, nullptr, prc->left, prc->top, prc->right - prc->left, prc->bottom - prc->top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+            ResizeAllPtys();
+            ApplyTheme(m_theme);  // glass corner radius is in px; also repaints
+            return 0;
+        }
         case WM_WINDOWPOSCHANGED:
+            macui::RepaintOnMonitorChange(m_hwnd, m_paintMonitor);
             if (m_hyperGlass.IsAttached()) m_hyperGlass.UpdateBounds();
             break;
         case WM_SIZE:
@@ -837,7 +873,11 @@ LRESULT MacTerminalWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             if (m_active) SetTimer(m_hwnd, kBlinkTimerId, 530, nullptr);
-            if (m_hyperGlass.IsAttached()) m_hyperGlass.UpdateBounds();
+            if (m_hyperGlass.IsAttached()) {
+                m_hyperGlass.SetCare(m_active ? hyperglass::GlassCare::Front
+                    : (m_theme.hgFreezeUnfocused ? hyperglass::GlassCare::Frozen : hyperglass::GlassCare::Behind));
+                m_hyperGlass.UpdateBounds();
+            }
             ResizeAllPtys();
             Render();
             return 0;
@@ -885,6 +925,16 @@ LRESULT MacTerminalWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
             }
             Render();
             return 0;
+        case WM_APP_TERM_PASTE: {
+            std::unique_ptr<std::wstring> text(reinterpret_cast<std::wstring*>(lp));
+            for (auto& tab : m_tabs) {
+                for (auto& pane : tab.panes) {
+                    ConPtySession* s = pane->session.get();
+                    if (s == reinterpret_cast<ConPtySession*>(wp) && s->IsAlive()) s->WriteWide(*text);
+                }
+            }
+            return 0;
+        }
         case WM_APP_TERM_EXITED: {
             auto* dead = reinterpret_cast<ConPtySession*>(wp);
             for (size_t ti = 0; ti < m_tabs.size(); ti++) {
@@ -1017,12 +1067,12 @@ LRESULT MacTerminalWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
                     return it;
                 };
                 std::vector<macui::GlassMenuItem> items = {
-                    mk(1, L"Copy", L"Ctrl+Shift+C", p && p->hasSel, L'\uE8C8'),
-                    mk(2, L"Paste", L"Ctrl+Shift+V", true, L'\uE77F'),
+                    mk(1, maci18n::T(L"Copy", L"Copier", L"\u590d\u5236"), L"Ctrl+Shift+C", p && p->hasSel, L'\uE8C8'),
+                    mk(2, maci18n::T(L"Paste", L"Coller", L"\u7c98\u8d34"), L"Ctrl+Shift+V", true, L'\uE77F'),
                     {0, L"", L"", true},
-                    mk(3, L"Split Right", L"Ctrl+Shift+D", true, L'\uE8A9'),
-                    mk(4, L"Split Down", L"Ctrl+Shift+E", true, L'\uE8A9'),
-                    mk(5, L"New Tab", L"Ctrl+Shift+T", true, L'\uE710'),
+                    mk(3, maci18n::T(L"Split Right", L"Scinder \u00e0 droite", L"\u5411\u53f3\u5206\u5c4f"), L"Ctrl+Shift+D", true, L'\uE8A9'),
+                    mk(4, maci18n::T(L"Split Down", L"Scinder en bas", L"\u5411\u4e0b\u5206\u5c4f"), L"Ctrl+Shift+E", true, L'\uE8A9'),
+                    mk(5, maci18n::T(L"New Tab", L"Nouvel onglet", L"\u65b0\u5efa\u6807\u7b7e\u9875"), L"Ctrl+Shift+T", true, L'\uE710'),
                 };
                 int cmd = macui::ShowMacGlassMenu(m_hwnd, sp, items);
                 if (cmd == 1) CopySelection();
@@ -1049,6 +1099,9 @@ LRESULT MacTerminalWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
             wchar_t wc = static_cast<wchar_t>(wp);
             if (wc == 3 && p->hasSel) return 0;  // handled as Copy in WM_KEYDOWN
             if (wc == 22) return 0;              // Ctrl+V handled in WM_KEYDOWN
+            // ConPTY reads 0x08 as Ctrl+Backspace (delete word), so swap the two.
+            if (wc == 0x08) wc = 0x7F;
+            else if (wc == 0x7F) wc = 0x08;
             p->scrollOffset = 0;
             p->hasSel = false;
             p->session->WriteUtf8(EncodeCodepointUtf8(static_cast<char32_t>(wc)));
@@ -1077,6 +1130,7 @@ LRESULT MacTerminalWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 return 0;
             }
+            if (msg == WM_SYSKEYDOWN) break;  // DefWindowProc: Alt+F4, Alt+Space, F10
             if (!p || !p->session) return 0;
             switch (wp) {
                 case VK_UP: p->session->WriteUtf8("\x1b[A"); return 0;

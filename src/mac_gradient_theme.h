@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <string>
 
 namespace macui {
 
@@ -57,6 +58,9 @@ uint32_t RgbFromHsv(float hDeg, float s, float v);
 UINT GetGradientThemeChangedMessage();
 
 GradientTheme LoadGradientTheme();
+// The theme as theme_gradient.ini text (unknown keys ignored, values clamped on read).
+GradientTheme ParseGradientTheme(const std::string& text);
+std::string SerializeGradientTheme(const GradientTheme& theme);
 void SaveAndBroadcastGradientTheme(const GradientTheme& theme);
 
 struct ThemeSurfacePalette {

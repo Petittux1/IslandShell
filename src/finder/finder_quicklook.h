@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -71,6 +72,7 @@ private:
     bool EnsureCreated(HWND owner);
     void PositionOverOwner(HWND owner);
     void LayoutChildren();
+    void RebuildMonoFont();
     void EnsureD2D();
     void DiscardD2D();
     void Paint(HDC targetDc = nullptr);
@@ -116,9 +118,13 @@ private:
     std::function<void(int delta)> m_onStepItem;
     std::function<void(const std::wstring& path)> m_onOpenItem;
 
-    std::atomic<uint64_t> m_gen{0};
-    std::mutex m_loadMu;
-    LoadedPayload m_pending;
+    // Shared with the detached loader threads, which can outlive this window.
+    struct LoadShared {
+        std::atomic<uint64_t> gen{0};
+        std::mutex mu;
+        LoadedPayload pending;
+    };
+    std::shared_ptr<LoadShared> m_load = std::make_shared<LoadShared>();
 
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
     Microsoft::WRL::ComPtr<IDWriteFactory> m_dwFactory;

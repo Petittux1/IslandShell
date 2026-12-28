@@ -382,6 +382,11 @@ struct SettingEntry {
 };
 
 constexpr SettingEntry kSettingsCatalog[] = {
+    // --- Built-in apps (a bare MacTerminal.exe target resolves next to our exe) ---
+    {L"MacTerminal", L"MacTerminal (Terminal)", L"MacTerminal \u7ec8\u7aef", true,
+     L"MacTerminal.exe", L"", 0xE756,
+     L"terminal shell console \u7ec8\u7aef"},
+
     // --- Mouse & Input Devices ---
     {L"Mouse settings", L"Param\u00e8tres de la souris", L"\u9f20\u6807\u8bbe\u7f6e", false,
      L"ms-settings:mousetouchpad", L"", 0xE962,
@@ -717,6 +722,16 @@ void FillSettingHit(const SettingEntry& e, maci18n::UiLang lang, WH_SETTING_SEAR
     wcsncpy_s(out.title, title, _TRUNCATE);
     wcsncpy_s(out.subtitle, subtitle, _TRUNCATE);
     wcsncpy_s(out.target, e.target, _TRUNCATE);
+    if (wcscmp(e.target, L"MacTerminal.exe") == 0) {
+        WCHAR mod[MAX_PATH]{};
+        const DWORD n = GetModuleFileNameW(nullptr, mod, ARRAYSIZE(mod));
+        WCHAR* slash = (n && n < ARRAYSIZE(mod)) ? wcsrchr(mod, L'\\') : nullptr;
+        if (slash) {
+            slash[1] = L'\0';
+            const std::wstring full = std::wstring(mod) + e.target;
+            wcsncpy_s(out.target, full.c_str(), _TRUNCATE);
+        }
+    }
     wcsncpy_s(out.args, e.args ? e.args : L"", _TRUNCATE);
     out.glyph = e.glyph;
 }
@@ -835,7 +850,9 @@ BOOL WhShim_FindSettingByKey(PCWSTR settingKey,
     if (!settingKey || !settingKey[0] || !outHit) return FALSE;
     const std::wstring key(settingKey);
     const size_t sep = key.find(L'|');
-    const std::wstring wantTarget = (sep == std::wstring::npos) ? key : key.substr(0, sep);
+    std::wstring wantTarget = (sep == std::wstring::npos) ? key : key.substr(0, sep);
+    // Favorites store the resolved path; the catalog holds the bare name.
+    if (wantTarget.ends_with(L"\\MacTerminal.exe")) wantTarget = L"MacTerminal.exe";
     const std::wstring wantArgs = (sep == std::wstring::npos) ? std::wstring() : key.substr(sep + 1);
     const maci18n::UiLang lang = UiLangFromInt(uiLang);
 

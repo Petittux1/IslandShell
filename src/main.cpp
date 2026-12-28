@@ -13,6 +13,7 @@
 #include "windhawk_shim.h"
 #include "hyper_mouse.h"
 #include "island_core.h"
+#include "launch_as_user.h"
 #include "standalone_dock.h"
 #include "shell_host.h"
 #include "window_animator.h"
@@ -177,6 +178,39 @@ int RunSupervisor(bool noStartup, bool noDock, bool enableLog) {
 ShellHost* g_activeShell = nullptr;
 StandaloneDock* g_activeDock = nullptr;
 
+// Quit from the Dock in Shell mode would leave a bare desktop: bring Explorer back.
+// Explorer only starts as the desktop shell while Winlogon\Shell names it, so
+// the HKCU value is pointed at it for the launch, then put back.
+// It is started with the user's normal token (see launch_as_user.h).
+void RelaunchExplorerShell() {
+    if (FindWindowW(L"Shell_TrayWnd", nullptr)) return;
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon", 0,
+                        nullptr, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS) {
+        return;
+    }
+    BYTE old[2048]{};
+    DWORD size = sizeof(old), type = 0;
+    const LSTATUS had = RegQueryValueExW(key, L"Shell", nullptr, &type, old, &size);
+    if (had != ERROR_SUCCESS && had != ERROR_FILE_NOT_FOUND) {  // unreadable: don't overwrite it
+        RegCloseKey(key);
+        return;
+    }
+    static const wchar_t kExplorer[] = L"explorer.exe";
+    RegSetValueExW(key, L"Shell", 0, REG_SZ, reinterpret_cast<const BYTE*>(kExplorer), sizeof(kExplorer));
+    wchar_t path[MAX_PATH]{};
+    GetWindowsDirectoryW(path, MAX_PATH);
+    wcscat_s(path, L"\\explorer.exe");
+    PROCESS_INFORMATION pi{};
+    if (LaunchAsShellUser(path, 0, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        for (int i = 0; i < 100 && !FindWindowW(L"Shell_TrayWnd", nullptr); i++) Sleep(100);
+    }
+    if (had == ERROR_SUCCESS) RegSetValueExW(key, L"Shell", 0, type, old, size);
+    else RegDeleteValueW(key, L"Shell");
+    RegCloseKey(key);
+}
 void CleanupAtExit() {
     if (g_activeDock) {
         g_activeDock->Stop();
@@ -293,6 +327,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     StandaloneDock dock;
     if (!noDock) {
         g_activeDock = &dock;
+        dock.SetShellMode(shellMode);
         dock.Start();
         shell.SetOnStartKey([&dock]() { dock.OnStartKeyPressed(); });
         GlobalWindowAnimator().SetDockIconProvider(
@@ -318,6 +353,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     }
     shell.Stop();
     g_activeShell = nullptr;
+    // After shell.Stop(): our Shell_TrayWnd must be gone before Explorer looks for one.
+    if (shellMode && dock.UserQuit()) RelaunchExplorerShell();
     StandaloneIslandUninit();
     ResetSharedShellGpu();
 
@@ -325,6 +362,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     WhShim_Shutdown();
     OleUninitialize();
     CloseHandle(hMutex);
+    hypermouse::StopHyperMouseProcess();  // atexit never runs past TerminateProcess
     // Avoid MinGW static libc++abi/libunwind teardown crash in scan_eh_tab on clean exit
     TerminateProcess(GetCurrentProcess(), 0);
     return 0;

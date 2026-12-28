@@ -235,6 +235,7 @@ private:
     // Async icons, grid thumbnails & preview panel
     void ApplyDetailsZoom();
     void EnsureGridImageList();
+    void RebuildEditFont();
     void StartAsyncItemMediaWorker(int paneIdx = -1);
     void ApplyCompletedThumbs();
     bool IsPreviewPaneVisible() const;
@@ -305,6 +306,7 @@ private:
     HWND m_addressEdit = nullptr;
     HWND m_searchEdit = nullptr;
     HFONT m_editFont = nullptr;
+    HMONITOR m_paintMonitor = nullptr;
     HBRUSH m_editBgBrush = nullptr;
     HBRUSH m_canvasBrush = nullptr;
     WNDPROC m_origAddrProc = nullptr;

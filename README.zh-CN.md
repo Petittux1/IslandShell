@@ -42,7 +42,7 @@
 
 既可与原生 Windows 共存运行（`--hide-taskbar`），也可完全替代 `explorer.exe` 作为 `Winlogon\Shell`（`--shell`），**运行时无需依赖 Windhawk**。在提供统一暗色**液态玻璃（Liquid Glass）**桌面、定制访达、活动监视器、GPU 窗口动画与全盘秒搜的同时，**私有内存降低 59%、内核句柄减少 73%**。
 
-> **全局多语言实时联动：** 在**灵动岛设置**中切换语言（**简体中文 / English / Français**），灵动岛、程序坞、桌面、启动台、`MacFinder`、`MacActivityMonitor`、音量 HUD 与 `Win+R` 运行框将全部实时同步更新。
+> **全局多语言实时联动：** 在**灵动岛设置**中切换语言（**简体中文 / English / Français**），灵动岛、程序坞、桌面、启动台、`MacFinder`、`MacActivityMonitor`、`MacTerminal`、音量 HUD 与 `Win+R` 运行框将全部实时同步更新。
 
 **适合谁？** 希望在 Windows 11 上获得仿 macOS 桌面美化、液态玻璃灵动岛、程序坞与更轻量的 `explorer.exe` 资源管理器替代方案的用户——纯原生 **C++23 / Win32 / Direct2D** 实现，拒绝 Electron/WebView2 臃肿占用，运行时无需 Windhawk，随时一键回退原生桌面。
 
@@ -69,6 +69,12 @@
 
 - **📊 MacActivityMonitor（`MacActivityMonitor.exe`）**
   **100% Direct2D 虚拟化进程表**，支持 60–240 Hz 滚动与**中键自动滚屏**，实时 60 秒 CPU（总体 + 分核）/ 内存 / 双显卡（DXGI + PDH）/ 磁盘与网络曲线、一键管理开机启动项、原生 `Taskmgr.exe` 回退入口，并与 MacFinder **实时同步渐变背景、强调色、亚克力透明度及窗口控制按钮**。
+
+- **⌨️ MacTerminal（`MacTerminal.exe`）**
+  原生 ConPTY 终端（PowerShell、PowerShell 7、CMD），支持标签页、分屏、不透明 / 亚克力 / HyperGlass 背景，菜单支持中、英、法文。
+
+- **🧩 其他功能**
+  **HyperGlass** 背景（程序坞、MacFinder、MacActivityMonitor、MacTerminal；可在 MacFinder 设置、灵动岛的程序坞设置及终端齿轮菜单中调节）、可选的 **HyperMouse** 鼠标运动模糊、**Win+方向键 / Win+M** 窗口贴靠（`--shell`）、MacFinder **暂存架**与标签**工作区**，以及活动监视器的**静默后台**（仅在活动监视器打开时对勾选的应用降频）。
 
 - **🎛️ 专业声卡硬件控制与液态玻璃音量 HUD**
   在 `--shell` 模式下原生支持键盘音量滚轮与媒体键，配有平滑非线性曲线的液态玻璃音量弹窗；可选直接映射 USB 声卡 DSP 硬件推子（如 **LEWITT CONNECT 6** — 音箱 / 耳机 1 / 耳机 2 / 内录 1），并在 HUD 与控制中心同时显示 **dB 与百分比**。
@@ -107,9 +113,9 @@
 前往 [**Releases**](https://github.com/Petittux1/IslandShell/releases) 下载最新的 `IslandShell-v*-win64.zip`，**右键 → 全部解压缩**到固定目录（例如 `C:\Tools\IslandShell\`）。压缩包内包含：
 - **`Install-IslandShell.cmd`** 与 **`Restore-Windows.cmd`** *（一键安装 / 一键还原）*
 - `MacIslandDock.exe`、`MacIslandDock_uiaccess.exe`、`MacIslandLauncher.exe`、`MacAnimHook.dll`
-- `MacFinder.exe`、`MacActivityMonitor.exe`
+- `MacFinder.exe`、`MacActivityMonitor.exe`、`MacTerminal.exe`
 - `icons\macos\` *（可选 macOS 浅色与深色图标包）*
-- `scripts\`（`install_uiaccess.ps1`、`toggle_shell.ps1`、`reload_shell.ps1`、`toggle_default_finder.ps1`、`debloat.ps1`）
+- `scripts\`（`install_uiaccess.ps1`、`toggle_shell.ps1`、`reload_shell.ps1`、`toggle_default_finder.ps1`、`debloat.ps1`、`uninstall.ps1`）
 
 ### 2. 选择运行模式
 
@@ -118,7 +124,7 @@
 
 #### 方式 B — 完整 Shell 模式 *（推荐，替换 `explorer.exe` —— 无需敲命令）*
 1. 双击 **`Install-IslandShell.cmd`** 并允许管理员权限。
-   *（自动解除下载文件锁定、创建本地受信任自签名证书、签名并安装**全部 5 个程序文件**及 macOS 图标包至 `$env:ProgramFiles\MacIslandDock\`，写入 `Winlogon\Shell`，并可选将 MacFinder 设为默认文件夹管理器。）*
+   *（自动解除下载文件锁定、创建本地受信任自签名证书、签名并安装**全部 6 个程序文件**及 macOS 图标包至 `$env:ProgramFiles\MacIslandDock\`，写入 `Winlogon\Shell`，并可选将 MacFinder 设为默认文件夹管理器。）*
 2. 按提示**注销并重新登录** *（或重启）*，以便彻底替换 `explorer.exe`。
 
 > **首次进入 `--shell` 模式提示：**
@@ -128,6 +134,8 @@
 ### 3. 恢复原生 Windows / 紧急救援
 - **常规恢复：** 双击 **`Restore-Windows.cmd`**，然后注销并重新登录。
 - **紧急救援：** 按 **`Ctrl + Shift + Esc`** → **文件 → 运行新任务** → 输入 **`explorer.exe`**。此外内置看门狗：若 60 秒内连续崩溃 5 次，将自动拉起 `explorer.exe` 并把日志写入 `%LOCALAPPDATA%\MacIslandDock\crash.log`。
+- 在 `--shell` 模式下**从程序坞菜单退出**，会为当前会话重新启动 Explorer。
+- **完全卸载**（程序、设置、证书、开机启动项、默认文件夹处理程序）：先用 `.\scripts\uninstall.ps1 -DryRun` 预览，再在管理员 PowerShell 中运行 `.\scripts\uninstall.ps1` 并输入 `UNINSTALL`。
 
 <details>
 <summary><b>⚙️ 可选 PowerShell 命令（自启、精简、CLI 安装）</b></summary>
@@ -163,6 +171,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Undo
 ```
 
 </details>
+
+---
+
+## 设置、备份与分享
+
+在灵动岛设置的**备份**中：*导出* / *导入* 保存灵动岛自身的备份。**分享** 将灵动岛与程序坞设置、主题和固定应用保存为一个可发给他人的文件；屏幕、图标/声音/壁纸文件、个人路径及带参数的固定项不包含在内。*导入* 两种文件均可；导入分享文件前，当前设置会保存到 `%LOCALAPPDATA%\MacIslandDock\before-import-<date>.txt`。**重置程序坞设置** 会重置全部程序坞选项，且仅限程序坞。
 
 ---
 
@@ -213,18 +227,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Undo
 1. **Windows 11 (x64)**
 2. **Clang 20+（`x86_64-w64-mingw32`）** — 默认使用 Windhawk 自带的 `C:\Program Files\Windhawk\Compiler\bin\clang++.exe`（可通过 `-ClangPath` 或 `$env:CLANG_PATH` 覆盖）。
 3. **Python 3.10+** — 用于补丁上游源码及嵌入 `src/app.manifest`。
-4. **上游 `mac-island-dock.wh.cpp` (v4.0.0)** *（仅构建 `-Target shell` 或 `all` 时需要）* — 可通过 [Windhawk](https://windhawk.net) 安装（如在自定义路径请设置 `$env:MAC_ISLAND_SRC`）。`MacFinder` 与 `MacActivityMonitor` 无需上游文件即可独立编译。
+4. **上游 `mac-island-dock.wh.cpp` (v4.0.0)** *（仅构建 `-Target shell` 或 `all` 时需要）* — 可通过 [Windhawk](https://windhawk.net) 安装（如在自定义路径请设置 `$env:MAC_ISLAND_SRC`）。`MacFinder`、`MacActivityMonitor` 与 `MacTerminal` 无需任何外部文件即可独立编译。
 
 ```powershell
-# 构建全部组件（shell、launcher、MacAnimHook.dll、finder、monitor）
+# 编译全部组件（shell、launcher、MacAnimHook.dll、finder、monitor、terminal）
 .\build.ps1 -Target all
 
 # 构建 UIAccess 外壳 + 启动器 + MacAnimHook.dll
 .\build.ps1 -Target shell -OutputName 'MacIslandDock_uiaccess.exe' -UiAccess
 
-# 单独构建 MacFinder 或 MacActivityMonitor
+# 仅单独编译 MacFinder、MacActivityMonitor 或 MacTerminal
 .\build.ps1 -Target finder
 .\build.ps1 -Target monitor
+.\build.ps1 -Target terminal
 
 # 将签名后的 UIAccess 版本部署到 $env:ProgramFiles\MacIslandDock\
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild

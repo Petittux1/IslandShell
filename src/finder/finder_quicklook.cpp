@@ -254,7 +254,7 @@ std::wstring FormatDuration(ULONGLONG ticks100ns) {
 }  // namespace
 
 QuickLookWindow::~QuickLookWindow() {
-    m_gen.fetch_add(1, std::memory_order_release);
+    m_load->gen.fetch_add(1, std::memory_order_release);
     DiscardD2D();
     if (m_hwnd && IsWindow(m_hwnd)) {
         DestroyWindow(m_hwnd);
@@ -269,7 +269,7 @@ bool QuickLookWindow::IsVisible() const {
 }
 
 void QuickLookWindow::Hide() {
-    m_gen.fetch_add(1, std::memory_order_release);
+    m_load->gen.fetch_add(1, std::memory_order_release);
     if (m_hwnd && IsWindow(m_hwnd)) {
         ShowWindow(m_hwnd, SW_HIDE);
     }
@@ -291,6 +291,16 @@ void QuickLookWindow::PositionOverOwner(HWND owner) {
     }
     int workW = mi.rcWork.right - mi.rcWork.left;
     int workH = mi.rcWork.bottom - mi.rcWork.top;
+    // Move to the owner's monitor first, so the size below uses that screen's scale.
+    RECT cur{};
+    GetWindowRect(m_hwnd, &cur);
+    SetWindowPos(m_hwnd, nullptr, mi.rcWork.left + (workW - (cur.right - cur.left)) / 2,
+                 mi.rcWork.top + (workH - (cur.bottom - cur.top)) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    const float scale = macui::GetWindowDpiScale(m_hwnd);
+    if (scale != m_dpiScale) {
+        m_dpiScale = scale;
+        RebuildMonoFont();
+    }
     int w = std::clamp(static_cast<int>(workW * 0.56), macui::DipToPx(560.0f, m_dpiScale), macui::DipToPx(980.0f, m_dpiScale));
     int h = std::clamp(static_cast<int>(workH * 0.64), macui::DipToPx(420.0f, m_dpiScale), macui::DipToPx(720.0f, m_dpiScale));
     int x = prc.left + ((prc.right - prc.left) - w) / 2;
@@ -329,19 +339,13 @@ bool QuickLookWindow::EnsureCreated(HWND owner) {
     DwmSetWindowAttribute(m_hwnd, static_cast<DWMWINDOWATTRIBUTE>(34), &rim, sizeof(rim));
 
     if (!m_textBgBrush) m_textBgBrush = CreateSolidBrush(RGB(18, 21, 28));
-    if (!m_monoFont) {
-        int px = -macui::DipToPx(12.5f, m_dpiScale);
-        m_monoFont = CreateFontW(px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                 CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
-    }
 
     m_textEdit = CreateWindowExW(
         0, L"EDIT", L"",
         WS_CHILD | WS_VSCROLL | WS_HSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL,
         0, 0, 100, 100, m_hwnd, reinterpret_cast<HMENU>(2001), hInst, nullptr);
     if (m_textEdit) {
-        SendMessageW(m_textEdit, WM_SETFONT, reinterpret_cast<WPARAM>(m_monoFont), TRUE);
+        RebuildMonoFont();
         SendMessageW(m_textEdit, EM_SETLIMITTEXT, 0, 0);
         SetWindowSubclass(m_textEdit, TextEditSubclassProc, 0x514C4B31, reinterpret_cast<DWORD_PTR>(this));
     }
@@ -380,7 +384,7 @@ void QuickLookWindow::UpdateItem(const FinderItem& item) {
 }
 
 void QuickLookWindow::StartLoadForItem(const FinderItem& item, uint32_t pdfPage) {
-    const uint64_t myGen = m_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
+    const uint64_t myGen = m_load->gen.fetch_add(1, std::memory_order_acq_rel) + 1;
     m_currentPath = item.fullPath;
     m_currentItem = item;
     m_title = item.name;
@@ -399,7 +403,7 @@ void QuickLookWindow::StartLoadForItem(const FinderItem& item, uint32_t pdfPage)
 
     HWND notify = m_hwnd;
     FinderItem copy = item;
-    std::thread([this, myGen, notify, copy, pdfPage]() {
+    std::thread([load = m_load, myGen, notify, copy, pdfPage]() {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         LoadedPayload pay;
         pay.gen = myGen;
@@ -527,10 +531,10 @@ void QuickLookWindow::StartLoadForItem(const FinderItem& item, uint32_t pdfPage)
         }
 
         CoUninitialize();
-        if (m_gen.load(std::memory_order_acquire) != myGen) return;
+        if (load->gen.load(std::memory_order_acquire) != myGen) return;
         {
-            std::lock_guard<std::mutex> lock(m_loadMu);
-            m_pending = std::move(pay);
+            std::lock_guard<std::mutex> lock(load->mu);
+            load->pending = std::move(pay);
         }
         if (IsWindow(notify)) PostMessageW(notify, WM_APP_QL_READY, 0, 0);
     }).detach();
@@ -548,10 +552,10 @@ void QuickLookWindow::StepPdfPage(int delta) {
 void QuickLookWindow::ApplyLoadedPayload() {
     LoadedPayload pay;
     {
-        std::lock_guard<std::mutex> lock(m_loadMu);
-        pay = std::move(m_pending);
+        std::lock_guard<std::mutex> lock(m_load->mu);
+        pay = std::move(m_load->pending);
     }
-    if (pay.gen != m_gen.load(std::memory_order_acquire)) return;
+    if (pay.gen != m_load->gen.load(std::memory_order_acquire)) return;
 
     m_kind = pay.kind;
     m_subtitle = std::move(pay.subtitle);
@@ -628,6 +632,15 @@ void QuickLookWindow::DiscardD2D() {
     m_fontMeta.Reset();
     m_dwFactory.Reset();
     m_d2dFactory.Reset();
+}
+
+void QuickLookWindow::RebuildMonoFont() {
+    HFONT old = m_monoFont;
+    m_monoFont = CreateFontW(-macui::DipToPx(12.5f, m_dpiScale), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                             CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+    if (m_textEdit) SendMessageW(m_textEdit, WM_SETFONT, reinterpret_cast<WPARAM>(m_monoFont), TRUE);
+    if (old) DeleteObject(old);
 }
 
 void QuickLookWindow::LayoutChildren() {
@@ -874,6 +887,16 @@ LRESULT QuickLookWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 return HTCAPTION;
             }
             return HTCLIENT;
+        }
+        case WM_DPICHANGED: {
+            m_dpiScale = static_cast<float>(HIWORD(wParam)) / 96.0f;
+            RebuildMonoFont();
+            const auto* prc = reinterpret_cast<const RECT*>(lParam);
+            SetWindowPos(m_hwnd, nullptr, prc->left, prc->top, prc->right - prc->left, prc->bottom - prc->top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+            LayoutChildren();
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return 0;
         }
         case WM_SIZE:
             LayoutChildren();
