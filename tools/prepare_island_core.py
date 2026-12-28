@@ -6359,6 +6359,9 @@ text = replace_exact(
     f"        TellExplorerProgress();{nl}"
     f"    }}",
     f"    const bool slowTick = ((m_slowTick++ % 5) == 0);{nl}"
+    f"    if (m_main && (m_slowTick % 60) == 0) {{{nl}"
+    f"        TrimSharedShellGpu();{nl}"
+    f"    }}{nl}"
     f"    // (The line's time to fade, see islandLineFade: the frames start it.){nl}"
     f"    if (m_lineFade > 0 && LineFadeDue(NowSeconds())) {{{nl}"
     f"        StartAnimating();{nl}"
@@ -6542,14 +6545,22 @@ text = replace_exact(
     f"        return true;{nl}"
     f"    }}{nl}"
     f"    void ReleaseIslandGpuSurface(bool destroyTarget = false) {{{nl}"
+    f"        if (g_panelGpu && g_panelGpu->d2dCtx) {{{nl}"
+    f"            g_panelGpu->d2dCtx->SetTarget(nullptr);{nl}"
+    f"        }}{nl}"
     f"        m_gpuTargetBitmap = nullptr;{nl}"
     f"        m_gpuSwapChain = nullptr;{nl}"
     f"        m_gpuSwapW = m_gpuSwapH = 0;{nl}"
     f"        m_gpuPlaced = false;{nl}"
     f"        m_gpuVisible = false;{nl}"
+    f"        if (m_gpuVisual) m_gpuVisual->SetContent(nullptr);{nl}"
     f"        if (destroyTarget) {{{nl}"
+    f"            if (m_gpuDcompTarget) m_gpuDcompTarget->SetRoot(nullptr);{nl}"
     f"            m_gpuVisual = nullptr;{nl}"
     f"            m_gpuDcompTarget = nullptr;{nl}"
+    f"        }}{nl}"
+    f"        if (g_panelGpu && g_panelGpu->dcompDevice) {{{nl}"
+    f"            g_panelGpu->dcompDevice->Commit();{nl}"
     f"        }}{nl}"
     f"    }}{nl}"
     f"    bool EnsureBannerGpuSurface(SIZE size) {{{nl}"
@@ -6606,13 +6617,21 @@ text = replace_exact(
     f"        return true;{nl}"
     f"    }}{nl}"
     f"    void ReleaseBannerGpuSurface(bool destroyTarget = false) {{{nl}"
+    f"        if (g_panelGpu && g_panelGpu->d2dCtx) {{{nl}"
+    f"            g_panelGpu->d2dCtx->SetTarget(nullptr);{nl}"
+    f"        }}{nl}"
     f"        m_bannerGpuBitmap = nullptr;{nl}"
     f"        m_bannerGpuSwapChain = nullptr;{nl}"
     f"        m_bannerGpuW = m_bannerGpuH = 0;{nl}"
     f"        m_bannerGpuPlaced = false;{nl}"
+    f"        if (m_bannerGpuVisual) m_bannerGpuVisual->SetContent(nullptr);{nl}"
     f"        if (destroyTarget) {{{nl}"
+    f"            if (m_bannerGpuDcompTarget) m_bannerGpuDcompTarget->SetRoot(nullptr);{nl}"
     f"            m_bannerGpuVisual = nullptr;{nl}"
     f"            m_bannerGpuDcompTarget = nullptr;{nl}"
+    f"        }}{nl}"
+    f"        if (g_panelGpu && g_panelGpu->dcompDevice) {{{nl}"
+    f"            g_panelGpu->dcompDevice->Commit();{nl}"
     f"        }}{nl}"
     f"    }}{nl}"
     f"    winrt::com_ptr<IDWriteTextFormat> m_iconFormat;",
@@ -7146,6 +7165,17 @@ text = replace_exact(
 idx = text.find(marker)
 assert idx != -1, "Could not find Windhawk tool-mod launcher block"
 text = text[:idx] + standalone_tail
+
+# Phase 1: Cap TrayIconBitmap cache to prevent unbounded GPU bitmap accumulation
+text = replace_exact(
+    text,
+    f"    cache.push_back({{icon.key, icon.serial, bitmap}});{nl}"
+    f"    return bitmap.get();",
+    f"    cache.push_back({{icon.key, icon.serial, bitmap}});{nl}"
+    f"    while (cache.size() > 64) cache.erase(cache.begin());{nl}"
+    f"    return bitmap.get();",
+    "P1_CapTrayBitmapCache"
+)
 
 with open(DST, "w", encoding="utf-8") as f:
     f.write(text)

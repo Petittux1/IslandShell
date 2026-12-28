@@ -1,6 +1,7 @@
 #include "shared_shell_gpu.h"
 
 #include <d3d10.h>
+#include <dxgi1_3.h>
 #include <mutex>
 
 using Microsoft::WRL::ComPtr;
@@ -117,6 +118,15 @@ bool AcquireSharedShellGpu(SharedShellGpuHandles& out) {
 void ResetSharedShellGpu() {
     std::lock_guard<std::mutex> lock(g_gpuMutex);
     ReleaseLocked();
+}
+
+void TrimSharedShellGpu() {
+    std::lock_guard<std::mutex> lock(g_gpuMutex);
+    if (!g_gpu.dxgiDevice) return;
+    ComPtr<IDXGIDevice3> dxgi3;
+    if (SUCCEEDED(g_gpu.dxgiDevice.As(&dxgi3)) && dxgi3) {
+        dxgi3->Trim();
+    }
 }
 
 uint32_t SharedShellGpuGeneration() {

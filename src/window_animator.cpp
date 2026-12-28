@@ -6,6 +6,7 @@
 #include <dcomp.h>
 #include <dwmapi.h>
 #include <dxgi1_2.h>
+#include <dxgi1_3.h>
 #include <shlobj.h>
 #include <wrl/client.h>
 
@@ -116,7 +117,9 @@ constexpr int kAnimKindRestoreGlide3D = 11;
 constexpr UINT WM_MACANIM_SCHED_IDLE_RELEASE = WM_APP + 313;
 constexpr UINT WM_MACANIM_CANCEL_IDLE_RELEASE = WM_APP + 314;
 constexpr UINT_PTR kGpuIdleReleaseTimerId = 9102;
-constexpr UINT kGpuIdleReleaseMs = 15000;
+constexpr UINT_PTR kGpuIdleTrimTimerId = 9103;
+constexpr UINT kGpuIdleTrimMs = 5000;
+constexpr UINT kGpuIdleReleaseMs = 180000;
 
 constexpr int kGenieRows = 48;            // Silky C² curvature on 2K/4K displays
 constexpr size_t kCloseCacheCapacity = 3; // Trims ~75 MB vs 8 uncompressed BGRA snapshots
@@ -925,6 +928,16 @@ struct SharedGpuContext {
     ComPtr<ID3D11Buffer> cb;
 
     void ReleaseLocked() {
+        if (ctx) {
+            ctx->ClearState();
+            ctx->Flush();
+        }
+        if (dxgiDevice) {
+            ComPtr<IDXGIDevice3> dxgi3;
+            if (SUCCEEDED(dxgiDevice.As(&dxgi3)) && dxgi3) {
+                dxgi3->Trim();
+            }
+        }
         cb.Reset();
         quadIb.Reset();
         quadVb.Reset();
@@ -952,6 +965,20 @@ struct SharedGpuContext {
     void Release() {
         std::lock_guard<std::mutex> lock(mtx);
         ReleaseLocked();
+    }
+
+    void Trim() {
+        std::lock_guard<std::mutex> lock(mtx);
+        if (ctx) {
+            ctx->ClearState();
+            ctx->Flush();
+        }
+        if (dxgiDevice) {
+            ComPtr<IDXGIDevice3> dxgi3;
+            if (SUCCEEDED(dxgiDevice.As(&dxgi3)) && dxgi3) {
+                dxgi3->Trim();
+            }
+        }
     }
 
     bool EnsureLocked() {
@@ -1776,11 +1803,20 @@ LRESULT CALLBACK WindowAnimator::IpcWndProc(HWND hWnd, UINT msg, WPARAM wParam, 
             return 0;
         }
         if (msg == WM_MACANIM_CANCEL_IDLE_RELEASE) {
+            KillTimer(hWnd, kGpuIdleTrimTimerId);
             KillTimer(hWnd, kGpuIdleReleaseTimerId);
             return 0;
         }
         if (msg == WM_MACANIM_SCHED_IDLE_RELEASE) {
+            SetTimer(hWnd, kGpuIdleTrimTimerId, kGpuIdleTrimMs, nullptr);
             SetTimer(hWnd, kGpuIdleReleaseTimerId, kGpuIdleReleaseMs, nullptr);
+            return 0;
+        }
+        if (msg == WM_TIMER && wParam == kGpuIdleTrimTimerId) {
+            KillTimer(hWnd, kGpuIdleTrimTimerId);
+            if (self->m_activeThreads.load(std::memory_order_acquire) == 0) {
+                SharedGpu().Trim();
+            }
             return 0;
         }
         if (msg == WM_TIMER && wParam == kGpuIdleReleaseTimerId) {
@@ -2391,6 +2427,31 @@ void WindowAnimator::NotifyDockMinimize(HWND hWnd) {
     }
 }
 
+static void CleanupAnimResources(SharedGpuContext& gpu,
+                                 ComPtr<IDCompositionTarget>& dcompTarget,
+                                 ComPtr<IDCompositionVisual>& dcompVisual,
+                                 ComPtr<IDXGISwapChain1>& swapChain,
+                                 ComPtr<ID3D11RenderTargetView>& rtv,
+                                 ComPtr<ID3D11Texture2D>& backBuf,
+                                 ComPtr<ID3D11ShaderResourceView>& srv,
+                                 ComPtr<ID3D11Texture2D>& srcTex) {
+    std::lock_guard<std::mutex> lock(gpu.mtx);
+    if (dcompVisual) dcompVisual->SetContent(nullptr);
+    if (dcompTarget) dcompTarget->SetRoot(nullptr);
+    if (gpu.dcomp) gpu.dcomp->Commit();
+    if (gpu.ctx) {
+        gpu.ctx->ClearState();
+        gpu.ctx->Flush();
+    }
+    rtv.Reset();
+    backBuf.Reset();
+    swapChain.Reset();
+    srv.Reset();
+    srcTex.Reset();
+    dcompVisual.Reset();
+    dcompTarget.Reset();
+}
+
 void WindowAnimator::NotifyDockRestore(HWND hWnd) {
     const MinAnimStyle style = CurrentMinStyle();
     if (!m_enabled.load(std::memory_order_acquire) ||
@@ -2609,6 +2670,7 @@ void WindowAnimator::SpawnGpuRectAnim(HWND hWnd, int kind, const RECT& targetRec
         }
 
         if (!gpuOk) {
+            CleanupAnimResources(gpu, dcompTarget, dcompVisual, swapChain, rtv, backBuf, srv, srcTex);
             DestroyWindow(hGhost);
             return;
         }
@@ -2819,8 +2881,10 @@ void WindowAnimator::SpawnGpuRectAnim(HWND hWnd, int kind, const RECT& targetRec
             guard.restored = true;
             DwmFlush();
             StoreCloseSnapshot(std::move(snap));
+            CleanupAnimResources(gpu, dcompTarget, dcompVisual, swapChain, rtv, backBuf, srv, srcTex);
             DestroyWindow(hGhost);
         } else {
+            CleanupAnimResources(gpu, dcompTarget, dcompVisual, swapChain, rtv, backBuf, srv, srcTex);
             DestroyWindow(hGhost);
             guard.ReleaseOpenCount();
             RestoreWindowAfterAnim(hWnd);
@@ -2989,6 +3053,7 @@ void WindowAnimator::SpawnGenieAnim(HWND hWnd, bool minimize, const RECT& iconRe
         }
 
         if (!gpuOk) {
+            CleanupAnimResources(gpu, dcompTarget, dcompVisual, swapChain, rtv, backBuf, srv, srcTex);
             DestroyWindow(hGhost);
             return;
         }
@@ -3114,8 +3179,10 @@ void WindowAnimator::SpawnGenieAnim(HWND hWnd, bool minimize, const RECT& iconRe
             guard.restored = true;
             DwmFlush();
             StoreCloseSnapshot(std::move(snap));
+            CleanupAnimResources(gpu, dcompTarget, dcompVisual, swapChain, rtv, backBuf, srv, srcTex);
             DestroyWindow(hGhost);
         } else {
+            CleanupAnimResources(gpu, dcompTarget, dcompVisual, swapChain, rtv, backBuf, srv, srcTex);
             DestroyWindow(hGhost);
             guard.ReleaseOpenCount();
             RestoreWindowAfterAnim(hWnd);
@@ -3257,6 +3324,7 @@ void WindowAnimator::SpawnFoldAnim(HWND hWnd, bool minimize, const RECT& iconRec
         }
 
         if (!gpuOk) {
+            CleanupAnimResources(gpu, dcompTarget, dcompVisual, swapChain, rtv, backBuf, srv, srcTex);
             DestroyWindow(hGhost);
             return;
         }
@@ -3374,8 +3442,10 @@ void WindowAnimator::SpawnFoldAnim(HWND hWnd, bool minimize, const RECT& iconRec
             guard.restored = true;
             DwmFlush();
             StoreCloseSnapshot(std::move(snap));
+            CleanupAnimResources(gpu, dcompTarget, dcompVisual, swapChain, rtv, backBuf, srv, srcTex);
             DestroyWindow(hGhost);
         } else {
+            CleanupAnimResources(gpu, dcompTarget, dcompVisual, swapChain, rtv, backBuf, srv, srcTex);
             DestroyWindow(hGhost);
             RestoreWindowAfterAnim(hWnd);
             guard.restored = true;
@@ -3396,7 +3466,13 @@ void WindowAnimator::SpawnCloseGpuAnim(Snapshot&& snap, CloseAnimStyle style, in
             std::shared_ptr<CloseReadySignal> sig;
             ~Guard() {
                 if (sig) sig->Signal();
-                self->m_activeThreads.fetch_sub(1, std::memory_order_acq_rel);
+                if (self->m_activeThreads.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                    if (!self->m_enabled.load(std::memory_order_acquire)) {
+                        SharedGpu().Release();
+                    } else if (self->m_ipcHwnd && IsWindow(self->m_ipcHwnd)) {
+                        PostMessageW(self->m_ipcHwnd, WM_MACANIM_SCHED_IDLE_RELEASE, 0, 0);
+                    }
+                }
             }
         } guard{this, ready};
 
@@ -3495,6 +3571,7 @@ void WindowAnimator::SpawnCloseGpuAnim(Snapshot&& snap, CloseAnimStyle style, in
         }
 
         if (!gpuOk) {
+            CleanupAnimResources(gpu, dcompTarget, dcompVisual, swapChain, rtv, backBuf, srv, srcTex);
             DestroyWindow(hGhost);
             return;
         }
@@ -3617,6 +3694,7 @@ void WindowAnimator::SpawnCloseGpuAnim(Snapshot&& snap, CloseAnimStyle style, in
             renderClose(t);
             WaitNextAnimFrame(targetFps, lastRenderSec, startSec, totalSec);
         }
+        CleanupAnimResources(gpu, dcompTarget, dcompVisual, swapChain, rtv, backBuf, srv, srcTex);
         DestroyWindow(hGhost);
     }).detach();
 }

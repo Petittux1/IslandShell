@@ -27,4 +27,5 @@ struct SharedShellGpuHandles {
 // so raw D3D11 shader/pipeline state never corrupts Direct2D's cached state.
 bool AcquireSharedShellGpu(SharedShellGpuHandles& out);
 void ResetSharedShellGpu();
+void TrimSharedShellGpu();
 uint32_t SharedShellGpuGeneration();

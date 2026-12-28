@@ -1333,8 +1333,15 @@ bool CreateZipNative(const std::vector<std::wstring>& paths,
         return false;
     }
 
-    if (!MoveFileExW(ToLongWinPath(tmpPath).c_str(), ToLongWinPath(zipPath).c_str(),
-                     MOVEFILE_REPLACE_EXISTING)) {
+    if (GetFileAttributesW(ToLongWinPath(zipPath).c_str()) != INVALID_FILE_ATTRIBUTES) {
+        DeleteFileW(ToLongWinPath(tmpPath).c_str());
+        outErr = maci18n::T(L"An archive with that name already exists.",
+                            L"Une archive portant ce nom existe d\u00e9j\u00e0.",
+                            L"\u5df2\u5b58\u5728\u540c\u540d\u538b\u7f29\u5305\u3002");
+        return false;
+    }
+
+    if (!MoveFileExW(ToLongWinPath(tmpPath).c_str(), ToLongWinPath(zipPath).c_str(), 0)) {
         DeleteFileW(ToLongWinPath(tmpPath).c_str());
         outErr = maci18n::T(L"Could not finalize ZIP file.",
                             L"Impossible de finaliser le fichier ZIP.",
@@ -2472,6 +2479,7 @@ bool CompressToArchive(HWND owner,
 
         std::wstring archPath;
         if (!GetUniquePath(dir, baseName, ext, archPath)) return false;
+        const bool existedBefore = (GetFileAttributesW(ToLongWinPath(archPath).c_str()) != INVALID_FILE_ATTRIBUTES);
 
         std::wstring args = isGuiWinRar
             ? (L"a -ep1 -r -ibck " + QuoteArg(archPath))
@@ -2487,7 +2495,7 @@ bool CompressToArchive(HWND owner,
         if (progress) progress(0, added, BaseNameOf(archPath));
         DWORD exitCode = 1;
         if (!RunProcessHidden(rarExe, args, exitCode) || exitCode != 0) {
-            DeleteFileW(ToLongWinPath(archPath).c_str());
+            if (!existedBefore) DeleteFileW(ToLongWinPath(archPath).c_str());
             ReportError(owner, L"RAR",
                         maci18n::T(L"Could not create RAR archive.",
                                    L"Impossible de cr\u00e9er l'archive RAR.",
@@ -2556,16 +2564,18 @@ bool CompressToArchive(HWND owner,
     }
 
     if (progress) progress(0, added, BaseNameOf(archPath));
+    const bool existedBefore = (GetFileAttributesW(ToLongWinPath(archPath).c_str()) != INVALID_FILE_ATTRIBUTES);
     DWORD exitCode = 1;
     bool ok = RunTarHidden(args, exitCode) && exitCode == 0;
     if (ok && stagedOut) {
-        ok = MoveFileExW(ToLongWinPath(tarOut).c_str(), ToLongWinPath(archPath).c_str(),
-                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED) != FALSE;
+        ok = (!existedBefore &&
+              MoveFileExW(ToLongWinPath(tarOut).c_str(), ToLongWinPath(archPath).c_str(),
+                          MOVEFILE_COPY_ALLOWED) != FALSE);
     }
     if (!stageDir.empty()) RemoveDirTree(stageDir);
 
     if (!ok) {
-        DeleteFileW(ToLongWinPath(archPath).c_str());
+        if (!existedBefore) DeleteFileW(ToLongWinPath(archPath).c_str());
         ReportError(owner, label,
                     maci18n::T(L"Could not compress selected items.",
                                L"Impossible de compresser les \u00e9l\u00e9ments s\u00e9lectionn\u00e9s.",

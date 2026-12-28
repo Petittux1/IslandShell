@@ -1656,7 +1656,12 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         case WM_SIZE:
-            m_sampler.SetMinimized(wParam == SIZE_MINIMIZED);
+            if (wParam == SIZE_MINIMIZED) {
+                m_sampler.SetMinimized(true);
+                SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+                return 0;
+            }
+            m_sampler.SetMinimized(false);
             LayoutChildren();
             Render();
             return 0;

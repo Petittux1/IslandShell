@@ -33,6 +33,8 @@
 #include <propsys.h>
 #include <wrl/client.h>
 
+#include <unordered_set>
+
 using Microsoft::WRL::ComPtr;
 
 namespace {
@@ -1520,6 +1522,20 @@ void StandaloneDock::RebuildItems() {
     });
     for (auto& di : unpinned) {
         m_items.push_back(std::move(di));
+    }
+    if (m_gfx && m_gfx->iconCache.size() > 96) {
+        std::unordered_set<std::wstring> activeKeys;
+        activeKeys.reserve(m_items.size() * 2);
+        for (const auto& it : m_items) {
+            activeKeys.insert(it.key);
+        }
+        for (auto it = m_gfx->iconCache.begin(); it != m_gfx->iconCache.end(); ) {
+            if (activeKeys.find(it->first) == activeKeys.end()) {
+                it = m_gfx->iconCache.erase(it);
+            } else {
+                ++it;
+            }
+        }
     }
     LayoutItemsInWindow();
 }
