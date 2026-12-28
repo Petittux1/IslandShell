@@ -8,6 +8,7 @@
 
 #include "standalone_dock.h"
 #include "hyper_glass.h"
+#include "hyper_mouse.h"
 #include "mac_glass_menu.h"
 #include "mac_gradient_theme.h"
 #include "mac_i18n.h"
@@ -796,6 +797,7 @@ bool StandaloneDock::Start() {
     m_dirtyLayout = false;
     UpdateTriggerWindow();
     WhShim_SetDockReloadCallback([]() {
+        hypermouse::SyncHyperMouseProcess();
         if (g_dockInstance && g_dockInstance->m_hwnd && IsWindow(g_dockInstance->m_hwnd)) {
             PostMessageW(g_dockInstance->m_hwnd, WM_APP_DOCK_RELOAD, 0, 0);
         }

@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "windhawk_shim.h"
+#include "hyper_mouse.h"
 #include "island_core.h"
 #include "standalone_dock.h"
 #include "shell_host.h"
@@ -183,6 +184,7 @@ void CleanupAtExit() {
     if (g_activeShell) {
         g_activeShell->Stop();
     }
+    hypermouse::StopHyperMouseProcess();
 }
 
 LRESULT CALLBACK ControlWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -217,6 +219,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     bool quitExisting = false;
     bool supervisedChild = false;
     bool noSupervise = false;
+    bool hyperMouseMode = false;
 
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -230,11 +233,17 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             else if (_wcsicmp(argv[i], L"--quit") == 0) quitExisting = true;
             else if (_wcsicmp(argv[i], L"--supervised-child") == 0) supervisedChild = true;
             else if (_wcsicmp(argv[i], L"--no-supervise") == 0) noSupervise = true;
+            else if (_wcsicmp(argv[i], L"--hypermouse") == 0) hyperMouseMode = true;
         }
         LocalFree(argv);
     }
 
+    if (hyperMouseMode) {
+        return hypermouse::RunHyperMouseProcess();
+    }
+
     if (quitExisting) {
+        hypermouse::StopHyperMouseProcess();
         if (HANDLE hStop = OpenEventW(EVENT_MODIFY_STATE, FALSE, kStopSupervisorEvent)) {
             SetEvent(hStop);
             CloseHandle(hStop);
@@ -293,6 +302,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     if (shellMode && !noStartup) {
         shell.LaunchStartupAppsAsync();
     }
+    hypermouse::SyncHyperMouseProcess();
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
