@@ -3,15 +3,21 @@
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <dcomp.h>
+#include <dwmapi.h>
 #include <dxgi1_2.h>
 #include <dxgi1_3.h>
 #include <shlobj.h>
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <unordered_set>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -19,9 +25,12 @@ using Microsoft::WRL::ComPtr;
 namespace hyperglass {
 namespace {
 
-constexpr UINT_PTR kHgTimerId = 0x484701;
 constexpr uint32_t kShaderCacheMagic = 0x48475343u;  // 'HGSC'
-constexpr uint32_t kShaderCacheVersion = 1u;
+constexpr uint32_t kShaderCacheVersion = 2u;
+constexpr DWORD kWdaNone = 0u;
+constexpr DWORD kWdaExcludeFromCapture = 0x00000011u;
+constexpr DWORD kMaxLogBytes = 64u * 1024u;
+constexpr PCWSTR kHgOverlayClass = L"MacIslandDock_HyperGlassUnderlay";
 
 uint64_t Fnv1a64(const char* data, size_t len) {
     uint64_t h = 14695981039346656037ULL;
@@ -32,7 +41,7 @@ uint64_t Fnv1a64(const char* data, size_t len) {
     return h;
 }
 
-std::wstring GetShaderCachePath(bool ensureDir) {
+std::wstring GetLocalAppDir(bool ensureDir) {
     PWSTR appData = nullptr;
     if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &appData)) || !appData) {
         return L"";
@@ -40,11 +49,80 @@ std::wstring GetShaderCachePath(bool ensureDir) {
     std::wstring dir = std::wstring(appData) + L"\\MacIslandDock";
     CoTaskMemFree(appData);
     if (ensureDir) CreateDirectoryW(dir.c_str(), nullptr);
-    return dir + L"\\hyperglass_shaders.bin";
+    return dir;
+}
+
+std::wstring GetShaderCachePath(bool ensureDir) {
+    std::wstring dir = GetLocalAppDir(ensureDir);
+    return dir.empty() ? L"" : (dir + L"\\hyperglass_shaders.bin");
+}
+
+std::wstring GetLogPath(bool ensureDir) {
+    std::wstring dir = GetLocalAppDir(ensureDir);
+    return dir.empty() ? L"" : (dir + L"\\hyperglass.log");
+}
+
+std::mutex g_logMu;
+std::unordered_set<uint64_t> g_loggedKeys;
+
+void LogHgOnce(uint64_t key, const char* msg) {
+    std::lock_guard<std::mutex> lock(g_logMu);
+    if (!g_loggedKeys.insert(key).second) return;
+    std::wstring path = GetLogPath(true);
+    if (path.empty()) return;
+    HANDLE hf = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return;
+    DWORD sz = GetFileSize(hf, nullptr);
+    if (sz != INVALID_FILE_SIZE && sz < kMaxLogBytes) {
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        char line[512]{};
+        int n = std::snprintf(line, sizeof(line), "[%04u-%02u-%02u %02u:%02u:%02u] %s\r\n",
+                              st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, msg);
+        if (n > 0) {
+            DWORD wr = 0;
+            WriteFile(hf, line, static_cast<DWORD>(n), &wr, nullptr);
+        }
+    }
+    CloseHandle(hf);
+}
+
+void LogHgHrOnce(const char* stage, HRESULT hr, const wchar_t* adapterDesc = nullptr, const RECT* monRc = nullptr) {
+    char descUtf8[160]{};
+    if (adapterDesc && adapterDesc[0]) {
+        WideCharToMultiByte(CP_UTF8, 0, adapterDesc, -1, descUtf8, static_cast<int>(sizeof(descUtf8) - 1), nullptr, nullptr);
+    }
+    char buf[384]{};
+    if (monRc) {
+        std::snprintf(buf, sizeof(buf), "%s hr=0x%08X adapter=\"%s\" mon=(%ld,%ld,%ld,%ld)",
+                      stage, static_cast<unsigned>(hr), descUtf8,
+                      monRc->left, monRc->top, monRc->right, monRc->bottom);
+    } else {
+        std::snprintf(buf, sizeof(buf), "%s hr=0x%08X adapter=\"%s\"",
+                      stage, static_cast<unsigned>(hr), descUtf8);
+    }
+    uint64_t key = Fnv1a64(stage, std::strlen(stage)) ^ (static_cast<uint64_t>(static_cast<uint32_t>(hr)) * 0x9E3779B97F4A7C15ULL);
+    LogHgOnce(key, buf);
+}
+
+bool SameLuid(const LUID& a, const LUID& b) {
+    return a.LowPart == b.LowPart && a.HighPart == b.HighPart;
+}
+
+RECT GetVisibleWindowRect(HWND hwnd) {
+    RECT rc{};
+    if (!hwnd || !IsWindow(hwnd)) return rc;
+    if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &rc, sizeof(rc))) ||
+        rc.right <= rc.left || rc.bottom <= rc.top) {
+        GetWindowRect(hwnd, &rc);
+    }
+    return rc;
 }
 
 // Single self-contained HLSL source: fullscreen triangle VS + 13-tap Jimenez downsample PS
-// + 9-tap tent upsample PS + optical rounded-rect glass composite PS with sliding inner lens.
+// + 9-tap tent upsample PS + dual-texture optical rounded-rect glass composite PS with
+// exact SDF bevel normal, subtle chromatic dispersion, directional specular, and sliding lens.
 const char kHyperGlassHlsl[] = R"HLSL(
 struct VSOut {
     float4 pos : SV_POSITION;
@@ -59,8 +137,9 @@ VSOut VSMain(uint id : SV_VertexID) {
     return o;
 }
 
-Texture2D gTex : register(t0);
-SamplerState gSamp : register(s0);
+Texture2D gTex      : register(t0);
+Texture2D gSharpTex : register(t1);
+SamplerState gSamp  : register(s0);
 
 cbuffer GlassCB : register(b0) {
     float2 gTexelSize;     // 1/srcW, 1/srcH
@@ -68,7 +147,8 @@ cbuffer GlassCB : register(b0) {
     float4 gTintColor;     // rgb + tint amount in w
     float4 gParams;        // x=frost, y=refraction, z=saturation, w=cornerRadiusPx
     float4 gLensRect;      // l, t, r, b in px
-    float4 gLensParams;    // x=hasLens, y=lensRadiusPx, z=0, w=0
+    float4 gLensParams;    // x=hasLens, y=lensRadiusPx, z=useClipRect, w=0
+    float4 gClipRect;      // l, t, r, b in px
 };
 
 // 13-tap Jimenez dual-filter downsample
@@ -116,45 +196,81 @@ float SdRoundBox(float2 p, float2 b, float r) {
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 
+float3 SampleMixed(float2 uv, float blurWeight) {
+    float3 b = gTex.Sample(gSamp, uv).rgb;
+    float3 s = gSharpTex.Sample(gSamp, uv).rgb;
+    return lerp(s, b, blurWeight);
+}
+
 float4 PSComposite(VSOut i) : SV_TARGET {
     float2 px = i.uv * gSizePx;
-    float2 halfSz = gSizePx * 0.5;
+    float4 box = (gLensParams.z > 0.5) ? gClipRect : float4(0.0, 0.0, gSizePx.x, gSizePx.y);
+    float2 boxSize = max(box.zw - box.xy, float2(2.0, 2.0));
+    float2 boxCenter = (box.xy + box.zw) * 0.5;
+    float2 halfSz = boxSize * 0.5;
     float rad = min(gParams.w, min(halfSz.x, halfSz.y));
-    float2 p = px - halfSz;
+    float2 p = px - boxCenter;
     float d = SdRoundBox(p, halfSz, rad);
-    float outerAlpha = saturate(1.0 - smoothstep(-0.5, 1.0, d));
+    float outerAlpha = saturate(1.0 - smoothstep(-0.6, 0.8, d));
+    if (outerAlpha <= 0.002) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
 
-    // Edge refraction via SDF normal approximation
-    float edgeBand = smoothstep(32.0, 0.0, -d);
-    float2 nrm = normalize(p + float2(0.0001, 0.0001));
-    float2 refOffset = nrm * edgeBand * gParams.y * 10.0 / max(gSizePx, float2(1.0, 1.0));
-    float2 sampleUv = saturate(i.uv - refOffset);
+    // Exact SDF gradient normal for smooth rounded-corner refraction
+    float dx = SdRoundBox(p + float2(1.0, 0.0), halfSz, rad) - d;
+    float dy = SdRoundBox(p + float2(0.0, 1.0), halfSz, rad) - d;
+    float2 nrm = float2(dx, dy);
+    float nlen = length(nrm);
+    nrm = (nlen > 0.0001) ? (nrm / nlen) : normalize(p + float2(0.0001, 0.0001));
 
-    float3 col = gTex.Sample(gSamp, sampleUv).rgb;
+    float shortSide = min(boxSize.x, boxSize.y);
+    float rimBandW = clamp(shortSide * 0.14, 12.0, 44.0);
+    float edgeBand = smoothstep(rimBandW, 0.0, -d);
+
+    float2 baseRef = nrm * (edgeBand * edgeBand) * gParams.y * 26.0 / max(gSizePx, float2(1.0, 1.0));
+    float blurW = saturate(gParams.x * (1.0 - edgeBand * 0.45));
+
+    // Subtle chromatic dispersion along beveled glass rim
+    float2 uvR = saturate(i.uv - baseRef * 0.92);
+    float2 uvG = saturate(i.uv - baseRef);
+    float2 uvB = saturate(i.uv - baseRef * 1.08);
+    float3 col;
+    col.r = SampleMixed(uvR, blurW).r;
+    col.g = SampleMixed(uvG, blurW).g;
+    col.b = SampleMixed(uvB, blurW).b;
 
     // Saturation adjustment
     float lum = dot(col, float3(0.299, 0.587, 0.114));
     col = saturate(lerp(float3(lum, lum, lum), col, gParams.z));
 
     // Tint mix
-    col = lerp(col, gTintColor.rgb, gTintColor.w * 0.72);
+    col = lerp(col, gTintColor.rgb, gTintColor.w * 0.58);
 
-    // Specular Fresnel rim highlight
-    float rim = saturate(1.0 - abs(d + 1.0) / 1.8) * (0.14 + 0.16 * gParams.y);
-    col += float3(rim, rim * 1.03, rim * 1.08);
+    // Directional top-left glass specular highlight + Fresnel rim
+    float2 lightDir = normalize(float2(-0.55, -0.83));
+    float specAlign = saturate(dot(nrm, lightDir) * 0.5 + 0.5);
+    float rimLine = saturate(1.0 - abs(d + 1.0) / 1.9);
+    float rimStrength = rimLine * (0.14 + 0.22 * gParams.y + 0.16 * specAlign);
+    float topSheen = saturate(1.0 - (px.y - box.y) / max(boxSize.y * 0.35, 16.0)) * 0.055;
+    col += float3(rimStrength, rimStrength * 1.03, rimStrength * 1.08) + float3(topSheen, topSheen, topSheen * 1.06);
 
     // Optional sliding elevated inner lens (e.g. Alt+Tab active card)
     if (gLensParams.x > 0.5) {
         float2 lCenter = (gLensRect.xy + gLensRect.zw) * 0.5;
         float2 lHalf = max((gLensRect.zw - gLensRect.xy) * 0.5, float2(1.0, 1.0));
-        float ld = SdRoundBox(px - lCenter, lHalf, min(gLensParams.y, min(lHalf.x, lHalf.y)));
+        float lRad = min(gLensParams.y, min(lHalf.x, lHalf.y));
+        float ld = SdRoundBox(px - lCenter, lHalf, lRad);
         float lMask = saturate(1.0 - smoothstep(-0.5, 1.2, ld));
-        float lRim = saturate(1.0 - abs(ld + 1.0) / 2.2);
-        col = lerp(col, saturate(col * 1.18 + float3(0.07, 0.09, 0.12)), lMask * 0.75);
-        col += float3(0.45, 0.62, 0.92) * lRim * 0.42;
+        if (lMask > 0.002) {
+            float lRim = saturate(1.0 - abs(ld + 1.0) / 2.2);
+            float3 lSharp = gSharpTex.Sample(gSamp, saturate(i.uv - (px - lCenter) * 0.00055)).rgb;
+            float3 lMix = lerp(lSharp, col, 0.28);
+            col = lerp(col, saturate(lMix * 1.15 + float3(0.08, 0.10, 0.15)), lMask * 0.85);
+            col += float3(0.55, 0.74, 1.0) * lRim * 0.58;
+        }
     }
 
-    return float4(col * outerAlpha, outerAlpha);
+    return float4(saturate(col) * outerAlpha, outerAlpha);
 }
 )HLSL";
 
@@ -172,6 +288,7 @@ struct alignas(16) GlassConstants {
     float params[4];
     float lensRect[4];
     float lensParams[4];
+    float clipRect[4];
 };
 
 bool LoadShaderCache(uint64_t hash, ShaderBlobs& out) {
@@ -227,15 +344,24 @@ bool CompileOrLoadShaders(ShaderBlobs& out) {
     if (LoadShaderCache(hash, out)) return true;
 
     HMODULE hComp = LoadLibraryW(L"d3dcompiler_47.dll");
-    if (!hComp) return false;
+    if (!hComp) {
+        LogHgOnce(0xDC47, "LoadLibrary(d3dcompiler_47.dll) failed");
+        return false;
+    }
     auto fnCompile = reinterpret_cast<pD3DCompile>(GetProcAddress(hComp, "D3DCompile"));
-    if (!fnCompile) return false;
+    if (!fnCompile) {
+        LogHgOnce(0xDC48, "GetProcAddress(D3DCompile) failed");
+        return false;
+    }
 
     auto compile = [&](const char* entry, const char* target, std::vector<uint8_t>& dst) -> bool {
         ComPtr<ID3DBlob> code, errs;
         HRESULT hr = fnCompile(kHyperGlassHlsl, std::strlen(kHyperGlassHlsl), nullptr, nullptr, nullptr,
                                entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errs);
-        if (FAILED(hr) || !code) return false;
+        if (FAILED(hr) || !code) {
+            LogHgHrOnce(entry, hr);
+            return false;
+        }
         const auto* ptr = static_cast<const uint8_t*>(code->GetBufferPointer());
         dst.assign(ptr, ptr + code->GetBufferSize());
         return true;
@@ -249,24 +375,70 @@ bool CompileOrLoadShaders(ShaderBlobs& out) {
     return ok;
 }
 
-constexpr PCWSTR kHgOverlayClass = L"MacIslandDock_HyperGlassUnderlay";
+struct LocatedOutput {
+    ComPtr<IDXGIAdapter1> adapter;
+    ComPtr<IDXGIOutput> output;
+    DXGI_ADAPTER_DESC1 adapterDesc{};
+    DXGI_OUTPUT_DESC outputDesc{};
+};
+
+bool LocateMonitorAdapter(HMONITOR mon, LocatedOutput& out) {
+    out = {};
+    ComPtr<IDXGIFactory1> factory;
+    HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
+    if (FAILED(hr) || !factory) {
+        LogHgHrOnce("CreateDXGIFactory1", hr);
+        return false;
+    }
+    ComPtr<IDXGIAdapter1> adapter;
+    for (UINT ai = 0; factory->EnumAdapters1(ai, &adapter) != DXGI_ERROR_NOT_FOUND; ai++, adapter.Reset()) {
+        DXGI_ADAPTER_DESC1 ad{};
+        if (FAILED(adapter->GetDesc1(&ad))) continue;
+        ComPtr<IDXGIOutput> output;
+        for (UINT oi = 0; adapter->EnumOutputs(oi, &output) != DXGI_ERROR_NOT_FOUND; oi++, output.Reset()) {
+            DXGI_OUTPUT_DESC od{};
+            if (SUCCEEDED(output->GetDesc(&od)) && od.Monitor == mon) {
+                out.adapter = adapter;
+                out.output = output;
+                out.adapterDesc = ad;
+                out.outputDesc = od;
+                return true;
+            }
+        }
+    }
+    LogHgHrOnce("LocateMonitorAdapter", DXGI_ERROR_NOT_FOUND);
+    return false;
+}
 
 }  // namespace
 
 struct HyperGlassHost::Impl {
     HWND target = nullptr;
     HWND underlay = nullptr;
+    bool useInlineTarget = false;
+    RECT lastUiRc{};
+    bool lastUiVisible = false;
+    bool lastUiTopmost = false;
+
+    // Shared state protected by mu
+    std::mutex mu;
     HyperGlassParams params{};
     GlassCare care = GlassCare::Front;
-    RECT lastScreenRc{};
-    int width = 0;
-    int height = 0;
-    HMONITOR dupMon = nullptr;
-    bool timerRunning = false;
-    bool hasCapturedFrame = false;
+    RECT targetRc{};
+    bool dirtyParams = true;
+    bool dirtyBounds = true;
+    bool forceRender = false;
+    std::atomic<bool> stopFlag{false};
+    HANDLE wakeEvent = nullptr;
+    HANDLE initDoneEvent = nullptr;
+    bool initOk = false;
+    std::thread worker;
 
+    // Worker-thread-only COM resources
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> ctx;
+    LUID adapterLuid{};
+    std::wstring adapterName;
     ComPtr<IDCompositionDevice> dcomp;
     ComPtr<IDCompositionTarget> dcompTarget;
     ComPtr<IDCompositionVisual> dcompVisual;
@@ -281,6 +453,16 @@ struct HyperGlassHost::Impl {
     ComPtr<ID3D11Buffer> cb;
 
     ComPtr<IDXGIOutputDuplication> dupl;
+    HMONITOR dupMon = nullptr;
+    RECT monRc{};
+    ComPtr<ID3D11Texture2D> mirrorTex;
+    int mirrorW = 0;
+    int mirrorH = 0;
+    DXGI_FORMAT mirrorFmt = DXGI_FORMAT_B8G8R8A8_UNORM;
+    bool hasMirrorFrame = false;
+
+    int width = 0;
+    int height = 0;
     ComPtr<ID3D11Texture2D> captureTex;
     ComPtr<ID3D11ShaderResourceView> captureSrv;
 
@@ -291,84 +473,8 @@ struct HyperGlassHost::Impl {
     int mipW[kMipLevels]{};
     int mipH[kMipLevels]{};
 
-    static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-        auto* self = reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-        if (msg == WM_NCCREATE) {
-            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
-            self = reinterpret_cast<Impl*>(cs->lpCreateParams);
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
-            return TRUE;
-        }
-        if (msg == WM_TIMER && wp == kHgTimerId && self) {
-            self->Tick();
-            return 0;
-        }
-        return DefWindowProcW(hwnd, msg, wp, lp);
-    }
-
-    bool InitDevice() {
-        UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-        D3D_FEATURE_LEVEL flOut = D3D_FEATURE_LEVEL_11_0;
-        const D3D_FEATURE_LEVEL fls[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
-        if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
-                                     fls, 2, D3D11_SDK_VERSION, &device, &flOut, &ctx)) || !device) {
-            return false;
-        }
-
-        ShaderBlobs blobs;
-        if (!CompileOrLoadShaders(blobs)) return false;
-        if (FAILED(device->CreateVertexShader(blobs.vs.data(), blobs.vs.size(), nullptr, &vs)) ||
-            FAILED(device->CreatePixelShader(blobs.psDown.data(), blobs.psDown.size(), nullptr, &psDown)) ||
-            FAILED(device->CreatePixelShader(blobs.psUp.data(), blobs.psUp.size(), nullptr, &psUp)) ||
-            FAILED(device->CreatePixelShader(blobs.psComp.data(), blobs.psComp.size(), nullptr, &psComp))) {
-            return false;
-        }
-
-        D3D11_SAMPLER_DESC sd{};
-        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-        sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
-        sd.MaxLOD = D3D11_FLOAT32_MAX;
-        if (FAILED(device->CreateSamplerState(&sd, &samp))) return false;
-
-        D3D11_BUFFER_DESC bd{};
-        bd.ByteWidth = sizeof(GlassConstants);
-        bd.Usage = D3D11_USAGE_DEFAULT;
-        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-        if (FAILED(device->CreateBuffer(&bd, nullptr, &cb))) return false;
-
-        ComPtr<IDXGIDevice> dxgiDev;
-        if (FAILED(device.As(&dxgiDev))) return false;
-        if (FAILED(DCompositionCreateDevice(dxgiDev.Get(), IID_PPV_ARGS(&dcomp)))) return false;
-        return true;
-    }
-
-    bool EnsureUnderlayWindow() {
-        if (underlay && IsWindow(underlay)) return true;
-        HINSTANCE hInst = GetModuleHandleW(nullptr);
-        static bool s_reg = false;
-        if (!s_reg) {
-            WNDCLASSEXW wc{sizeof(wc)};
-            wc.lpfnWndProc = WndProc;
-            wc.hInstance = hInst;
-            wc.lpszClassName = kHgOverlayClass;
-            RegisterClassExW(&wc);
-            s_reg = true;
-        }
-        underlay = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP,
-            kHgOverlayClass, L"", WS_POPUP,
-            0, 0, 16, 16, nullptr, nullptr, hInst, this);
-        if (!underlay) return false;
-        // Exclude underlay from capture to prevent self-feedback loops
-        SetWindowDisplayAffinity(underlay, 0x00000011u /* WDA_EXCLUDEFROMCAPTURE */);
-        if (FAILED(dcomp->CreateTargetForHwnd(underlay, TRUE, &dcompTarget)) ||
-            FAILED(dcomp->CreateVisual(&dcompVisual)) ||
-            FAILED(dcompTarget->SetRoot(dcompVisual.Get()))) {
-            return false;
-        }
-        return true;
-    }
+    int duplBackoffMs = 0;
+    ULONGLONG nextDuplTryMs = 0;
 
     void ReleaseSurfaces() {
         swapRtv.Reset();
@@ -383,12 +489,44 @@ struct HyperGlassHost::Impl {
             mipTex[i].Reset();
             mipW[i] = mipH[i] = 0;
         }
-        hasCapturedFrame = false;
+        width = height = 0;
+    }
+
+    void ReleaseMirror() {
+        mirrorTex.Reset();
+        mirrorW = mirrorH = 0;
+        hasMirrorFrame = false;
     }
 
     void ReleaseDuplication() {
         dupl.Reset();
         dupMon = nullptr;
+    }
+
+    void ReleaseAllD3D() {
+        ReleaseSurfaces();
+        ReleaseDuplication();
+        ReleaseMirror();
+        if (dcompTarget) dcompTarget->SetRoot(nullptr);
+        if (dcomp) dcomp->Commit();
+        dcompVisual.Reset();
+        dcompTarget.Reset();
+        dcomp.Reset();
+        cb.Reset();
+        samp.Reset();
+        psComp.Reset();
+        psUp.Reset();
+        psDown.Reset();
+        vs.Reset();
+        if (ctx) {
+            ctx->ClearState();
+            ctx->Flush();
+        }
+        TrimDevice();
+        ctx.Reset();
+        device.Reset();
+        adapterLuid = {};
+        adapterName.clear();
     }
 
     void TrimDevice() {
@@ -398,18 +536,96 @@ struct HyperGlassHost::Impl {
         }
     }
 
+    bool InitDeviceForMonitor(HMONITOR mon) {
+        ReleaseAllD3D();
+
+        LocatedOutput loc;
+        ComPtr<IDXGIAdapter1> chosenAdapter;
+        D3D_DRIVER_TYPE drvType = D3D_DRIVER_TYPE_HARDWARE;
+        if (mon && LocateMonitorAdapter(mon, loc)) {
+            chosenAdapter = loc.adapter;
+            drvType = D3D_DRIVER_TYPE_UNKNOWN;  // REQUIRED when adapter != nullptr
+            adapterLuid = loc.adapterDesc.AdapterLuid;
+            adapterName = loc.adapterDesc.Description;
+            monRc = loc.outputDesc.DesktopCoordinates;
+        } else {
+            adapterLuid = {};
+            adapterName = L"default";
+        }
+
+        UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        D3D_FEATURE_LEVEL flOut = D3D_FEATURE_LEVEL_11_0;
+        const D3D_FEATURE_LEVEL fls[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+        HRESULT hr = D3D11CreateDevice(chosenAdapter.Get(), drvType, nullptr, flags,
+                                       fls, 2, D3D11_SDK_VERSION, &device, &flOut, &ctx);
+        if (FAILED(hr) || !device) {
+            LogHgHrOnce("D3D11CreateDevice", hr, adapterName.c_str(), &monRc);
+            return false;
+        }
+
+        ShaderBlobs blobs;
+        if (!CompileOrLoadShaders(blobs)) return false;
+        if (FAILED(hr = device->CreateVertexShader(blobs.vs.data(), blobs.vs.size(), nullptr, &vs)) ||
+            FAILED(hr = device->CreatePixelShader(blobs.psDown.data(), blobs.psDown.size(), nullptr, &psDown)) ||
+            FAILED(hr = device->CreatePixelShader(blobs.psUp.data(), blobs.psUp.size(), nullptr, &psUp)) ||
+            FAILED(hr = device->CreatePixelShader(blobs.psComp.data(), blobs.psComp.size(), nullptr, &psComp))) {
+            LogHgHrOnce("CreateShader", hr, adapterName.c_str());
+            return false;
+        }
+
+        D3D11_SAMPLER_DESC sd{};
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+        sd.MaxLOD = D3D11_FLOAT32_MAX;
+        if (FAILED(hr = device->CreateSamplerState(&sd, &samp))) {
+            LogHgHrOnce("CreateSamplerState", hr, adapterName.c_str());
+            return false;
+        }
+
+        D3D11_BUFFER_DESC bd{};
+        bd.ByteWidth = sizeof(GlassConstants);
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        if (FAILED(hr = device->CreateBuffer(&bd, nullptr, &cb))) {
+            LogHgHrOnce("CreateBuffer", hr, adapterName.c_str());
+            return false;
+        }
+
+        ComPtr<IDXGIDevice> dxgiDev;
+        if (FAILED(hr = device.As(&dxgiDev))) {
+            LogHgHrOnce("QI_IDXGIDevice", hr, adapterName.c_str());
+            return false;
+        }
+        if (FAILED(hr = DCompositionCreateDevice(dxgiDev.Get(), IID_PPV_ARGS(&dcomp)))) {
+            LogHgHrOnce("DCompositionCreateDevice", hr, adapterName.c_str());
+            return false;
+        }
+
+        HWND dcompHwnd = useInlineTarget ? target : underlay;
+        BOOL topmost = useInlineTarget ? FALSE : TRUE;
+        if (!dcompHwnd || !IsWindow(dcompHwnd)) return false;
+        if (FAILED(hr = dcomp->CreateTargetForHwnd(dcompHwnd, topmost, &dcompTarget)) ||
+            FAILED(hr = dcomp->CreateVisual(&dcompVisual)) ||
+            FAILED(hr = dcompTarget->SetRoot(dcompVisual.Get()))) {
+            LogHgHrOnce(useInlineTarget ? "DComp_InlineTarget" : "DComp_UnderlayTarget", hr, adapterName.c_str());
+            return false;
+        }
+        return true;
+    }
+
     bool EnsureSized(int w, int h) {
-        if (w <= 4 || h <= 4) return false;
+        if (w <= 4 || h <= 4 || !device || !dcomp || !dcompVisual) return false;
         if (w == width && h == height && swapChain && captureTex) return true;
         ReleaseSurfaces();
-        width = w;
-        height = h;
 
         ComPtr<IDXGIDevice> dxgiDev;
         ComPtr<IDXGIAdapter> adapter;
         ComPtr<IDXGIFactory2> factory;
-        if (FAILED(device.As(&dxgiDev)) || FAILED(dxgiDev->GetAdapter(&adapter)) ||
-            FAILED(adapter->GetParent(IID_PPV_ARGS(&factory)))) {
+        HRESULT hr = S_OK;
+        if (FAILED(hr = device.As(&dxgiDev)) || FAILED(hr = dxgiDev->GetAdapter(&adapter)) ||
+            FAILED(hr = adapter->GetParent(IID_PPV_ARGS(&factory)))) {
+            LogHgHrOnce("EnsureSized_Factory", hr, adapterName.c_str());
             return false;
         }
 
@@ -422,13 +638,15 @@ struct HyperGlassHost::Impl {
         scd.BufferCount = 2;
         scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
         scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
-        if (FAILED(factory->CreateSwapChainForComposition(device.Get(), &scd, nullptr, &swapChain))) {
+        if (FAILED(hr = factory->CreateSwapChainForComposition(device.Get(), &scd, nullptr, &swapChain))) {
+            LogHgHrOnce("CreateSwapChainForComposition", hr, adapterName.c_str());
             return false;
         }
 
         ComPtr<ID3D11Texture2D> backBuf;
-        if (FAILED(swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuf))) ||
-            FAILED(device->CreateRenderTargetView(backBuf.Get(), nullptr, &swapRtv))) {
+        if (FAILED(hr = swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuf))) ||
+            FAILED(hr = device->CreateRenderTargetView(backBuf.Get(), nullptr, &swapRtv))) {
+            LogHgHrOnce("SwapChain_RTV", hr, adapterName.c_str());
             return false;
         }
         dcompVisual->SetContent(swapChain.Get());
@@ -443,8 +661,9 @@ struct HyperGlassHost::Impl {
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        if (FAILED(device->CreateTexture2D(&td, nullptr, &captureTex)) ||
-            FAILED(device->CreateShaderResourceView(captureTex.Get(), nullptr, &captureSrv))) {
+        if (FAILED(hr = device->CreateTexture2D(&td, nullptr, &captureTex)) ||
+            FAILED(hr = device->CreateShaderResourceView(captureTex.Get(), nullptr, &captureSrv))) {
+            LogHgHrOnce("CreateCaptureTex", hr, adapterName.c_str());
             return false;
         }
 
@@ -457,77 +676,130 @@ struct HyperGlassHost::Impl {
             td.Width = static_cast<UINT>(mw);
             td.Height = static_cast<UINT>(mh);
             td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-            if (FAILED(device->CreateTexture2D(&td, nullptr, &mipTex[i])) ||
-                FAILED(device->CreateRenderTargetView(mipTex[i].Get(), nullptr, &mipRtv[i])) ||
-                FAILED(device->CreateShaderResourceView(mipTex[i].Get(), nullptr, &mipSrv[i]))) {
+            if (FAILED(hr = device->CreateTexture2D(&td, nullptr, &mipTex[i])) ||
+                FAILED(hr = device->CreateRenderTargetView(mipTex[i].Get(), nullptr, &mipRtv[i])) ||
+                FAILED(hr = device->CreateShaderResourceView(mipTex[i].Get(), nullptr, &mipSrv[i]))) {
+                LogHgHrOnce("CreateMipTex", hr, adapterName.c_str());
                 return false;
             }
         }
+        width = w;
+        height = h;
         return true;
     }
 
     bool EnsureDuplicationForMonitor(HMONITOR mon) {
         if (dupl && dupMon == mon) return true;
+        ULONGLONG nowMs = GetTickCount64();
+        if (nowMs < nextDuplTryMs) return false;
+
         ReleaseDuplication();
-        ComPtr<IDXGIDevice> dxgiDev;
-        ComPtr<IDXGIAdapter> adapter;
-        if (FAILED(device.As(&dxgiDev)) || FAILED(dxgiDev->GetAdapter(&adapter))) return false;
-        ComPtr<IDXGIOutput> output;
-        for (UINT i = 0; adapter->EnumOutputs(i, &output) != DXGI_ERROR_NOT_FOUND; i++, output.Reset()) {
-            DXGI_OUTPUT_DESC od{};
-            if (SUCCEEDED(output->GetDesc(&od)) && od.Monitor == mon) {
-                ComPtr<IDXGIOutput1> out1;
-                if (SUCCEEDED(output.As(&out1)) && out1) {
-                    if (SUCCEEDED(out1->DuplicateOutput(device.Get(), &dupl)) && dupl) {
-                        dupMon = mon;
-                        return true;
-                    }
-                }
-                break;
-            }
+        LocatedOutput loc;
+        if (!LocateMonitorAdapter(mon, loc)) {
+            duplBackoffMs = duplBackoffMs == 0 ? 200 : std::min(2000, duplBackoffMs * 2);
+            nextDuplTryMs = nowMs + static_cast<ULONGLONG>(duplBackoffMs);
+            return false;
         }
-        return false;
+
+        // If window moved to a monitor owned by a different GPU adapter (hybrid AMD+NVIDIA), rebuild device.
+        if (!SameLuid(loc.adapterDesc.AdapterLuid, adapterLuid)) {
+            ReleaseMirror();
+            if (!InitDeviceForMonitor(mon)) {
+                duplBackoffMs = duplBackoffMs == 0 ? 200 : std::min(2000, duplBackoffMs * 2);
+                nextDuplTryMs = nowMs + static_cast<ULONGLONG>(duplBackoffMs);
+                return false;
+            }
+            if (!LocateMonitorAdapter(mon, loc)) return false;
+        }
+
+        ComPtr<IDXGIOutput1> out1;
+        HRESULT hr = loc.output.As(&out1);
+        if (FAILED(hr) || !out1) {
+            LogHgHrOnce("QI_IDXGIOutput1", hr, adapterName.c_str(), &loc.outputDesc.DesktopCoordinates);
+            duplBackoffMs = duplBackoffMs == 0 ? 200 : std::min(2000, duplBackoffMs * 2);
+            nextDuplTryMs = nowMs + static_cast<ULONGLONG>(duplBackoffMs);
+            return false;
+        }
+
+        hr = out1->DuplicateOutput(device.Get(), &dupl);
+        if (FAILED(hr) || !dupl) {
+            LogHgHrOnce("DuplicateOutput", hr, adapterName.c_str(), &loc.outputDesc.DesktopCoordinates);
+            duplBackoffMs = duplBackoffMs == 0 ? 200 : std::min(2000, duplBackoffMs * 2);
+            nextDuplTryMs = nowMs + static_cast<ULONGLONG>(duplBackoffMs);
+            return false;
+        }
+
+        dupMon = mon;
+        monRc = loc.outputDesc.DesktopCoordinates;
+        duplBackoffMs = 0;
+        nextDuplTryMs = 0;
+        return true;
     }
 
-    bool CaptureBehindRect(const RECT& sr) {
-        HMONITOR mon = MonitorFromRect(&sr, MONITOR_DEFAULTTONEAREST);
-        if (!EnsureDuplicationForMonitor(mon)) return false;
-
-        MONITORINFO mi{sizeof(mi)};
-        if (!GetMonitorInfoW(mon, &mi)) return false;
+    bool UpdateMirror(HMONITOR mon, bool& gotNewDesktopFrame) {
+        gotNewDesktopFrame = false;
+        if (!EnsureDuplicationForMonitor(mon)) return hasMirrorFrame;
 
         DXGI_OUTDUPL_FRAME_INFO fi{};
         ComPtr<IDXGIResource> res;
         HRESULT hr = dupl->AcquireNextFrame(0, &fi, &res);
         if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
-            return hasCapturedFrame;  // reuse last frame cleanly
+            return hasMirrorFrame;  // reuse persistent mirror cleanly
         }
         if (hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_INVALID_CALL) {
+            LogHgHrOnce("AcquireNextFrame_Lost", hr, adapterName.c_str(), &monRc);
             ReleaseDuplication();
-            return false;
+            duplBackoffMs = 200;
+            nextDuplTryMs = GetTickCount64() + 200;
+            return hasMirrorFrame;
         }
-        if (FAILED(hr) || !res) return false;
+        if (FAILED(hr) || !res) {
+            LogHgHrOnce("AcquireNextFrame", hr, adapterName.c_str(), &monRc);
+            return hasMirrorFrame;
+        }
 
         ComPtr<ID3D11Texture2D> desktopTex;
         if (SUCCEEDED(res.As(&desktopTex)) && desktopTex) {
             D3D11_TEXTURE2D_DESC dd{};
             desktopTex->GetDesc(&dd);
-            int lx = std::clamp(static_cast<int>(sr.left - mi.rcMonitor.left), 0, static_cast<int>(dd.Width) - 1);
-            int ly = std::clamp(static_cast<int>(sr.top - mi.rcMonitor.top), 0, static_cast<int>(dd.Height) - 1);
-            int cw = std::min(width, static_cast<int>(dd.Width) - lx);
-            int ch = std::min(height, static_cast<int>(dd.Height) - ly);
-            if (cw > 0 && ch > 0) {
-                D3D11_BOX box{static_cast<UINT>(lx), static_cast<UINT>(ly), 0,
-                              static_cast<UINT>(lx + cw), static_cast<UINT>(ly + ch), 1};
-                ctx->CopySubresourceRegion(captureTex.Get(), 0, 0, 0, 0, desktopTex.Get(), 0, &box);
-                hasCapturedFrame = true;
+            if (!mirrorTex || mirrorW != static_cast<int>(dd.Width) ||
+                mirrorH != static_cast<int>(dd.Height) || mirrorFmt != dd.Format) {
+                ReleaseMirror();
+                D3D11_TEXTURE2D_DESC md = dd;
+                md.BindFlags = 0;
+                md.CPUAccessFlags = 0;
+                md.MiscFlags = 0;
+                md.Usage = D3D11_USAGE_DEFAULT;
+                if (SUCCEEDED(device->CreateTexture2D(&md, nullptr, &mirrorTex))) {
+                    mirrorW = static_cast<int>(dd.Width);
+                    mirrorH = static_cast<int>(dd.Height);
+                    mirrorFmt = dd.Format;
+                }
+            }
+            if (mirrorTex) {
+                ctx->CopyResource(mirrorTex.Get(), desktopTex.Get());
+                hasMirrorFrame = true;
+                gotNewDesktopFrame = true;
             }
         }
         dupl->ReleaseFrame();
-        return hasCapturedFrame;
+        return hasMirrorFrame;
     }
 
-    void RenderPass() {
+    bool CropFromMirror(const RECT& sr) {
+        if (!hasMirrorFrame || !mirrorTex || !captureTex) return false;
+        int lx = std::clamp(static_cast<int>(sr.left - monRc.left), 0, std::max(0, mirrorW - 1));
+        int ly = std::clamp(static_cast<int>(sr.top - monRc.top), 0, std::max(0, mirrorH - 1));
+        int cw = std::min(width, mirrorW - lx);
+        int ch = std::min(height, mirrorH - ly);
+        if (cw <= 0 || ch <= 0) return false;
+        D3D11_BOX box{static_cast<UINT>(lx), static_cast<UINT>(ly), 0,
+                      static_cast<UINT>(lx + cw), static_cast<UINT>(ly + ch), 1};
+        ctx->CopySubresourceRegion(captureTex.Get(), 0, 0, 0, 0, mirrorTex.Get(), 0, &box);
+        return true;
+    }
+
+    void RenderPass(const HyperGlassParams& p) {
         if (!swapRtv || !captureSrv || !vs || !psDown || !psUp || !psComp) return;
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ctx->IASetInputLayout(nullptr);
@@ -535,8 +807,8 @@ struct HyperGlassHost::Impl {
         ctx->PSSetSamplers(0, 1, samp.GetAddressOf());
         ctx->PSSetConstantBuffers(0, 1, cb.GetAddressOf());
 
-        ID3D11ShaderResourceView* nullSrv = nullptr;
-        const int depth = std::clamp(static_cast<int>(std::lround(1.0f + params.frost * 3.0f)), 1, kMipLevels);
+        ID3D11ShaderResourceView* nullSrvs[2] = {nullptr, nullptr};
+        const int depth = std::clamp(static_cast<int>(std::lround(1.0f + p.frost * 3.0f)), 1, kMipLevels);
 
         // Downsample pyramid
         ID3D11ShaderResourceView* curSrc = captureSrv.Get();
@@ -552,7 +824,7 @@ struct HyperGlassHost::Impl {
             ctx->OMSetRenderTargets(1, mipRtv[i].GetAddressOf(), nullptr);
             ctx->PSSetShaderResources(0, 1, &curSrc);
             ctx->Draw(3, 0);
-            ctx->PSSetShaderResources(0, 1, &nullSrv);
+            ctx->PSSetShaderResources(0, 2, nullSrvs);
             curSrc = mipSrv[i].Get();
             srcW = mipW[i];
             srcH = mipH[i];
@@ -570,32 +842,37 @@ struct HyperGlassHost::Impl {
             ctx->OMSetRenderTargets(1, mipRtv[i].GetAddressOf(), nullptr);
             ctx->PSSetShaderResources(0, 1, &curSrc);
             ctx->Draw(3, 0);
-            ctx->PSSetShaderResources(0, 1, &nullSrv);
+            ctx->PSSetShaderResources(0, 2, nullSrvs);
             curSrc = mipSrv[i].Get();
             srcW = mipW[i];
             srcH = mipH[i];
         }
 
-        // Final optical glass composite pass
+        // Final dual-texture optical glass composite pass (t0=blurred, t1=sharp)
         GlassConstants k{};
         k.texelSize[0] = 1.0f / static_cast<float>(std::max(1, srcW));
         k.texelSize[1] = 1.0f / static_cast<float>(std::max(1, srcH));
         k.sizePx[0] = static_cast<float>(width);
         k.sizePx[1] = static_cast<float>(height);
-        k.tintColor[0] = static_cast<float>((params.tintRgb >> 16) & 0xFF) / 255.0f;
-        k.tintColor[1] = static_cast<float>((params.tintRgb >> 8) & 0xFF) / 255.0f;
-        k.tintColor[2] = static_cast<float>(params.tintRgb & 0xFF) / 255.0f;
-        k.tintColor[3] = std::clamp(params.tint, 0.0f, 1.0f);
-        k.params[0] = std::clamp(params.frost, 0.0f, 1.0f);
-        k.params[1] = std::clamp(params.refraction, 0.0f, 1.0f);
-        k.params[2] = std::clamp(params.saturation, 0.5f, 1.8f);
-        k.params[3] = std::max(0.0f, params.cornerRadiusPx);
-        k.lensRect[0] = params.lensRectPx.left;
-        k.lensRect[1] = params.lensRectPx.top;
-        k.lensRect[2] = params.lensRectPx.right;
-        k.lensRect[3] = params.lensRectPx.bottom;
-        k.lensParams[0] = params.hasLens ? 1.0f : 0.0f;
-        k.lensParams[1] = params.lensRadiusPx;
+        k.tintColor[0] = static_cast<float>((p.tintRgb >> 16) & 0xFF) / 255.0f;
+        k.tintColor[1] = static_cast<float>((p.tintRgb >> 8) & 0xFF) / 255.0f;
+        k.tintColor[2] = static_cast<float>(p.tintRgb & 0xFF) / 255.0f;
+        k.tintColor[3] = std::clamp(p.tint, 0.0f, 1.0f);
+        k.params[0] = std::clamp(p.frost, 0.0f, 1.0f);
+        k.params[1] = std::clamp(p.refraction, 0.0f, 1.0f);
+        k.params[2] = std::clamp(p.saturation, 0.5f, 1.8f);
+        k.params[3] = std::max(0.0f, p.cornerRadiusPx);
+        k.lensRect[0] = p.lensRectPx.left;
+        k.lensRect[1] = p.lensRectPx.top;
+        k.lensRect[2] = p.lensRectPx.right;
+        k.lensRect[3] = p.lensRectPx.bottom;
+        k.lensParams[0] = p.hasLens ? 1.0f : 0.0f;
+        k.lensParams[1] = p.lensRadiusPx;
+        k.lensParams[2] = p.useClipRect ? 1.0f : 0.0f;
+        k.clipRect[0] = p.clipRectPx.left;
+        k.clipRect[1] = p.clipRectPx.top;
+        k.clipRect[2] = p.clipRectPx.right;
+        k.clipRect[3] = p.clipRectPx.bottom;
         ctx->UpdateSubresource(cb.Get(), 0, nullptr, &k, 0, 0);
 
         D3D11_VIEWPORT vp{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
@@ -603,45 +880,136 @@ struct HyperGlassHost::Impl {
         const float clr[4] = {0, 0, 0, 0};
         ctx->ClearRenderTargetView(swapRtv.Get(), clr);
         ctx->OMSetRenderTargets(1, swapRtv.GetAddressOf(), nullptr);
+        ID3D11ShaderResourceView* srvs[2] = {curSrc, captureSrv.Get()};
         ctx->PSSetShader(psComp.Get(), nullptr, 0);
-        ctx->PSSetShaderResources(0, 1, &curSrc);
+        ctx->PSSetShaderResources(0, 2, srvs);
         ctx->Draw(3, 0);
-        ctx->PSSetShaderResources(0, 1, &nullSrv);
+        ctx->PSSetShaderResources(0, 2, nullSrvs);
         swapChain->Present(0, 0);
         dcomp->Commit();
     }
 
-    void UpdateTimer() {
-        if (!underlay || !IsWindow(underlay)) return;
-        UINT interval = 0;
-        if (care == GlassCare::Front) interval = 16;
-        else if (care == GlassCare::Behind && !params.freezeUnfocused) interval = 66;  // ~15 FPS
-        if (interval > 0) {
-            SetTimer(underlay, kHgTimerId, interval, nullptr);
-            timerRunning = true;
-        } else if (timerRunning) {
-            KillTimer(underlay, kHgTimerId);
-            timerRunning = false;
+    void WorkerMain() {
+        RECT initRc{};
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            initRc = targetRc;
         }
-    }
+        HMONITOR initMon = (initRc.right > initRc.left && initRc.bottom > initRc.top)
+            ? MonitorFromRect(&initRc, MONITOR_DEFAULTTONEAREST)
+            : MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST);
 
-    void Tick() {
-        if (!target || !IsWindow(target) || !IsWindowVisible(target) || IsIconic(target)) {
-            if (underlay) ShowWindow(underlay, SW_HIDE);
-            ReleaseDuplication();
+        initOk = InitDeviceForMonitor(initMon);
+        if (initDoneEvent) SetEvent(initDoneEvent);
+        if (!initOk) {
+            ReleaseAllD3D();
             return;
         }
-        RECT sr{};
-        if (!GetWindowRect(target, &sr)) return;
-        int w = sr.right - sr.left;
-        int h = sr.bottom - sr.top;
-        if (w <= 4 || h <= 4) return;
-        if (!EnsureSized(w, h)) return;
-        SetWindowPos(underlay, target, sr.left, sr.top, w, h,
-                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        lastScreenRc = sr;
-        if (CaptureBehindRect(sr)) {
-            RenderPass();
+
+        while (!stopFlag.load(std::memory_order_acquire)) {
+            HyperGlassParams p;
+            GlassCare c;
+            RECT sr{};
+            bool dParams = false, dBounds = false, fRender = false;
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                p = params;
+                c = care;
+                sr = targetRc;
+                dParams = dirtyParams;
+                dBounds = dirtyBounds;
+                fRender = forceRender;
+                dirtyParams = false;
+                dirtyBounds = false;
+                forceRender = false;
+            }
+
+            if (c == GlassCare::Hidden) {
+                ReleaseDuplication();
+                ReleaseMirror();
+                TrimDevice();
+                WaitForSingleObject(wakeEvent, INFINITE);
+                continue;
+            }
+
+            if (c == GlassCare::Frozen || (c == GlassCare::Behind && p.freezeUnfocused)) {
+                if ((dParams || dBounds || fRender) && sr.right > sr.left && sr.bottom > sr.top) {
+                    int w = sr.right - sr.left;
+                    int h = sr.bottom - sr.top;
+                    if (EnsureSized(w, h)) {
+                        HMONITOR mon = MonitorFromRect(&sr, MONITOR_DEFAULTTONEAREST);
+                        bool gotNew = false;
+                        if (UpdateMirror(mon, gotNew) && CropFromMirror(sr)) {
+                            RenderPass(p);
+                        }
+                    }
+                }
+                WaitForSingleObject(wakeEvent, INFINITE);
+                continue;
+            }
+
+            // Active Front or un-frozen Behind
+            if (sr.right > sr.left && sr.bottom > sr.top && target && IsWindow(target) &&
+                IsWindowVisible(target) && !IsIconic(target)) {
+                int w = sr.right - sr.left;
+                int h = sr.bottom - sr.top;
+                if (EnsureSized(w, h)) {
+                    HMONITOR mon = MonitorFromRect(&sr, MONITOR_DEFAULTTONEAREST);
+                    bool gotNew = false;
+                    bool haveMirror = UpdateMirror(mon, gotNew);
+                    if (haveMirror && (gotNew || dParams || dBounds || fRender)) {
+                        if (CropFromMirror(sr)) {
+                            RenderPass(p);
+                        }
+                    }
+                }
+            }
+
+            DWORD waitMs = (c == GlassCare::Front) ? 16u : 66u;
+            WaitForSingleObject(wakeEvent, waitMs);
+        }
+
+        ReleaseAllD3D();
+    }
+
+    bool CreateUnderlayHwnd() {
+        if (underlay && IsWindow(underlay)) return true;
+        HINSTANCE hInst = GetModuleHandleW(nullptr);
+        static bool s_reg = false;
+        if (!s_reg) {
+            WNDCLASSEXW wc{sizeof(wc)};
+            wc.lpfnWndProc = DefWindowProcW;
+            wc.hInstance = hInst;
+            wc.lpszClassName = kHgOverlayClass;
+            RegisterClassExW(&wc);
+            s_reg = true;
+        }
+        bool isTopmost = (GetWindowLongPtrW(target, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+        DWORD ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP;
+        if (isTopmost) ex |= WS_EX_TOPMOST;
+        underlay = CreateWindowExW(ex, kHgOverlayClass, L"", WS_POPUP,
+                                   0, 0, 16, 16, nullptr, nullptr, hInst, nullptr);
+        if (!underlay) return false;
+        SetWindowDisplayAffinity(underlay, kWdaExcludeFromCapture);
+        lastUiTopmost = isTopmost;
+        lastUiRc = {};
+        lastUiVisible = false;
+        return true;
+    }
+
+    void StartWorker() {
+        stopFlag.store(false, std::memory_order_release);
+        initOk = false;
+        ResetEvent(initDoneEvent);
+        worker = std::thread([this]() { WorkerMain(); });
+        WaitForSingleObject(initDoneEvent, 5000);
+    }
+
+    void StopWorker() {
+        if (worker.joinable()) {
+            stopFlag.store(true, std::memory_order_release);
+            if (wakeEvent) SetEvent(wakeEvent);
+            worker.join();
         }
     }
 };
@@ -649,38 +1017,77 @@ struct HyperGlassHost::Impl {
 HyperGlassHost::HyperGlassHost() = default;
 HyperGlassHost::~HyperGlassHost() { Detach(); }
 
-bool HyperGlassHost::Attach(HWND targetWnd) {
+bool HyperGlassHost::Attach(HWND targetWnd, bool inlineBehindTopmostDcomp) {
     if (!targetWnd || !IsWindow(targetWnd)) return false;
     if (m_attached && m_impl && m_impl->target == targetWnd) return true;
     Detach();
+
     auto* impl = new Impl();
     impl->target = targetWnd;
-    if (!impl->InitDevice() || !impl->EnsureUnderlayWindow()) {
-        impl->ReleaseSurfaces();
-        impl->ReleaseDuplication();
-        if (impl->underlay && IsWindow(impl->underlay)) DestroyWindow(impl->underlay);
+    impl->useInlineTarget = inlineBehindTopmostDcomp;
+    impl->wakeEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    impl->initDoneEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    impl->targetRc = GetVisibleWindowRect(targetWnd);
+    if (!impl->wakeEvent || !impl->initDoneEvent) {
+        if (impl->wakeEvent) CloseHandle(impl->wakeEvent);
+        if (impl->initDoneEvent) CloseHandle(impl->initDoneEvent);
         delete impl;
         return false;
     }
+
+    // Exclude target from capture to avoid self-feedback loops.
+    SetWindowDisplayAffinity(targetWnd, kWdaExcludeFromCapture);
+
+    if (!impl->useInlineTarget) {
+        if (!impl->CreateUnderlayHwnd()) {
+            SetWindowDisplayAffinity(targetWnd, kWdaNone);
+            CloseHandle(impl->wakeEvent);
+            CloseHandle(impl->initDoneEvent);
+            delete impl;
+            return false;
+        }
+    }
+
+    impl->StartWorker();
+
+    // If inline topmost=FALSE DComp target fails (e.g. Windows 11 target conflict), fall back cleanly to underlay HWND.
+    if (!impl->initOk && impl->useInlineTarget) {
+        impl->StopWorker();
+        impl->useInlineTarget = false;
+        if (impl->CreateUnderlayHwnd()) {
+            impl->StartWorker();
+        }
+    }
+
+    if (!impl->initOk) {
+        impl->StopWorker();
+        if (impl->underlay && IsWindow(impl->underlay)) DestroyWindow(impl->underlay);
+        SetWindowDisplayAffinity(targetWnd, kWdaNone);
+        CloseHandle(impl->wakeEvent);
+        CloseHandle(impl->initDoneEvent);
+        delete impl;
+        return false;
+    }
+
     m_impl = impl;
     m_attached = true;
     UpdateBounds();
-    impl->UpdateTimer();
     return true;
 }
 
 void HyperGlassHost::Detach() {
     if (!m_impl) return;
-    if (m_impl->underlay && IsWindow(m_impl->underlay)) {
-        KillTimer(m_impl->underlay, kHgTimerId);
-        ShowWindow(m_impl->underlay, SW_HIDE);
+    HWND target = m_impl->target;
+    HWND underlay = m_impl->underlay;
+    m_impl->StopWorker();
+    if (underlay && IsWindow(underlay)) {
+        DestroyWindow(underlay);
     }
-    m_impl->ReleaseSurfaces();
-    m_impl->ReleaseDuplication();
-    m_impl->TrimDevice();
-    if (m_impl->underlay && IsWindow(m_impl->underlay)) {
-        DestroyWindow(m_impl->underlay);
+    if (target && IsWindow(target)) {
+        SetWindowDisplayAffinity(target, kWdaNone);
     }
+    if (m_impl->wakeEvent) CloseHandle(m_impl->wakeEvent);
+    if (m_impl->initDoneEvent) CloseHandle(m_impl->initDoneEvent);
     delete m_impl;
     m_impl = nullptr;
     m_attached = false;
@@ -688,42 +1095,94 @@ void HyperGlassHost::Detach() {
 
 void HyperGlassHost::SetParams(const HyperGlassParams& params) {
     if (!m_impl) return;
-    m_impl->params = params;
-    m_impl->UpdateTimer();
-    if (m_impl->hasCapturedFrame) m_impl->RenderPass();
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mu);
+        m_impl->params = params;
+        m_impl->dirtyParams = true;
+    }
+    if (m_impl->wakeEvent) SetEvent(m_impl->wakeEvent);
 }
 
 void HyperGlassHost::SetCare(GlassCare care) {
     if (!m_impl) return;
-    m_impl->care = care;
-    if (care == GlassCare::Hidden) {
-        if (m_impl->underlay) ShowWindow(m_impl->underlay, SW_HIDE);
-        m_impl->ReleaseDuplication();
-        m_impl->TrimDevice();
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mu);
+        m_impl->care = care;
+        m_impl->dirtyBounds = true;
     }
-    m_impl->UpdateTimer();
+    if (care == GlassCare::Hidden && !m_impl->useInlineTarget &&
+        m_impl->underlay && IsWindow(m_impl->underlay) && m_impl->lastUiVisible) {
+        ShowWindow(m_impl->underlay, SW_HIDE);
+        m_impl->lastUiVisible = false;
+    }
+    if (m_impl->wakeEvent) SetEvent(m_impl->wakeEvent);
 }
 
 void HyperGlassHost::UpdateBounds() {
     if (!m_impl || !m_impl->target || !IsWindow(m_impl->target)) return;
-    if (m_impl->care == GlassCare::Hidden || !IsWindowVisible(m_impl->target) || IsIconic(m_impl->target)) {
-        if (m_impl->underlay) ShowWindow(m_impl->underlay, SW_HIDE);
+
+    GlassCare curCare;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mu);
+        curCare = m_impl->care;
+    }
+
+    const bool targetShown = (curCare != GlassCare::Hidden) &&
+                             IsWindowVisible(m_impl->target) &&
+                             !IsIconic(m_impl->target);
+    if (!targetShown) {
+        if (!m_impl->useInlineTarget && m_impl->underlay && IsWindow(m_impl->underlay) && m_impl->lastUiVisible) {
+            ShowWindow(m_impl->underlay, SW_HIDE);
+            m_impl->lastUiVisible = false;
+        }
         return;
     }
-    RECT sr{};
-    if (!GetWindowRect(m_impl->target, &sr)) return;
+
+    RECT sr = GetVisibleWindowRect(m_impl->target);
     int w = sr.right - sr.left;
     int h = sr.bottom - sr.top;
-    if (w > 4 && h > 4 && m_impl->EnsureSized(w, h)) {
-        SetWindowPos(m_impl->underlay, m_impl->target, sr.left, sr.top, w, h,
-                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        m_impl->lastScreenRc = sr;
+    if (w <= 4 || h <= 4) return;
+
+    bool boundsChanged = false;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mu);
+        if (!EqualRect(&m_impl->targetRc, &sr)) {
+            m_impl->targetRc = sr;
+            m_impl->dirtyBounds = true;
+            boundsChanged = true;
+        }
+    }
+
+    if (!m_impl->useInlineTarget && m_impl->underlay && IsWindow(m_impl->underlay)) {
+        const bool isTopmost = (GetWindowLongPtrW(m_impl->target, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+        if (isTopmost != m_impl->lastUiTopmost) {
+            LONG_PTR ex = GetWindowLongPtrW(m_impl->underlay, GWL_EXSTYLE);
+            SetWindowLongPtrW(m_impl->underlay, GWL_EXSTYLE,
+                              isTopmost ? (ex | WS_EX_TOPMOST) : (ex & ~WS_EX_TOPMOST));
+            m_impl->lastUiTopmost = isTopmost;
+        }
+        const bool needZOrder = (GetWindow(m_impl->target, GW_HWNDNEXT) != m_impl->underlay);
+        const bool needPos = !EqualRect(&sr, &m_impl->lastUiRc) || needZOrder || !m_impl->lastUiVisible;
+        if (needPos) {
+            SetWindowPos(m_impl->underlay, m_impl->target, sr.left, sr.top, w, h,
+                         SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSENDCHANGING);
+            m_impl->lastUiRc = sr;
+            m_impl->lastUiVisible = true;
+        }
+    }
+
+    if (boundsChanged && m_impl->wakeEvent) {
+        SetEvent(m_impl->wakeEvent);
     }
 }
 
 void HyperGlassHost::RenderNow() {
     if (!m_impl) return;
-    m_impl->Tick();
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mu);
+        m_impl->forceRender = true;
+    }
+    if (m_impl->wakeEvent) SetEvent(m_impl->wakeEvent);
 }
 
 }  // namespace hyperglass

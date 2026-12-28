@@ -1110,9 +1110,12 @@ void FillThemeGradientBackdrop(ID2D1RenderTarget* rt,
 
     ComPtr<ID2D1SolidColorBrush> base;
     ThemeSurfacePalette pal = GetThemeSurfacePalette(theme);
+    const bool isHg = isGlassRegion && (theme.backdropMode == 2);
     const bool useGlass = isGlassRegion && theme.transparencyEnabled && theme.transparency > 0.005f;
     const float tr = std::clamp(theme.transparency, 0.0f, 1.0f);
-    if (useGlass) {
+    if (isHg) {
+        // Leave alpha = 0 so the optical HyperGlass underlay shines through at full clarity.
+    } else if (useGlass) {
         const float baseAlpha = std::clamp(0.78f * (1.0f - tr) * surfaceAlphaScale, 0.0f, 1.0f);
         if (baseAlpha > 0.004f && SUCCEEDED(rt->CreateSolidColorBrush(D2DColor(0x0B0D12, baseAlpha), &base)) && base) {
             rt->FillRectangle(targetRect, base.Get());
@@ -1134,9 +1137,11 @@ void FillThemeGradientBackdrop(ID2D1RenderTarget* rt,
         float rad = theme.angleDeg * (kPi / 180.0f);
         float dx = std::cos(rad) * winW * 0.62f;
         float dy = std::sin(rad) * winH * 0.62f;
-        float alpha = useGlass
-            ? std::clamp(theme.intensity * (0.56f - tr * 0.28f) * surfaceAlphaScale, 0.08f, 0.56f)
-            : std::clamp(theme.intensity * 0.56f * surfaceAlphaScale, 0.06f, 0.60f);
+        float alpha = isHg
+            ? std::clamp(theme.intensity * 0.56f * surfaceAlphaScale * 0.30f, 0.03f, 0.22f)
+            : (useGlass
+                ? std::clamp(theme.intensity * (0.56f - tr * 0.28f) * surfaceAlphaScale, 0.08f, 0.56f)
+                : std::clamp(theme.intensity * 0.56f * surfaceAlphaScale, 0.06f, 0.60f));
 
         int count = std::clamp(theme.colorCount, 1, 3);
         D2D1_GRADIENT_STOP stops[3]{};

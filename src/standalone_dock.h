@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include "hyper_glass.h"
+#include "mac_gradient_theme.h"
 
 #include <atomic>
 #include <memory>
@@ -158,6 +159,8 @@ class StandaloneDock {
 
     HWND m_hwnd = nullptr;
     hyperglass::HyperGlassHost m_hyperGlass;
+    macui::GradientTheme m_hgTheme{};
+    D2D1_RECT_F m_lastHgPillPx{};
     std::vector<HWND> m_triggerHwnds;
     HWND m_tooltipHwnd = nullptr;
     HWND m_previewHwnd = nullptr;

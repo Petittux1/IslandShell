@@ -221,7 +221,7 @@ void MacTerminalWindow::ApplyTheme(const macui::GradientTheme& th) {
     MARGINS m{-1, -1, -1, -1};
     macui::ApplyMacLiquidGlassBackdrop(m_hwnd, m, wantAcrylic);
     if (m_theme.backdropMode == 2) {
-        if (m_hyperGlass.Attach(m_hwnd)) {
+        if (m_hyperGlass.Attach(m_hwnd, false)) {
             hyperglass::HyperGlassParams hp{};
             hp.frost = m_theme.hgFrost;
             hp.refraction = m_theme.hgRefraction;
@@ -232,6 +232,7 @@ void MacTerminalWindow::ApplyTheme(const macui::GradientTheme& th) {
             m_hyperGlass.SetParams(hp);
             m_hyperGlass.SetCare(m_active ? hyperglass::GlassCare::Front
                 : (m_theme.hgFreezeUnfocused ? hyperglass::GlassCare::Frozen : hyperglass::GlassCare::Behind));
+            m_hyperGlass.RenderNow();
         }
     } else {
         m_hyperGlass.Detach();
@@ -607,7 +608,7 @@ void MacTerminalWindow::Render(HDC targetDc) {
     rt->CreateSolidColorBrush(macui::kCanvasD2D(), &br);
     if (br) {
         const D2D1_RECT_F fullR = D2D1::RectF(0, 0, winW, winH);
-        const float bgAlpha = (m_theme.backdropMode == 0) ? 1.0f : (m_theme.backdropMode == 2 ? 0.56f : 0.78f);
+        const float bgAlpha = (m_theme.backdropMode == 0) ? 1.0f : (m_theme.backdropMode == 2 ? 0.12f : 0.78f);
         macui::FillThemeGradientBackdrop(rt, fullR, fullR, m_theme, bgAlpha, m_theme.backdropMode != 0);
 
         const uint32_t effAccent = macui::GetEffectiveAccentRgb(m_theme);
@@ -650,7 +651,7 @@ void MacTerminalWindow::Render(HDC targetDc) {
                 const Pane& pane = *tab->panes[pi];
                 const bool focusedPane = (static_cast<int>(pi) == tab->activePane);
                 D2D1_ROUNDED_RECT prr = D2D1::RoundedRect(pane.rect, 10.0f, 10.0f);
-                br->SetColor(RgbColor(0x0E1017, m_theme.backdropMode == 0 ? 0.96f : (m_theme.backdropMode == 2 ? 0.42f : 0.72f)));
+                br->SetColor(RgbColor(0x0E1017, m_theme.backdropMode == 0 ? 0.96f : (m_theme.backdropMode == 2 ? 0.18f : 0.72f)));
                 rt->FillRoundedRectangle(prr, br.Get());
                 br->SetColor(focusedPane && tab->panes.size() > 1 ? accent : RgbColor(0xFFFFFF, 0.09f));
                 rt->DrawRoundedRectangle(prr, br.Get(), focusedPane && tab->panes.size() > 1 ? 1.5f : 1.0f);
@@ -817,12 +818,13 @@ LRESULT MacTerminalWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
             if (m_hyperGlass.IsAttached()) {
                 m_hyperGlass.SetCare(m_active ? hyperglass::GlassCare::Front
                     : (m_theme.hgFreezeUnfocused ? hyperglass::GlassCare::Frozen : hyperglass::GlassCare::Behind));
+                m_hyperGlass.UpdateBounds();
             }
             Render();
             return 0;
-        case WM_MOVE:
+        case WM_WINDOWPOSCHANGED:
             if (m_hyperGlass.IsAttached()) m_hyperGlass.UpdateBounds();
-            return 0;
+            break;
         case WM_SIZE:
             if (wp == SIZE_MINIMIZED) {
                 KillTimer(m_hwnd, kBlinkTimerId);

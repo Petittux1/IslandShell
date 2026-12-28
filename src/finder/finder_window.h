@@ -423,6 +423,7 @@ private:
     float m_bgCacheDpi = 0.0f;
     bool m_bgCacheValid = false;
     bool m_lastAcrylicEnabled = true;
+    int m_lastBackdropMode = -1;
     Microsoft::WRL::ComPtr<IDWriteFactory> m_dwFactory;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_fontUi12;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_fontUi12Semi;

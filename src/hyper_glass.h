@@ -10,11 +10,11 @@ enum class GlassCare {
     Front,   // Active focused window: updates up to 60 Hz when dirty
     Behind,  // Unfocused window: throttled to 15 FPS (or Frozen if freezeUnfocused)
     Frozen,  // Keeps last rendered frame, 0% CPU/GPU
-    Hidden,  // Releases DXGI duplication + Trim(), 0% CPU/GPU/VRAM
+    Hidden,  // Releases DXGI duplication + mirror + Trim(), 0% CPU/GPU/VRAM
 };
 
 struct HyperGlassParams {
-    float frost = 0.65f;           // 0.0 .. 1.0 (blur pyramid depth)
+    float frost = 0.65f;           // 0.0 .. 1.0 (blur mix & pyramid depth)
     float refraction = 0.45f;      // 0.0 .. 1.0 (SDF rounded-rect edge distortion)
     float tint = 0.35f;            // 0.0 .. 1.0 (dark/accent tint mix)
     float saturation = 1.18f;      // 0.5 .. 1.8 (color saturation boost)
@@ -24,10 +24,13 @@ struct HyperGlassParams {
     bool hasLens = false;          // optional inner elevated sliding glass card (e.g. Alt+Tab)
     D2D1_RECT_F lensRectPx{};
     float lensRadiusPx = 10.0f;
+    bool useClipRect = false;      // clip glass SDF to clipRectPx instead of full target bounds (e.g. Dock pill)
+    D2D1_RECT_F clipRectPx{};      // in target-local physical pixels
 };
 
-// Shared optical glass underlay engine using an isolated D3D11 + DirectComposition
-// device, 13-tap Jimenez mip-pyramid blur, DXBC disk cache, and DXGI Desktop Duplication.
+// Shared optical glass underlay engine using a monitor-matched D3D11 + DirectComposition
+// device on a dedicated background worker thread, 13-tap Jimenez mip-pyramid blur,
+// DXBC disk cache, persistent monitor mirror texture, and DXGI Desktop Duplication.
 // Zero CPU/GPU/VRAM allocated until Attach() is actually called.
 class HyperGlassHost {
 public:
@@ -37,16 +40,19 @@ public:
     HyperGlassHost(const HyperGlassHost&) = delete;
     HyperGlassHost& operator=(const HyperGlassHost&) = delete;
 
-    // Creates/attaches an optical glass backdrop surface tracking targetWnd.
-    // Returns false cleanly if D3D11/DXGI/d3dcompiler_47 is unavailable.
-    bool Attach(HWND targetWnd);
+    // inlineBehindTopmostDcomp=true: attach IDCompositionTarget(targetWnd, FALSE) directly
+    // behind targetWnd's own topmost=TRUE DComp surface (use for StandaloneDock).
+    // If that fails on Windows 11, falls back cleanly to a paired underlay HWND.
+    // inlineBehindTopmostDcomp=false: use a paired WS_EX_NOREDIRECTIONBITMAP underlay HWND
+    // behind targetWnd (use for GDI/MacGlassSurface windows: Finder, Monitor, Terminal, AltTab).
+    bool Attach(HWND targetWnd, bool inlineBehindTopmostDcomp = false);
     void Detach();
     bool IsAttached() const { return m_attached; }
 
     void SetParams(const HyperGlassParams& params);
     void SetCare(GlassCare care);
-    void UpdateBounds();  // Call on WM_MOVE / WM_SIZE / WM_DPICHANGED
-    void RenderNow();     // Immediate refresh (e.g. during Alt+Tab sliding lens animation)
+    void UpdateBounds();  // Call on UI thread from WM_WINDOWPOSCHANGED / WM_SIZE / WM_ACTIVATE
+    void RenderNow();     // Wakes worker for immediate refresh
 
 private:
     struct Impl;

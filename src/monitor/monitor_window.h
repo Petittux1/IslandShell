@@ -176,6 +176,7 @@ private:
     MonitorTab m_bgCacheTab = MonitorTab::Processes;
     bool m_bgCacheValid = false;
     bool m_lastAcrylicEnabled = true;
+    int m_lastBackdropMode = -1;
     bool m_inSizeMove = false;
     bool m_pendingSnapRefresh = false;
     ID2D1DCRenderTarget* m_rt = nullptr;  // valid only during Render()

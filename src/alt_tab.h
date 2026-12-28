@@ -4,6 +4,7 @@
 #include <dwmapi.h>
 
 #include "hyper_glass.h"
+#include "mac_gradient_theme.h"
 #include "mac_ui_theme.h"
 
 #include <atomic>
@@ -49,6 +50,7 @@ class AltTabSwitcher {
     macui::MacGlassSurface m_surface;
     hyperglass::HyperGlassHost m_hyperGlass;
     macui::HighResFramePacer m_slidePacer;
+    macui::GradientTheme m_cachedHgTheme{};
     bool m_slidingActive = false;
     bool m_useHyperGlass = false;
     bool m_useSlidingGlass = true;

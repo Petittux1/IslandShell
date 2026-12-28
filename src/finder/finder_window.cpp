@@ -466,7 +466,8 @@ bool MacFinderWindow::Create(const std::wstring& initialPath, const std::wstring
     m_shelfPaths = LoadShelfPaths();
     m_workspaces = LoadWorkspaces();
     macui::SetGlassMenuAccentColor(macui::GetEffectiveAccentRgb(m_theme));
-    m_lastAcrylicEnabled = m_theme.transparencyEnabled && m_theme.transparency > 0.005f;
+    m_lastAcrylicEnabled = (m_theme.backdropMode == 1) && m_theme.transparency > 0.005f;
+    m_lastBackdropMode = m_theme.backdropMode;
     m_dpiScale = macui::GetWindowDpiScale(m_hwnd);
     MARGINS glassMargins{
         macui::DipToPx(kSidebarW + kCardRadius, m_dpiScale),
@@ -702,19 +703,20 @@ void MacFinderWindow::EnsureGridImageList() {
 void MacFinderWindow::ApplyTheme(const macui::GradientTheme& theme) {
     m_theme = theme;
     m_bgCacheValid = false;
-    const bool wantAcrylic = m_theme.transparencyEnabled && m_theme.transparency > 0.005f;
-    if (m_hwnd && wantAcrylic != m_lastAcrylicEnabled) {
+    const bool wantAcrylic = (m_theme.backdropMode == 1) && m_theme.transparency > 0.005f;
+    if (m_hwnd && (wantAcrylic != m_lastAcrylicEnabled || m_theme.backdropMode != m_lastBackdropMode)) {
         m_lastAcrylicEnabled = wantAcrylic;
+        m_lastBackdropMode = m_theme.backdropMode;
         MARGINS glassMargins{
             macui::DipToPx(kSidebarW + kCardRadius, m_dpiScale),
             macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale),
             macui::DipToPx(kTitlebarH + kCardRadius, m_dpiScale),
             macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale)
         };
-        macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, m_lastAcrylicEnabled && m_theme.backdropMode == 1);
+        macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, wantAcrylic);
     }
     if (m_hwnd && m_theme.backdropMode == 2) {
-        if (m_hyperGlass.Attach(m_hwnd)) {
+        if (m_hyperGlass.Attach(m_hwnd, false)) {
             hyperglass::HyperGlassParams hp{};
             hp.frost = m_theme.hgFrost;
             hp.refraction = m_theme.hgRefraction;
@@ -725,6 +727,7 @@ void MacFinderWindow::ApplyTheme(const macui::GradientTheme& theme) {
             m_hyperGlass.SetParams(hp);
             m_hyperGlass.SetCare(m_active ? hyperglass::GlassCare::Front
                 : (m_theme.hgFreezeUnfocused ? hyperglass::GlassCare::Frozen : hyperglass::GlassCare::Behind));
+            m_hyperGlass.RenderNow();
         }
     } else {
         m_hyperGlass.Detach();
@@ -4714,7 +4717,8 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             macui::DipToPx(kTitlebarH + kCardRadius, m_dpiScale),
             macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale)
         };
-        m_lastAcrylicEnabled = m_theme.transparencyEnabled && m_theme.transparency > 0.005f;
+        m_lastAcrylicEnabled = (m_theme.backdropMode == 1) && m_theme.transparency > 0.005f;
+        m_lastBackdropMode = m_theme.backdropMode;
         macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, m_lastAcrylicEnabled, true);
         SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
@@ -4802,6 +4806,7 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             if (m_hyperGlass.IsAttached()) {
                 m_hyperGlass.SetCare(m_active ? hyperglass::GlassCare::Front
                     : (m_theme.hgFreezeUnfocused ? hyperglass::GlassCare::Frozen : hyperglass::GlassCare::Behind));
+                m_hyperGlass.UpdateBounds();
             }
             RenderChrome();
             return 0;
@@ -4815,7 +4820,8 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 macui::DipToPx(kTitlebarH + kCardRadius, m_dpiScale),
                 macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale)
             };
-            m_lastAcrylicEnabled = m_theme.transparencyEnabled && m_theme.transparency > 0.005f;
+            m_lastAcrylicEnabled = (m_theme.backdropMode == 1) && m_theme.transparency > 0.005f;
+            m_lastBackdropMode = m_theme.backdropMode;
             macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, m_lastAcrylicEnabled);
             for (auto& p : m_panes) {
                 if (p.listView) p.listView->SetDpiScale(m_dpiScale);
@@ -4833,7 +4839,6 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         case WM_MOVE:
-            if (m_hyperGlass.IsAttached()) m_hyperGlass.UpdateBounds();
             if (m_previewWing) m_previewWing->SyncToOwner();
             return 0;
         case WM_WINDOWPOSCHANGED:

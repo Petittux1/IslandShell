@@ -6421,9 +6421,6 @@ text = replace_exact(
     f"        TellExplorerProgress();{nl}"
     f"    }}",
     f"    const bool slowTick = ((m_slowTick++ % 5) == 0);{nl}"
-    f"    if (m_main && (m_slowTick % 60) == 0) {{{nl}"
-    f"        TrimSharedShellGpu();{nl}"
-    f"    }}{nl}"
     f"    // (The line's time to fade, see islandLineFade: the frames start it.){nl}"
     f"    if (m_lineFade > 0 && LineFadeDue(NowSeconds())) {{{nl}"
     f"        StartAnimating();{nl}"

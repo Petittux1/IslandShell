@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <shellscalingapi.h>
 
 #include <algorithm>
@@ -21,6 +22,13 @@ constexpr PCWSTR kReloadMsgName = L"MacIslandDock_HyperMouseReload";
 constexpr PCWSTR kRegSettings = L"Software\\MacIslandDock\\Settings";
 constexpr PCWSTR kOverlayClass = L"MacIslandDock_HyperMouseOverlay";
 constexpr PCWSTR kInputClass = L"MacIslandDock_HyperMouseInput";
+constexpr DWORD kWdaExcludeFromCapture = 0x00000011u;
+
+constexpr double kReportGapSec = 0.030;   // bridge 125 Hz mouse reports on 180+ Hz screens
+constexpr double kIdleSleepSec = 0.120;   // drop back to blocking wait 120 ms after stop
+constexpr size_t kMaxTrailPoints = 512;
+constexpr int kMaxCopies = 40;
+constexpr int kMaxBoxPx = 1024;
 
 int ReadRegInt(PCWSTR name, int fallback, int lo, int hi) {
     DWORD val = 0;
@@ -48,8 +56,8 @@ HmConfig LoadConfig() {
 
 struct TrailSample {
     double tSec = 0.0;
-    int x = 0;
-    int y = 0;
+    float x = 0.0f;
+    float y = 0.0f;
 };
 
 struct CachedCursorBmp {
@@ -108,7 +116,6 @@ bool ExtractCursorBitmap(HCURSOR hCur, CachedCursorBmp& out) {
                 else out.pbgra[i] |= 0xFF000000u;
             }
         } else if (anyAlpha) {
-            // Premultiply RGB if straight alpha
             for (uint32_t& px : out.pbgra) {
                 uint32_t a = (px >> 24) & 0xFF;
                 uint32_t r = ((px >> 16) & 0xFF) * a / 255;
@@ -118,16 +125,15 @@ bool ExtractCursorBitmap(HCURSOR hCur, CachedCursorBmp& out) {
             }
         }
     } else if (hasMask) {
-        // Monochrome cursor (e.g. I-beam): top half AND mask, bottom half XOR mask
         bmi.bmiHeader.biHeight = -(h * 2);
         std::vector<uint32_t> full(static_cast<size_t>(w) * h * 2, 0);
         GetDIBits(hdc, ii.hbmMask, 0, static_cast<UINT>(h * 2), full.data(), &bmi, DIB_RGB_COLORS);
         for (int i = 0; i < w * h; i++) {
             bool andBit = (full[i] & 0x00FFFFFFu) != 0;
             bool xorBit = (full[w * h + i] & 0x00FFFFFFu) != 0;
-            if (!andBit && xorBit) out.pbgra[i] = 0xFFFFFFFFu;       // white
-            else if (!andBit && !xorBit) out.pbgra[i] = 0xFF000000u; // black
-            else if (andBit && xorBit) out.pbgra[i] = 0xC0FFFFFFu;   // invert hint
+            if (!andBit && xorBit) out.pbgra[i] = 0xFFFFFFFFu;
+            else if (!andBit && !xorBit) out.pbgra[i] = 0xFF000000u;
+            else if (andBit && xorBit) out.pbgra[i] = 0xC0FFFFFFu;
             else out.pbgra[i] = 0;
         }
     }
@@ -149,16 +155,28 @@ double QpcSec() {
     return static_cast<double>(now.QuadPart) * inv;
 }
 
+UINT QueryPointDpi(POINT pt) {
+    HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    UINT dx = 96, dy = 96;
+    if (SUCCEEDED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy)) && dx > 0) {
+        return dx;
+    }
+    return 96;
+}
+
 struct HmState {
     HmConfig cfg;
     UINT reloadMsg = 0;
     HWND overlay = nullptr;
     bool overlayVisible = false;
-    bool active = false;
-    double lastMoveSec = 0.0;
-    TrailSample ring[16]{};
-    int ringCount = 0;
-    int ringHead = 0;
+    bool woken = false;
+    bool hasLastPt = false;
+    POINT lastPt{};
+    double prevFrameSec = 0.0;
+    double sinceMoveSec = 0.0;
+    float fade = 0.0f;
+
+    std::vector<TrailSample> trail;  // oldest -> newest, pre-reserved to kMaxTrailPoints
     std::unordered_map<HCURSOR, CachedCursorBmp> cursorCache;
     HDC memDc = nullptr;
     HBITMAP dib = nullptr;
@@ -167,30 +185,14 @@ struct HmState {
     int dibW = 0;
     int dibH = 0;
 
-    void PushSample(double t, int x, int y) {
-        ring[ringHead] = {t, x, y};
-        ringHead = (ringHead + 1) % 16;
-        if (ringCount < 16) ringCount++;
-    }
+    HmState() { trail.reserve(kMaxTrailPoints); }
 
-    TrailSample GetSampleBack(int ago) const {
-        int idx = (ringHead - 1 - ago + 16) % 16;
-        return ring[idx];
-    }
-
-    float ComputeSpeedCmS() const {
-        if (ringCount < 2) return 0.0f;
-        TrailSample cur = GetSampleBack(0);
-        TrailSample prev = GetSampleBack(std::min(ringCount - 1, 2));
-        double dt = cur.tSec - prev.tSec;
-        if (dt <= 0.0005 || dt > 0.25) return 0.0f;
-        float distPx = std::hypot(static_cast<float>(cur.x - prev.x), static_cast<float>(cur.y - prev.y));
-        POINT pt{cur.x, cur.y};
-        HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-        UINT dx = 96, dy = 96;
-        GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy);
-        float pxPerCm = (dx > 0 ? static_cast<float>(dx) : 96.0f) / 2.54f;
-        return static_cast<float>((distPx / pxPerCm) / dt);
+    void ResetTrail() {
+        trail.clear();
+        hasLastPt = false;
+        sinceMoveSec = 0.0;
+        fade = 0.0f;
+        prevFrameSec = 0.0;
     }
 
     const CachedCursorBmp* GetCurrentCursorBmp() {
@@ -235,82 +237,177 @@ struct HmState {
         }
     }
 
-    void RenderTrail(double nowSec) {
-        if (!overlay || ringCount < 2) {
+    void StepAndRenderFrame(double nowSec) {
+        if (!overlay) return;
+        const double windowSec = std::max(0.010, cfg.lengthMs / 1000.0);
+        const double dt = (prevFrameSec > 0.0)
+            ? std::clamp(nowSec - prevFrameSec, 0.001, 0.050)
+            : (1.0 / 60.0);
+        prevFrameSec = nowSec;
+
+        POINT pt{};
+        if (!GetCursorPos(&pt)) {
             HideOverlay();
             return;
         }
-        const double windowSec = cfg.lengthMs / 1000.0;
+
+        sinceMoveSec += dt;
+        if (!hasLastPt) {
+            lastPt = pt;
+            hasLastPt = true;
+            sinceMoveSec = 0.0;
+        } else if (pt.x != lastPt.x || pt.y != lastPt.y) {
+            const float distPx = std::hypot(static_cast<float>(pt.x - lastPt.x),
+                                            static_cast<float>(pt.y - lastPt.y));
+            const double moveDt = std::max(sinceMoveSec, 0.001);
+            const float speedPxPerSec = static_cast<float>(distPx / moveDt);
+            const float threshPxPerSec = (static_cast<float>(cfg.speedCmS) / 2.54f) *
+                                         static_cast<float>(QueryPointDpi(pt));
+            if (speedPxPerSec >= threshPxPerSec) {
+                fade = 1.0f;
+            } else {
+                fade = std::max(0.0f, fade - static_cast<float>(dt / windowSec));
+            }
+            lastPt = pt;
+            sinceMoveSec = 0.0;
+        } else if (sinceMoveSec >= kReportGapSec) {
+            fade = std::max(0.0f, fade - static_cast<float>(dt / windowSec));
+        }
+
+        if (trail.size() >= kMaxTrailPoints) {
+            trail.erase(trail.begin());
+        }
+        trail.push_back({nowSec, static_cast<float>(pt.x), static_cast<float>(pt.y)});
+
+        // Prune samples older than trail window (keep at least newest sample)
+        size_t keepFrom = 0;
+        while (keepFrom + 1 < trail.size() && (nowSec - trail[keepFrom].tSec) > windowSec) {
+            keepFrom++;
+        }
+        if (keepFrom > 0) {
+            trail.erase(trail.begin(), trail.begin() + static_cast<ptrdiff_t>(keepFrom));
+        }
+
+        if (fade <= 0.01f || trail.size() < 2) {
+            HideOverlay();
+            if (fade <= 0.0f && sinceMoveSec >= kIdleSleepSec) {
+                ResetTrail();
+                woken = false;
+            }
+            return;
+        }
+
+        // Compute total arc length (walk newest -> oldest)
+        float totalArc = 0.0f;
+        for (size_t i = trail.size() - 1; i > 0; i--) {
+            totalArc += std::hypot(trail[i].x - trail[i - 1].x,
+                                   trail[i].y - trail[i - 1].y);
+        }
+        if (totalArc < 2.0f) {
+            HideOverlay();
+            if (fade <= 0.0f && sinceMoveSec >= kIdleSleepSec) {
+                ResetTrail();
+                woken = false;
+            }
+            return;
+        }
+
         const CachedCursorBmp* cur = GetCurrentCursorBmp();
         if (!cur || cur->pbgra.empty()) {
             HideOverlay();
             return;
         }
 
-        // Collect recent samples within trail window
+        // Generate dense polyline ghost copies along the recent path (newest -> oldest)
         struct Ghost { int x; int y; float alpha; };
         std::vector<Ghost> ghosts;
-        ghosts.reserve(8);
-        TrailSample newest = GetSampleBack(0);
-        for (int i = 1; i < ringCount; i++) {
-            TrailSample s = GetSampleBack(i);
-            double age = nowSec - s.tSec;
-            if (age > windowSec) break;
-            if (s.x == newest.x && s.y == newest.y) continue;
-            float fade = 1.0f - static_cast<float>(age / windowSec);
-            float a = fade * fade * (cfg.opacityPct / 100.0f);
-            if (a > 0.02f) {
-                ghosts.push_back({s.x - cur->hotX, s.y - cur->hotY, a});
-                if (ghosts.size() >= 8) break;
+        ghosts.reserve(kMaxCopies);
+
+        const float stepPx = std::max(2.5f, totalArc / 36.0f);
+        float walked = 0.0f;
+        float nextSample = 1.5f;  // keep immediate real pointer crisp
+
+        int minX = 0, minY = 0, maxX = 0, maxY = 0;
+        bool haveBox = false;
+        const float maxOpacity = cfg.opacityPct / 100.0f;
+
+        for (size_t i = trail.size() - 1; i > 0 && static_cast<int>(ghosts.size()) < kMaxCopies; i--) {
+            const auto& a = trail[i];
+            const auto& b = trail[i - 1];
+            const float dx = b.x - a.x;
+            const float dy = b.y - a.y;
+            const float segLen = std::hypot(dx, dy);
+            if (segLen < 0.01f) continue;
+
+            while (nextSample <= walked + segLen && static_cast<int>(ghosts.size()) < kMaxCopies) {
+                const float frac = (nextSample - walked) / segLen;
+                const float gx = a.x + dx * frac;
+                const float gy = a.y + dy * frac;
+                const int px = static_cast<int>(std::lround(gx)) - cur->hotX;
+                const int py = static_cast<int>(std::lround(gy)) - cur->hotY;
+
+                const int candMinX = haveBox ? std::min(minX, px) : px;
+                const int candMinY = haveBox ? std::min(minY, py) : py;
+                const int candMaxX = haveBox ? std::max(maxX, px + cur->w) : (px + cur->w);
+                const int candMaxY = haveBox ? std::max(maxY, py + cur->h) : (py + cur->h);
+                if (candMaxX - candMinX > kMaxBoxPx || candMaxY - candMinY > kMaxBoxPx) {
+                    goto done_ghosts;  // drop farthest ghosts cleanly
+                }
+
+                const float u = std::clamp(nextSample / std::max(totalArc, 1.0f), 0.0f, 1.0f);
+                const float inv = 1.0f - u;
+                const float alpha = inv * inv * fade * maxOpacity;
+                if (alpha > 0.012f) {
+                    ghosts.push_back({px, py, alpha});
+                    minX = candMinX;
+                    minY = candMinY;
+                    maxX = candMaxX;
+                    maxY = candMaxY;
+                    haveBox = true;
+                }
+                nextSample += stepPx;
             }
+            walked += segLen;
         }
-        if (ghosts.empty()) {
+    done_ghosts:
+        if (ghosts.empty() || !haveBox) {
             HideOverlay();
             return;
         }
 
-        int minX = ghosts[0].x, minY = ghosts[0].y;
-        int maxX = ghosts[0].x + cur->w, maxY = ghosts[0].y + cur->h;
-        for (const auto& g : ghosts) {
-            minX = std::min(minX, g.x);
-            minY = std::min(minY, g.y);
-            maxX = std::max(maxX, g.x + cur->w);
-            maxY = std::max(maxY, g.y + cur->h);
-        }
-        int bw = std::clamp(maxX - minX, 1, 1024);
-        int bh = std::clamp(maxY - minY, 1, 1024);
+        const int bw = std::clamp(maxX - minX, 1, kMaxBoxPx);
+        const int bh = std::clamp(maxY - minY, 1, kMaxBoxPx);
         if (!EnsureDib(bw, bh)) return;
 
-        // Clear tight bounding box only
         for (int y = 0; y < bh; y++) {
             std::memset(dibBits + static_cast<size_t>(y) * dibW, 0, static_cast<size_t>(bw) * 4);
         }
 
-        // Composite ghosts oldest -> newest
+        // Composite ghosts oldest -> newest (premultiplied alpha-over)
         for (int gi = static_cast<int>(ghosts.size()) - 1; gi >= 0; gi--) {
             const auto& g = ghosts[gi];
             const int ox = g.x - minX;
             const int oy = g.y - minY;
             const uint32_t alpha255 = static_cast<uint32_t>(std::clamp(g.alpha, 0.0f, 1.0f) * 255.0f);
             for (int sy = 0; sy < cur->h; sy++) {
-                int dy = oy + sy;
+                const int dy = oy + sy;
                 if (dy < 0 || dy >= bh) continue;
                 for (int sx = 0; sx < cur->w; sx++) {
-                    int dx = ox + sx;
+                    const int dx = ox + sx;
                     if (dx < 0 || dx >= bw) continue;
-                    uint32_t sp = cur->pbgra[static_cast<size_t>(sy) * cur->w + sx];
-                    uint32_t sa = (sp >> 24) * alpha255 / 255;
+                    const uint32_t sp = cur->pbgra[static_cast<size_t>(sy) * cur->w + sx];
+                    const uint32_t sa = ((sp >> 24) * alpha255) / 255;
                     if (sa == 0) continue;
-                    uint32_t sr = ((sp >> 16) & 0xFF) * alpha255 / 255;
-                    uint32_t sg = ((sp >> 8) & 0xFF) * alpha255 / 255;
-                    uint32_t sb = (sp & 0xFF) * alpha255 / 255;
+                    const uint32_t sr = (((sp >> 16) & 0xFF) * alpha255) / 255;
+                    const uint32_t sg = (((sp >> 8) & 0xFF) * alpha255) / 255;
+                    const uint32_t sb = ((sp & 0xFF) * alpha255) / 255;
 
                     uint32_t& dp = dibBits[static_cast<size_t>(dy) * dibW + dx];
-                    uint32_t invA = 255 - sa;
-                    uint32_t da = sa + (((dp >> 24) & 0xFF) * invA / 255);
-                    uint32_t dr = std::min<uint32_t>(255, sr + (((dp >> 16) & 0xFF) * invA / 255));
-                    uint32_t dg = std::min<uint32_t>(255, sg + (((dp >> 8) & 0xFF) * invA / 255));
-                    uint32_t db = std::min<uint32_t>(255, sb + ((dp & 0xFF) * invA / 255));
+                    const uint32_t invA = 255 - sa;
+                    const uint32_t da = sa + (((dp >> 24) & 0xFF) * invA) / 255;
+                    const uint32_t dr = std::min<uint32_t>(255, sr + (((dp >> 16) & 0xFF) * invA) / 255);
+                    const uint32_t dg = std::min<uint32_t>(255, sg + (((dp >> 8) & 0xFF) * invA) / 255);
+                    const uint32_t db = std::min<uint32_t>(255, sb + ((dp & 0xFF) * invA) / 255);
                     dp = (da << 24) | (dr << 16) | (dg << 8) | db;
                 }
             }
@@ -320,11 +417,12 @@ struct HmState {
         SIZE sz{bw, bh};
         POINT ptSrc{0, 0};
         BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        UpdateLayeredWindow(overlay, nullptr, &ptDst, &sz, memDc, &ptSrc, 0, &bf, ULW_ALPHA);
         if (!overlayVisible) {
-            ShowWindow(overlay, SW_SHOWNA);
+            SetWindowPos(overlay, HWND_TOPMOST, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
             overlayVisible = true;
         }
-        UpdateLayeredWindow(overlay, nullptr, &ptDst, &sz, memDc, &ptSrc, 0, &bf, ULW_ALPHA);
     }
 
     ~HmState() {
@@ -343,15 +441,7 @@ LRESULT CALLBACK InputWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     if (g_hm && msg == WM_INPUT) {
-        POINT pt{};
-        if (GetCursorPos(&pt)) {
-            double now = QpcSec();
-            g_hm->PushSample(now, pt.x, pt.y);
-            if (g_hm->ComputeSpeedCmS() >= static_cast<float>(g_hm->cfg.speedCmS)) {
-                g_hm->active = true;
-                g_hm->lastMoveSec = now;
-            }
-        }
+        g_hm->woken = true;
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
@@ -360,6 +450,8 @@ LRESULT CALLBACK InputWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }  // namespace
 
 int RunHyperMouseProcess() {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
     HANDLE hMutex = CreateMutexW(nullptr, TRUE, kMutexName);
     if (!hMutex || GetLastError() == ERROR_ALREADY_EXISTS) {
         if (hMutex) CloseHandle(hMutex);
@@ -391,10 +483,15 @@ int RunHyperMouseProcess() {
     state.reloadMsg = RegisterWindowMessageW(kReloadMsgName);
     g_hm = &state;
 
-    HWND hInput = CreateWindowExW(0, kInputClass, L"", WS_OVERLAPPED, 0, 0, 0, 0, HWND_MESSAGE, nullptr, hInst, nullptr);
+    HWND hInput = CreateWindowExW(0, kInputClass, L"", WS_OVERLAPPED, 0, 0, 0, 0,
+                                  HWND_MESSAGE, nullptr, hInst, nullptr);
     state.overlay = CreateWindowExW(
         WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         kOverlayClass, L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, hInst, nullptr);
+    if (state.overlay) {
+        // Keep cursor blur trails out of HyperGlass desktop capture.
+        SetWindowDisplayAffinity(state.overlay, kWdaExcludeFromCapture);
+    }
 
     if (hInput) {
         RAWINPUTDEVICE rid{};
@@ -408,7 +505,7 @@ int RunHyperMouseProcess() {
     bool running = true;
     while (running) {
         // Sleep in kernel wait when idle -> 0.000% CPU usage
-        DWORD timeout = state.active ? 0 : INFINITE;
+        DWORD timeout = state.woken ? 0 : INFINITE;
         DWORD wr = MsgWaitForMultipleObjects(1, &hStop, FALSE, timeout, QS_ALLINPUT);
         if (wr == WAIT_OBJECT_0) {
             break;
@@ -421,16 +518,9 @@ int RunHyperMouseProcess() {
         }
         if (!running) break;
 
-        if (state.active) {
-            double now = QpcSec();
-            if (now - state.lastMoveSec > 0.100) {
-                state.HideOverlay();
-                state.active = false;
-                state.ringCount = 0;
-            } else {
-                state.RenderTrail(now);
-                if (FAILED(DwmFlush())) Sleep(16);
-            }
+        if (state.woken) {
+            if (FAILED(DwmFlush())) Sleep(8);
+            state.StepAndRenderFrame(QpcSec());
         }
     }
 
@@ -461,7 +551,9 @@ void SyncHyperMouseProcess() {
         CloseHandle(existing);
         UINT reloadMsg = RegisterWindowMessageW(kReloadMsgName);
         if (reloadMsg) {
-            PostMessageW(HWND_BROADCAST, reloadMsg, 0, 0);
+            if (HWND hIn = FindWindowExW(HWND_MESSAGE, nullptr, kInputClass, nullptr)) {
+                PostMessageW(hIn, reloadMsg, 0, 0);
+            }
         }
         return;
     }
@@ -475,6 +567,14 @@ void SyncHyperMouseProcess() {
                        CREATE_DEFAULT_ERROR_MODE, nullptr, nullptr, &si, &pi)) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
+    } else if (GetLastError() == ERROR_ELEVATION_REQUIRED) {
+        SHELLEXECUTEINFOW sei{sizeof(sei)};
+        sei.fMask = SEE_MASK_NOASYNC;
+        sei.lpVerb = L"open";
+        sei.lpFile = selfPath;
+        sei.lpParameters = L"--hypermouse";
+        sei.nShow = SW_HIDE;
+        ShellExecuteExW(&sei);
     }
 }
 

@@ -175,7 +175,8 @@ bool MacMonitorWindow::Create() {
     ChangeWindowMessageFilterEx(m_hwnd, maci18n::GetLangChangedMessage(), MSGFLT_ALLOW, nullptr);
 
     m_theme = macui::LoadGradientTheme();
-    m_lastAcrylicEnabled = m_theme.transparencyEnabled && m_theme.transparency > 0.005f;
+    m_lastAcrylicEnabled = (m_theme.backdropMode == 1) && m_theme.transparency > 0.005f;
+    m_lastBackdropMode = m_theme.backdropMode;
     m_dpiScale = macui::GetWindowDpiScale(m_hwnd);
     UpdateLiquidGlassMargins();
     SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
@@ -395,13 +396,14 @@ LRESULT CALLBACK MacMonitorWindow::SearchEditProc(HWND hwnd, UINT msg, WPARAM wP
 void MacMonitorWindow::ApplyTheme(const macui::GradientTheme& theme) {
     m_theme = theme;
     m_bgCacheValid = false;
-    const bool wantAcrylic = m_theme.transparencyEnabled && m_theme.transparency > 0.005f;
-    if (m_hwnd && wantAcrylic != m_lastAcrylicEnabled) {
+    const bool wantAcrylic = (m_theme.backdropMode == 1) && m_theme.transparency > 0.005f;
+    if (m_hwnd && (wantAcrylic != m_lastAcrylicEnabled || m_theme.backdropMode != m_lastBackdropMode)) {
         m_lastAcrylicEnabled = wantAcrylic;
+        m_lastBackdropMode = m_theme.backdropMode;
         UpdateLiquidGlassMargins();
     }
     if (m_hwnd && m_theme.backdropMode == 2) {
-        if (m_hyperGlass.Attach(m_hwnd)) {
+        if (m_hyperGlass.Attach(m_hwnd, false)) {
             hyperglass::HyperGlassParams hp{};
             hp.frost = m_theme.hgFrost;
             hp.refraction = m_theme.hgRefraction;
@@ -412,6 +414,7 @@ void MacMonitorWindow::ApplyTheme(const macui::GradientTheme& theme) {
             m_hyperGlass.SetParams(hp);
             m_hyperGlass.SetCare(m_active ? hyperglass::GlassCare::Front
                 : (m_theme.hgFreezeUnfocused ? hyperglass::GlassCare::Frozen : hyperglass::GlassCare::Behind));
+            m_hyperGlass.RenderNow();
         }
     } else {
         m_hyperGlass.Detach();
@@ -512,7 +515,8 @@ void MacMonitorWindow::UpdateLiquidGlassMargins(bool forceRefresh) {
         macui::DipToPx(kTitlebarH + kCardRadius, m_dpiScale),
         macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale)
     };
-    m_lastAcrylicEnabled = m_theme.transparencyEnabled && m_theme.transparency > 0.005f;
+    m_lastAcrylicEnabled = (m_theme.backdropMode == 1) && m_theme.transparency > 0.005f;
+    m_lastBackdropMode = m_theme.backdropMode;
     macui::ApplyMacLiquidGlassBackdrop(m_hwnd, m, m_lastAcrylicEnabled, forceRefresh);
 }
 
@@ -1836,9 +1840,13 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             if (m_hyperGlass.IsAttached()) {
                 m_hyperGlass.SetCare(m_active ? hyperglass::GlassCare::Front
                     : (m_theme.hgFreezeUnfocused ? hyperglass::GlassCare::Frozen : hyperglass::GlassCare::Behind));
+                m_hyperGlass.UpdateBounds();
             }
             Render();
             return 0;
+        case WM_WINDOWPOSCHANGED:
+            if (m_hyperGlass.IsAttached()) m_hyperGlass.UpdateBounds();
+            break;
         case WM_DPICHANGED: {
             m_dpiScale = static_cast<float>(HIWORD(wParam)) / 96.0f;
             DiscardD2D();
