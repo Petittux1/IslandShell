@@ -1,6 +1,7 @@
 #pragma once
 
 #include "perf_sampler.h"
+#include "../hyper_glass.h"
 #include "../mac_d2d_table.h"
 #include "../mac_gradient_theme.h"
 #include "../mac_ui_theme.h"
@@ -148,6 +149,7 @@ private:
     PerfSampler m_sampler;
 
     macui::GradientTheme m_theme;
+    hyperglass::HyperGlassHost m_hyperGlass;
 
     // Geometry rects (DIP)
     D2D1_RECT_F m_segProcRect{};

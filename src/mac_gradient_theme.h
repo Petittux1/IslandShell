@@ -22,6 +22,12 @@ struct GradientTheme {
     uint32_t accentRgb = 0x0A84FF;   // custom accent color (default macOS blue)
     bool transparencyEnabled = true; // enable Acrylic glass transparency on window chrome
     float transparency = 0.55f;      // 0.0 (solid) .. 1.0 (maximum glass transparency)
+    int backdropMode = 1;            // 0 = Opaque, 1 = Acrylic, 2 = HyperGlass
+    float hgFrost = 0.65f;           // 0.0 .. 1.0
+    float hgRefraction = 0.45f;      // 0.0 .. 1.0
+    float hgTint = 0.35f;            // 0.0 .. 1.0
+    float hgSaturation = 1.18f;      // 0.5 .. 1.8
+    bool hgFreezeUnfocused = true;   // freeze capture when unfocused (0% GPU/CPU)
     bool macosIconsFinder = false;   // optional macOS icon pack in MacFinder
     bool macosIconsDesktop = false;  // optional macOS icon pack on Desktop
     bool macosFolderTint = false;    // optional Tahoe-style accent-tinted folders

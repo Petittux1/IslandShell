@@ -1,6 +1,7 @@
 #pragma once
 
 #include "finder_prefs.h"
+#include "../hyper_glass.h"
 #include "../mac_autoscroll.h"
 #include "../mac_gradient_theme.h"
 #include "../mac_ui_theme.h"
@@ -97,7 +98,13 @@ private:
     D2D1_RECT_F m_swatchRects[9]{};
     D2D1_RECT_F m_cardTranspRect{};
     D2D1_RECT_F m_transpToggleRect{};
+    D2D1_RECT_F m_backdropSegRects[3]{};
     D2D1_RECT_F m_sldTranspRect{};
+    D2D1_RECT_F m_sldHgFrostRect{};
+    D2D1_RECT_F m_sldHgRefractRect{};
+    D2D1_RECT_F m_sldHgTintRect{};
+    D2D1_RECT_F m_sldHgSatRect{};
+    D2D1_RECT_F m_hgFreezeToggleRect{};
     D2D1_RECT_F m_cardIconPackRect{};
     D2D1_RECT_F m_iconFinderToggleRect{};
     D2D1_RECT_F m_iconDesktopToggleRect{};

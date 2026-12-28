@@ -400,6 +400,22 @@ void MacMonitorWindow::ApplyTheme(const macui::GradientTheme& theme) {
         m_lastAcrylicEnabled = wantAcrylic;
         UpdateLiquidGlassMargins();
     }
+    if (m_hwnd && m_theme.backdropMode == 2) {
+        if (m_hyperGlass.Attach(m_hwnd)) {
+            hyperglass::HyperGlassParams hp{};
+            hp.frost = m_theme.hgFrost;
+            hp.refraction = m_theme.hgRefraction;
+            hp.tint = m_theme.hgTint;
+            hp.saturation = m_theme.hgSaturation;
+            hp.freezeUnfocused = m_theme.hgFreezeUnfocused;
+            hp.cornerRadiusPx = 12.0f * m_dpiScale;
+            m_hyperGlass.SetParams(hp);
+            m_hyperGlass.SetCare(m_active ? hyperglass::GlassCare::Front
+                : (m_theme.hgFreezeUnfocused ? hyperglass::GlassCare::Frozen : hyperglass::GlassCare::Behind));
+        }
+    } else {
+        m_hyperGlass.Detach();
+    }
     const auto pal = macui::GetThemeSurfacePalette(m_theme);
     macui::SetDarkHeaderThemeColors(pal.header, pal.headerHot, pal.headerSep);
     if (m_editBgBrush) DeleteObject(m_editBgBrush);
@@ -1817,6 +1833,10 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         case WM_ACTIVATE:
             m_active = (LOWORD(wParam) != WA_INACTIVE);
+            if (m_hyperGlass.IsAttached()) {
+                m_hyperGlass.SetCare(m_active ? hyperglass::GlassCare::Front
+                    : (m_theme.hgFreezeUnfocused ? hyperglass::GlassCare::Frozen : hyperglass::GlassCare::Behind));
+            }
             Render();
             return 0;
         case WM_DPICHANGED: {
@@ -1836,10 +1856,16 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_SIZE:
             if (wParam == SIZE_MINIMIZED) {
                 m_sampler.SetMinimized(true);
+                if (m_hyperGlass.IsAttached()) m_hyperGlass.SetCare(hyperglass::GlassCare::Hidden);
                 SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
                 return 0;
             }
             m_sampler.SetMinimized(false);
+            if (m_hyperGlass.IsAttached()) {
+                m_hyperGlass.SetCare(m_active ? hyperglass::GlassCare::Front
+                    : (m_theme.hgFreezeUnfocused ? hyperglass::GlassCare::Frozen : hyperglass::GlassCare::Behind));
+                m_hyperGlass.UpdateBounds();
+            }
             LayoutChildren();
             Render();
             return 0;

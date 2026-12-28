@@ -109,7 +109,7 @@ if ($Target -eq 'all' -or $Target -eq 'shell') {
     }
 
     $shellObjs = @($coreObj) + (Compile-CppUnits @(
-        'windhawk_shim.cpp', 'shared_shell_gpu.cpp', 'usn_index.cpp', 'file_search.cpp', 'mac_glass_menu.cpp', 'mac_gradient_theme.cpp', 'mac_icon_pack.cpp', 'shell_context_actions.cpp', 'window_animator.cpp', 'standalone_dock.cpp', 'alt_tab.cpp',
+        'windhawk_shim.cpp', 'shared_shell_gpu.cpp', 'hyper_glass.cpp', 'usn_index.cpp', 'file_search.cpp', 'mac_glass_menu.cpp', 'mac_gradient_theme.cpp', 'mac_icon_pack.cpp', 'shell_context_actions.cpp', 'window_animator.cpp', 'standalone_dock.cpp', 'alt_tab.cpp',
         'desktop_icons.cpp', 'run_dialog.cpp', 'audio_interface_ctl.cpp', 'volume_osd.cpp', 'shell_host.cpp', 'main.cpp'
     ) 'shell_objs')
 
@@ -150,7 +150,7 @@ if ($Target -eq 'all' -or $Target -eq 'shell') {
 
 if ($Target -eq 'all' -or $Target -eq 'finder') {
     $finderObjs = Compile-CppUnits @(
-        'mac_glass_menu.cpp', 'mac_gradient_theme.cpp', 'mac_icon_pack.cpp', 'shell_context_actions.cpp', 'usn_index.cpp',
+        'hyper_glass.cpp', 'mac_glass_menu.cpp', 'mac_gradient_theme.cpp', 'mac_icon_pack.cpp', 'shell_context_actions.cpp', 'usn_index.cpp',
         'finder\finder_thumbs.cpp', 'finder\finder_pdf.cpp', 'finder\finder_neighbors.cpp', 'finder\finder_default_fm.cpp',
         'finder\finder_fastops.cpp', 'finder\finder_archive.cpp', 'finder\finder_tags.cpp',
         'finder\finder_convert.cpp', 'finder\finder_list_view.cpp', 'finder\finder_photos_view.cpp', 'finder\finder_preview_wing.cpp', 'finder\finder_quicklook.cpp',
@@ -165,7 +165,7 @@ if ($Target -eq 'all' -or $Target -eq 'finder') {
     $finderLibs = @(
         '-mwindows', '-municode',
         '-lole32', '-loleaut32', '-lruntimeobject', '-lshell32', '-lshlwapi', '-ldwmapi',
-        '-lcomctl32', '-lcomdlg32', '-lgdi32', '-ld2d1', '-ldwrite', '-lpropsys', '-lwindowscodecs',
+        '-lcomctl32', '-lcomdlg32', '-lgdi32', '-ld2d1', '-ldwrite', '-ld3d11', '-ldxgi', '-ldcomp', '-lpropsys', '-lwindowscodecs',
         '-luuid', '-luxtheme', '-luser32', '-ladvapi32', '-lshcore'
     )
     Write-Host "Linking $finderExe..."
@@ -177,7 +177,7 @@ if ($Target -eq 'all' -or $Target -eq 'finder') {
 
 if ($Target -eq 'all' -or $Target -eq 'monitor') {
     $monObjs = Compile-CppUnits @(
-        'monitor\perf_sampler.cpp', 'monitor\monitor_window.cpp', 'monitor\main_monitor.cpp', 'mac_d2d_table.cpp', 'mac_glass_menu.cpp', 'mac_gradient_theme.cpp', 'run_dialog.cpp'
+        'monitor\perf_sampler.cpp', 'monitor\monitor_window.cpp', 'monitor\main_monitor.cpp', 'hyper_glass.cpp', 'mac_d2d_table.cpp', 'mac_glass_menu.cpp', 'mac_gradient_theme.cpp', 'run_dialog.cpp'
     ) 'monitor_objs'
 
     $monDefault = Join-Path $buildDir 'MacActivityMonitor.exe'
@@ -187,7 +187,7 @@ if ($Target -eq 'all' -or $Target -eq 'monitor') {
     $monLibs = @(
         '-mwindows', '-municode',
         '-lole32', '-loleaut32', '-lshell32', '-ldwmapi',
-        '-lcomctl32', '-lgdi32', '-ld2d1', '-ldwrite', '-ldxgi',
+        '-lcomctl32', '-lgdi32', '-ld2d1', '-ldwrite', '-ld3d11', '-ldxgi', '-ldcomp',
         '-lpdh', '-liphlpapi', '-lws2_32', '-lpsapi',
         '-luuid', '-luxtheme', '-luser32', '-ladvapi32', '-lshcore'
     )

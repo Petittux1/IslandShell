@@ -14,6 +14,7 @@
 #include "finder_shell_window.h"
 #include "finder_tags.h"
 #include "finder_thumbs.h"
+#include "../hyper_glass.h"
 #include "../mac_gradient_theme.h"
 #include "../mac_ui_theme.h"
 
@@ -396,6 +397,7 @@ private:
 
     // Shared Zen/Arc-style gradient & custom accent theme
     macui::GradientTheme m_theme;
+    hyperglass::HyperGlassHost m_hyperGlass;
     bool m_settingsOpen = false;
     std::unique_ptr<FinderSettingsView> m_settingsView;
 

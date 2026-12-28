@@ -7,7 +7,9 @@
 #include <cmath>
 
 #include "standalone_dock.h"
+#include "hyper_glass.h"
 #include "mac_glass_menu.h"
+#include "mac_gradient_theme.h"
 #include "mac_i18n.h"
 #include "mac_icon_pack.h"
 #include "mac_ui_theme.h"
@@ -827,6 +829,7 @@ void StandaloneDock::Stop() {
         KillTimer(m_hwnd, kPreviewHideTimerId);
     }
     HideWinPreview();
+    m_hyperGlass.Detach();
     if (m_previewHwnd) { DestroyWindow(m_previewHwnd); m_previewHwnd = nullptr; }
     if (m_hwnd) {
         DestroyWindow(m_hwnd);
@@ -915,6 +918,24 @@ void StandaloneDock::LoadSettings() {
     m_cfg.showFinder = WhShim_GetSettingInt(L"dock.showFinder", 1) != 0;
     m_cfg.showTaskManager = WhShim_GetSettingInt(L"dock.showTaskManager", 0) != 0;
     m_cfg.showRecycleBin = WhShim_GetSettingInt(L"dock.showRecycleBin", 0) != 0;
+    m_cfg.showTerminal = WhShim_GetSettingInt(L"dock.showTerminal", 0) != 0;
+    m_cfg.backdropMode = std::clamp(WhShim_GetSettingInt(L"dock.backdropMode", 0), 0, 1);
+    if (m_cfg.backdropMode == 1 && m_hwnd && m_dockVisible) {
+        if (m_hyperGlass.Attach(m_hwnd)) {
+            auto th = macui::LoadGradientTheme();
+            hyperglass::HyperGlassParams hp{};
+            hp.frost = th.hgFrost;
+            hp.refraction = th.hgRefraction;
+            hp.tint = th.hgTint;
+            hp.saturation = th.hgSaturation;
+            hp.freezeUnfocused = false;
+            hp.cornerRadiusPx = static_cast<float>(m_cfg.cornerRadius) * m_dpiScale;
+            m_hyperGlass.SetParams(hp);
+            m_hyperGlass.SetCare(hyperglass::GlassCare::Front);
+        }
+    } else {
+        m_hyperGlass.Detach();
+    }
 }
 
 void StandaloneDock::LoadOrImportPins() {
@@ -3068,6 +3089,12 @@ void StandaloneDock::ShowDock(bool bypassFullscreen) {
         }
         Render();
         ShowWindow(m_hwnd, SW_SHOWNA);
+        if (m_cfg.backdropMode == 1) {
+            if (m_hyperGlass.Attach(m_hwnd)) {
+                m_hyperGlass.SetCare(hyperglass::GlassCare::Front);
+                m_hyperGlass.UpdateBounds();
+            }
+        }
     } else {
         m_dockTargetVisible = true;
         if (m_dirtyLayout) {
@@ -3125,6 +3152,7 @@ void StandaloneDock::StepAnimation() {
         if (!m_dockTargetVisible && m_dockVisible) {
             m_dockVisible = false;
             KillTimer(m_hwnd, kTriggerHidePollId);
+            m_hyperGlass.SetCare(hyperglass::GlassCare::Hidden);
             ShowWindow(m_hwnd, SW_HIDE);
             HideTooltip();
             HideWinPreview();

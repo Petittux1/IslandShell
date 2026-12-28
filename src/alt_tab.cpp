@@ -1,4 +1,6 @@
 #include "alt_tab.h"
+#include "mac_gradient_theme.h"
+#include "windhawk_shim.h"
 #include "window_animator.h"
 
 #include <d2d1.h>
@@ -80,6 +82,7 @@ ComPtr<ID2D1Bitmap> CreateD2DBitmapFromHicon(ID2D1RenderTarget* rt, IWICImagingF
 }
 
 constexpr UINT_PTR kAltTabClipTimerId = 1;
+constexpr UINT WM_APP_ALTTAB_SLIDE_TICK = WM_APP + 55;
 
 UINT QueryMonitorDpi(HMONITOR mon, HWND fallbackHwnd) {
     if (mon) {
@@ -223,6 +226,8 @@ bool AltTabSwitcher::Init(std::atomic<bool>* switchingFlag) {
 
 void AltTabSwitcher::Shutdown() {
     Commit(true);
+    m_slidePacer.Shutdown();
+    m_hyperGlass.Detach();
     m_surface.Release();
     if (m_hwnd) {
         DestroyWindow(m_hwnd);
@@ -419,12 +424,48 @@ void AltTabSwitcher::Step(bool backwards) {
         m_hoverArmed = false;
         GetCursorPos(&m_openCursor);
         m_sel = m_entries.size() > 1 ? (backwards ? m_entries.size() - 1 : 1) : 0;
+        m_useHyperGlass = (WhShim_GetSettingInt(L"alttab.backdropMode", 0) == 1);
+        m_useSlidingGlass = (WhShim_GetSettingInt(L"alttab.slidingGlass", 1) != 0);
+        m_hasSelGlassRect = false;
         if (m_switchingFlag) m_switchingFlag->store(true, std::memory_order_release);
         LayoutAndRegister();
+        if (m_sel < m_entries.size()) {
+            const auto& r = m_entries[m_sel].cardRc;
+            m_selGlassRect = D2D1::RectF(
+                static_cast<float>(r.left), static_cast<float>(r.top),
+                static_cast<float>(r.right), static_cast<float>(r.bottom));
+            m_hasSelGlassRect = true;
+        }
+        if (m_useHyperGlass) {
+            if (m_hyperGlass.Attach(m_hwnd)) {
+                auto th = macui::LoadGradientTheme();
+                hyperglass::HyperGlassParams hp{};
+                hp.frost = th.hgFrost;
+                hp.refraction = th.hgRefraction;
+                hp.tint = th.hgTint;
+                hp.saturation = th.hgSaturation;
+                hp.freezeUnfocused = false;
+                hp.cornerRadiusPx = 12.0f * m_dpiScale;
+                hp.hasLens = m_useSlidingGlass && m_hasSelGlassRect;
+                hp.lensRectPx = m_selGlassRect;
+                hp.lensRadiusPx = 10.0f * m_dpiScale;
+                m_hyperGlass.SetParams(hp);
+                m_hyperGlass.SetCare(hyperglass::GlassCare::Front);
+                m_hyperGlass.RenderNow();
+            }
+        } else {
+            m_hyperGlass.Detach();
+        }
         SetTimer(m_hwnd, kAltTabClipTimerId, 25, nullptr);
     } else if (!m_entries.empty()) {
         size_t n = m_entries.size();
         m_sel = backwards ? (m_sel == 0 ? n - 1 : m_sel - 1) : ((m_sel + 1) % n);
+        if (m_useSlidingGlass) {
+            if (m_qpcFreq.QuadPart <= 0) QueryPerformanceFrequency(&m_qpcFreq);
+            QueryPerformanceCounter(&m_lastSlideQpc);
+            m_slidingActive = true;
+            m_slidePacer.Start(m_hwnd, WM_APP_ALTTAB_SLIDE_TICK);
+        }
         InvalidateRect(m_hwnd, nullptr, FALSE);
     }
 }
@@ -444,6 +485,9 @@ void AltTabSwitcher::Commit(bool cancel) {
         LONG_PTR ex = GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE);
         SetWindowLongPtrW(m_hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE);
     }
+    m_slidingActive = false;
+    m_slidePacer.Stop();
+    m_hyperGlass.SetCare(hyperglass::GlassCare::Hidden);
     m_surface.Release();
     ClearEntries();
 
@@ -529,6 +573,21 @@ void AltTabSwitcher::Paint(HDC hdc) {
         // Subtle 1 DIP top inner specular hairline
         brush->SetColor(macui::D2DColor(0xFFFFFF, 0.13f));
         rt->FillRectangle(D2D1::RectF(0.0f, 0.0f, dipW, 1.0f), brush.Get());
+
+        // Spring-animated sliding glass selection pill behind cards
+        if (m_useSlidingGlass && m_hasSelGlassRect) {
+            D2D1_RECT_F sDip{
+                macui::PxToDip(static_cast<int>(m_selGlassRect.left), m_dpiScale),
+                macui::PxToDip(static_cast<int>(m_selGlassRect.top), m_dpiScale),
+                macui::PxToDip(static_cast<int>(m_selGlassRect.right), m_dpiScale),
+                macui::PxToDip(static_cast<int>(m_selGlassRect.bottom), m_dpiScale),
+            };
+            D2D1_ROUNDED_RECT srr = D2D1::RoundedRect(sDip, 10.5f, 10.5f);
+            brush->SetColor(macui::D2DColor(0x3D8BFF, 0.24f));
+            rt->FillRoundedRectangle(srr, brush.Get());
+            brush->SetColor(macui::D2DColor(0x7AC0FF, 0.85f));
+            rt->DrawRoundedRectangle(srr, brush.Get(), 2.0f);
+        }
 
         for (size_t i = 0; i < m_entries.size(); i++) {
             const auto& e = m_entries[i];
@@ -618,6 +677,55 @@ LRESULT CALLBACK AltTabSwitcher::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
             return HTCLIENT;
         case WM_ERASEBKGND:
             return 1;
+        case WM_APP_ALTTAB_SLIDE_TICK: {
+            if (!self->m_open || !self->m_slidingActive || self->m_sel >= self->m_entries.size()) {
+                self->m_slidingActive = false;
+                self->m_slidePacer.Stop();
+                self->m_slidePacer.AckTick();
+                return 0;
+            }
+            if (self->m_qpcFreq.QuadPart <= 0) QueryPerformanceFrequency(&self->m_qpcFreq);
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            float dt = (self->m_lastSlideQpc.QuadPart > 0)
+                ? static_cast<float>(now.QuadPart - self->m_lastSlideQpc.QuadPart) / static_cast<float>(self->m_qpcFreq.QuadPart)
+                : (1.0f / 60.0f);
+            self->m_lastSlideQpc = now;
+            dt = std::clamp(dt, 0.001f, 0.050f);
+            const auto& tr = self->m_entries[self->m_sel].cardRc;
+            float a = 1.0f - std::exp(-24.0f * dt);
+            auto lerp = [a](float cur, float dst) { return cur + (dst - cur) * a; };
+            self->m_selGlassRect.left = lerp(self->m_selGlassRect.left, static_cast<float>(tr.left));
+            self->m_selGlassRect.top = lerp(self->m_selGlassRect.top, static_cast<float>(tr.top));
+            self->m_selGlassRect.right = lerp(self->m_selGlassRect.right, static_cast<float>(tr.right));
+            self->m_selGlassRect.bottom = lerp(self->m_selGlassRect.bottom, static_cast<float>(tr.bottom));
+            float err = std::fabs(self->m_selGlassRect.left - tr.left) + std::fabs(self->m_selGlassRect.top - tr.top) +
+                        std::fabs(self->m_selGlassRect.right - tr.right) + std::fabs(self->m_selGlassRect.bottom - tr.bottom);
+            if (err < 0.75f) {
+                self->m_selGlassRect = D2D1::RectF(
+                    static_cast<float>(tr.left), static_cast<float>(tr.top),
+                    static_cast<float>(tr.right), static_cast<float>(tr.bottom));
+                self->m_slidingActive = false;
+                self->m_slidePacer.Stop();
+            }
+            if (self->m_useHyperGlass && self->m_hyperGlass.IsAttached()) {
+                auto th = macui::LoadGradientTheme();
+                hyperglass::HyperGlassParams hp{};
+                hp.frost = th.hgFrost;
+                hp.refraction = th.hgRefraction;
+                hp.tint = th.hgTint;
+                hp.saturation = th.hgSaturation;
+                hp.freezeUnfocused = false;
+                hp.cornerRadiusPx = 12.0f * self->m_dpiScale;
+                hp.hasLens = true;
+                hp.lensRectPx = self->m_selGlassRect;
+                hp.lensRadiusPx = 10.0f * self->m_dpiScale;
+                self->m_hyperGlass.SetParams(hp);
+            }
+            InvalidateRect(hWnd, nullptr, FALSE);
+            self->m_slidePacer.AckTick();
+            return 0;
+        }
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             HDC hdc = BeginPaint(hWnd, &ps);

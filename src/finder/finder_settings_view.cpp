@@ -245,11 +245,33 @@ void FinderSettingsView::ComputeLayout(float viewW) {
         m_swatchRects[i] = D2D1::RectF(cx - 13.0f, swY - 13.0f, cx + 13.0f, swY + 13.0f);
     }
 
-    // Card 2.5: Transparency & Acrylic
+    // Card 2.5: Glass & Backdrop (Opaque | Acrylic | HyperGlass)
     y = m_cardAccentRect.bottom + 12.0f;
-    m_cardTranspRect = D2D1::RectF(left, y, right, y + 104.0f);
-    m_transpToggleRect = D2D1::RectF(right - 66.0f, y + 14.0f, right - 18.0f, y + 36.0f);
-    m_sldTranspRect = D2D1::RectF(left + 18.0f, y + 74.0f, right - 18.0f, y + 90.0f);
+    const bool isHg = (m_theme.backdropMode == 2);
+    m_cardTranspRect = D2D1::RectF(left, y, right, y + (isHg ? 214.0f : 112.0f));
+    m_transpToggleRect = D2D1::RectF(0, 0, 0, 0);
+    {
+        float bSegW = 246.0f;
+        float bSegX = right - 18.0f - bSegW;
+        float oneB = bSegW / 3.0f;
+        for (int i = 0; i < 3; i++) {
+            m_backdropSegRects[i] = D2D1::RectF(bSegX + i * oneB, y + 14.0f, bSegX + (i + 1) * oneB, y + 40.0f);
+        }
+    }
+    m_sldTranspRect = D2D1::RectF(left + 18.0f, y + 78.0f, right - 18.0f, y + 94.0f);
+    if (isHg) {
+        float halfW = (containerW - 52.0f) * 0.5f;
+        float lCol = left + 18.0f;
+        float rCol = lCol + halfW + 16.0f;
+        m_sldHgFrostRect = D2D1::RectF(lCol, y + 78.0f, lCol + halfW, y + 94.0f);
+        m_sldHgRefractRect = D2D1::RectF(rCol, y + 78.0f, rCol + halfW, y + 94.0f);
+        m_sldHgTintRect = D2D1::RectF(lCol, y + 126.0f, lCol + halfW, y + 142.0f);
+        m_sldHgSatRect = D2D1::RectF(rCol, y + 126.0f, rCol + halfW, y + 142.0f);
+        m_hgFreezeToggleRect = D2D1::RectF(right - 66.0f, y + 170.0f, right - 18.0f, y + 192.0f);
+    } else {
+        m_sldHgFrostRect = m_sldHgRefractRect = m_sldHgTintRect = m_sldHgSatRect = D2D1::RectF(0, 0, 0, 0);
+        m_hgFreezeToggleRect = D2D1::RectF(0, 0, 0, 0);
+    }
 
     // Card 2.8: macOS Icon Pack
     y = m_cardTranspRect.bottom + 12.0f;
@@ -574,34 +596,62 @@ void FinderSettingsView::Paint(HDC targetDc) {
             }
         }
 
-        // Card 2.5: Transparency & Acrylic
+        // Card 2.5: Glass & Backdrop (Opaque | Acrylic | HyperGlass)
         drawCard(m_cardTranspRect);
         br->SetColor(macui::kTextPrimaryD2D());
-        PCWSTR trTitle = maci18n::Pick(
-            lang,
-            L"Transparency & Acrylic",
-            L"Transparence et effet acrylique",
-            L"\u900f\u660e\u5ea6\u4e0e\u4e9a\u514b\u529b\u6548\u679c");
+        PCWSTR trTitle = maci18n::Pick(lang, L"Glass & Backdrop", L"Verre & Arri\u00e8re-plan", L"\u73bb\u7483\u4e0e\u80cc\u666f");
         rt->DrawTextW(trTitle, static_cast<UINT32>(wcslen(trTitle)), m_fontCardTitle.Get(),
-                      D2D1::RectF(m_cardTranspRect.left + 18.0f, m_cardTranspRect.top + 10.0f, m_transpToggleRect.left - 12.0f, m_cardTranspRect.top + 34.0f), br.Get());
+                      D2D1::RectF(m_cardTranspRect.left + 18.0f, m_cardTranspRect.top + 10.0f, m_backdropSegRects[0].left - 10.0f, m_cardTranspRect.top + 34.0f), br.Get());
         br->SetColor(macui::kTextSecondaryD2D());
         PCWSTR trSub = maci18n::Pick(
             lang,
-            L"Applies to Finder & Activity Monitor",
-            L"S'applique au Finder et au Moniteur d'activit\u00e9",
-            L"\u5e94\u7528\u4e8e\u8bbf\u8fbe\u548c\u6d3b\u52a8\u76d1\u89c6\u5668");
+            L"Synced across Finder, Monitor & Terminal",
+            L"Synchronis\u00e9 : Finder, Moniteur & Terminal",
+            L"\u540c\u6b65\u81f3\u8bbf\u8fbe\u3001\u76d1\u89c6\u5668\u4e0e\u7ec8\u7aef");
         rt->DrawTextW(trSub, static_cast<UINT32>(wcslen(trSub)), m_fontSmall.Get(),
-                      D2D1::RectF(m_cardTranspRect.left + 18.0f, m_cardTranspRect.top + 30.0f, m_transpToggleRect.left - 12.0f, m_cardTranspRect.top + 48.0f), br.Get());
-        drawToggle(m_transpToggleRect, m_theme.transparencyEnabled);
+                      D2D1::RectF(m_cardTranspRect.left + 18.0f, m_cardTranspRect.top + 30.0f, m_backdropSegRects[0].left - 10.0f, m_cardTranspRect.top + 48.0f), br.Get());
 
-        const int trPct = static_cast<int>(std::clamp(m_theme.transparency, 0.0f, 1.0f) * 100.0f + 0.5f);
-        const std::wstring trValStr = m_theme.transparencyEnabled
-            ? (std::to_wstring(trPct) + L"%")
-            : std::wstring(maci18n::Pick(lang, L"Off", L"D\u00e9sactiv\u00e9", L"\u5173\u95ed"));
-        drawSlider(m_sldTranspRect,
-                   maci18n::Pick(lang, L"Glass Transparency", L"Transparence du verre", L"\u73bb\u7483\u900f\u660e\u5ea6"),
-                   m_theme.transparencyEnabled ? m_theme.transparency : 0.0f,
-                   trValStr);
+        D2D1_RECT_F fullBSeg = D2D1::RectF(m_backdropSegRects[0].left, m_backdropSegRects[0].top, m_backdropSegRects[2].right, m_backdropSegRects[2].bottom);
+        macui::DrawLiquidGlassPill(rt, br.Get(), fullBSeg, 7.0f, false, false, effAccentRgb);
+        PCWSTR bmLabels[3] = {
+            maci18n::Pick(lang, L"Opaque", L"Opaque", L"\u4e0d\u900f\u660e"),
+            maci18n::Pick(lang, L"Acrylic", L"Acrylique", L"\u4e9a\u514b\u529b"),
+            L"HyperGlass",
+        };
+        for (int i = 0; i < 3; i++) {
+            bool act = (m_theme.backdropMode == i);
+            if (act) {
+                br->SetColor(macui::GetThemeSelectionFillD2D(m_theme));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(m_backdropSegRects[i], 6.0f, 6.0f), br.Get());
+            }
+            br->SetColor(act ? accent : macui::kTextSecondaryD2D());
+            m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            rt->DrawTextW(bmLabels[i], static_cast<UINT32>(wcslen(bmLabels[i])), m_fontSmall.Get(), m_backdropSegRects[i], br.Get());
+            m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        }
+
+        if (m_theme.backdropMode == 2) {
+            auto pctStr = [](float v) { return std::to_wstring(static_cast<int>(v * 100.0f + 0.5f)) + L"%"; };
+            drawSlider(m_sldHgFrostRect, maci18n::Pick(lang, L"Frost (Blur)", L"Givre (Flou)", L"\u78e8\u7802 (\u6a21\u7cca)"), m_theme.hgFrost, pctStr(m_theme.hgFrost));
+            drawSlider(m_sldHgRefractRect, maci18n::Pick(lang, L"Refraction", L"R\u00e9fraction", L"\u6298\u5c04"), m_theme.hgRefraction, pctStr(m_theme.hgRefraction));
+            drawSlider(m_sldHgTintRect, maci18n::Pick(lang, L"Tint", L"Teinte", L"\u7740\u8272"), m_theme.hgTint, pctStr(m_theme.hgTint));
+            float satNorm = std::clamp((m_theme.hgSaturation - 0.5f) / 1.3f, 0.0f, 1.0f);
+            drawSlider(m_sldHgSatRect, maci18n::Pick(lang, L"Saturation", L"Saturation", L"\u9971\u548c\u5ea6"), satNorm, pctStr(m_theme.hgSaturation));
+            br->SetColor(macui::kTextPrimaryD2D());
+            PCWSTR frzLbl = maci18n::Pick(lang, L"Freeze unfocused (0% GPU/CPU)", L"Geler en arri\u00e8re-plan (0% GPU/CPU)", L"\u5931\u7126\u51bb\u7ed3 (0% GPU/CPU)");
+            rt->DrawTextW(frzLbl, static_cast<UINT32>(wcslen(frzLbl)), m_fontLabel.Get(),
+                          D2D1::RectF(m_cardTranspRect.left + 18.0f, m_cardTranspRect.top + 166.0f, m_hgFreezeToggleRect.left - 12.0f, m_cardTranspRect.top + 196.0f), br.Get());
+            drawToggle(m_hgFreezeToggleRect, m_theme.hgFreezeUnfocused);
+        } else {
+            const int trPct = static_cast<int>(std::clamp(m_theme.transparency, 0.0f, 1.0f) * 100.0f + 0.5f);
+            const std::wstring trValStr = (m_theme.backdropMode == 1)
+                ? (std::to_wstring(trPct) + L"%")
+                : std::wstring(maci18n::Pick(lang, L"Off", L"D\u00e9sactiv\u00e9", L"\u5173\u95ed"));
+            drawSlider(m_sldTranspRect,
+                       maci18n::Pick(lang, L"Glass Transparency", L"Transparence du verre", L"\u73bb\u7483\u900f\u660e\u5ea6"),
+                       (m_theme.backdropMode == 1) ? m_theme.transparency : 0.0f,
+                       trValStr);
+        }
 
         // Card 2.8: macOS Icon Pack
         drawCard(m_cardIconPackRect);
@@ -882,6 +932,8 @@ void FinderSettingsView::Paint(HDC targetDc) {
 int FinderSettingsView::HitId(float x, float y) const {
     if (PtIn(m_backBtnRect, x, y)) return 100;
     if (PtIn(m_gradToggleRect, x, y)) return 98;
+    for (int i = 0; i < 3; i++) if (PtIn(m_backdropSegRects[i], x, y)) return 92 + i;
+    if (m_theme.backdropMode == 2 && PtIn(m_hgFreezeToggleRect, x, y)) return 95;
     if (PtIn(m_transpToggleRect, x, y)) return 96;
     if (PtIn(m_btnAddRect, x, y)) return 1;
     if (PtIn(m_btnRemRect, x, y)) return 2;
@@ -1071,14 +1123,29 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                     m_theme.angleDeg = t * 360.0f;
                 } else if (mode == 5) {
                     m_theme.transparencyEnabled = true;
+                    m_theme.backdropMode = 1;
                     m_theme.transparency = t;
+                } else if (mode == 6) {
+                    m_theme.hgFrost = t;
+                } else if (mode == 7) {
+                    m_theme.hgRefraction = t;
+                } else if (mode == 8) {
+                    m_theme.hgTint = t;
+                } else if (mode == 9) {
+                    m_theme.hgSaturation = 0.5f + t * 1.3f;
                 }
                 NotifyTheme(false);
             };
             if (PtIn(m_sldLightRect, dx, dy)) { applySlider(2, m_sldLightRect); return 0; }
             if (PtIn(m_sldIntRect, dx, dy)) { applySlider(3, m_sldIntRect); return 0; }
             if (PtIn(m_sldAngleRect, dx, dy)) { applySlider(4, m_sldAngleRect); return 0; }
-            if (PtIn(m_sldTranspRect, dx, dy)) { applySlider(5, m_sldTranspRect); return 0; }
+            if (m_theme.backdropMode != 2 && PtIn(m_sldTranspRect, dx, dy)) { applySlider(5, m_sldTranspRect); return 0; }
+            if (m_theme.backdropMode == 2) {
+                if (PtIn(m_sldHgFrostRect, dx, dy)) { applySlider(6, m_sldHgFrostRect); return 0; }
+                if (PtIn(m_sldHgRefractRect, dx, dy)) { applySlider(7, m_sldHgRefractRect); return 0; }
+                if (PtIn(m_sldHgTintRect, dx, dy)) { applySlider(8, m_sldHgTintRect); return 0; }
+                if (PtIn(m_sldHgSatRect, dx, dy)) { applySlider(9, m_sldHgSatRect); return 0; }
+            }
             return 0;
         }
         case WM_MOUSEMOVE: {
@@ -1164,8 +1231,16 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             } else if (id == 98) {
                 m_theme.enabled = !m_theme.enabled;
                 NotifyTheme(true);
+            } else if (id >= 92 && id <= 94) {
+                m_theme.backdropMode = id - 92;
+                m_theme.transparencyEnabled = (m_theme.backdropMode != 0);
+                NotifyTheme(true);
+            } else if (id == 95) {
+                m_theme.hgFreezeUnfocused = !m_theme.hgFreezeUnfocused;
+                NotifyTheme(true);
             } else if (id == 96) {
                 m_theme.transparencyEnabled = !m_theme.transparencyEnabled;
+                m_theme.backdropMode = m_theme.transparencyEnabled ? 1 : 0;
                 NotifyTheme(true);
             } else if (id == 1 && m_theme.colorCount < 3) {
                 int idx = m_theme.colorCount++;

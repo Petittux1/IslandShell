@@ -177,6 +177,7 @@ GradientTheme ReadThemeFromDisk() {
 
     std::string text(buf, got);
     size_t pos = 0;
+    bool sawBackdropMode = false;
     while (pos < text.size()) {
         size_t eol = text.find('\n', pos);
         if (eol == std::string::npos) eol = text.size();
@@ -207,6 +208,12 @@ GradientTheme ReadThemeFromDisk() {
             else if (k == "accentRgb") t.accentRgb = ParseHexRgb(v, t.accentRgb);
             else if (k == "transparencyEnabled") t.transparencyEnabled = (v == "1");
             else if (k == "transparency") t.transparency = ParseFloat(v, t.transparency, 0.0f, 1.0f);
+            else if (k == "backdropMode") { t.backdropMode = std::clamp(std::atoi(v.c_str()), 0, 2); sawBackdropMode = true; }
+            else if (k == "hgFrost") t.hgFrost = ParseFloat(v, t.hgFrost, 0.0f, 1.0f);
+            else if (k == "hgRefraction") t.hgRefraction = ParseFloat(v, t.hgRefraction, 0.0f, 1.0f);
+            else if (k == "hgTint") t.hgTint = ParseFloat(v, t.hgTint, 0.0f, 1.0f);
+            else if (k == "hgSaturation") t.hgSaturation = ParseFloat(v, t.hgSaturation, 0.5f, 1.8f);
+            else if (k == "hgFreezeUnfocused") t.hgFreezeUnfocused = (v == "1");
             else if (k == "macosIconsFinder") t.macosIconsFinder = (v == "1");
             else if (k == "macosIconsDesktop") t.macosIconsDesktop = (v == "1");
             else if (k == "macosFolderTint") t.macosFolderTint = (v == "1");
@@ -222,6 +229,11 @@ GradientTheme ReadThemeFromDisk() {
             }
         }
         pos = (eol < text.size()) ? (eol + 1) : text.size();
+    }
+    if (!sawBackdropMode) {
+        t.backdropMode = t.transparencyEnabled ? 1 : 0;
+    } else {
+        t.transparencyEnabled = (t.backdropMode != 0);
     }
     return t;
 }
@@ -250,6 +262,12 @@ void WriteThemeToDisk(const GradientTheme& t) {
         "accentRgb=%06X\n"
         "transparencyEnabled=%d\n"
         "transparency=%.4f\n"
+        "backdropMode=%d\n"
+        "hgFrost=%.4f\n"
+        "hgRefraction=%.4f\n"
+        "hgTint=%.4f\n"
+        "hgSaturation=%.4f\n"
+        "hgFreezeUnfocused=%d\n"
         "macosIconsFinder=%d\n"
         "macosIconsDesktop=%d\n"
         "macosFolderTint=%d\n"
@@ -266,6 +284,12 @@ void WriteThemeToDisk(const GradientTheme& t) {
         t.accentRgb & 0xFFFFFF,
         t.transparencyEnabled ? 1 : 0,
         std::clamp(t.transparency, 0.0f, 1.0f),
+        std::clamp(t.backdropMode, 0, 2),
+        std::clamp(t.hgFrost, 0.0f, 1.0f),
+        std::clamp(t.hgRefraction, 0.0f, 1.0f),
+        std::clamp(t.hgTint, 0.0f, 1.0f),
+        std::clamp(t.hgSaturation, 0.5f, 1.8f),
+        t.hgFreezeUnfocused ? 1 : 0,
         t.macosIconsFinder ? 1 : 0,
         t.macosIconsDesktop ? 1 : 0,
         t.macosFolderTint ? 1 : 0,

@@ -711,7 +711,23 @@ void MacFinderWindow::ApplyTheme(const macui::GradientTheme& theme) {
             macui::DipToPx(kTitlebarH + kCardRadius, m_dpiScale),
             macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale)
         };
-        macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, m_lastAcrylicEnabled);
+        macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, m_lastAcrylicEnabled && m_theme.backdropMode == 1);
+    }
+    if (m_hwnd && m_theme.backdropMode == 2) {
+        if (m_hyperGlass.Attach(m_hwnd)) {
+            hyperglass::HyperGlassParams hp{};
+            hp.frost = m_theme.hgFrost;
+            hp.refraction = m_theme.hgRefraction;
+            hp.tint = m_theme.hgTint;
+            hp.saturation = m_theme.hgSaturation;
+            hp.freezeUnfocused = m_theme.hgFreezeUnfocused;
+            hp.cornerRadiusPx = 12.0f * m_dpiScale;
+            m_hyperGlass.SetParams(hp);
+            m_hyperGlass.SetCare(m_active ? hyperglass::GlassCare::Front
+                : (m_theme.hgFreezeUnfocused ? hyperglass::GlassCare::Frozen : hyperglass::GlassCare::Behind));
+        }
+    } else {
+        m_hyperGlass.Detach();
     }
     macui::SetGlassMenuAccentColor(macui::GetEffectiveAccentRgb(m_theme));
     const auto pal = macui::GetThemeSurfacePalette(m_theme);
@@ -4783,6 +4799,10 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         case WM_ACTIVATE:
             m_active = (LOWORD(wParam) != WA_INACTIVE);
+            if (m_hyperGlass.IsAttached()) {
+                m_hyperGlass.SetCare(m_active ? hyperglass::GlassCare::Front
+                    : (m_theme.hgFreezeUnfocused ? hyperglass::GlassCare::Frozen : hyperglass::GlassCare::Behind));
+            }
             RenderChrome();
             return 0;
         case WM_DPICHANGED: {
@@ -4813,9 +4833,11 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         case WM_MOVE:
+            if (m_hyperGlass.IsAttached()) m_hyperGlass.UpdateBounds();
             if (m_previewWing) m_previewWing->SyncToOwner();
             return 0;
         case WM_WINDOWPOSCHANGED:
+            if (m_hyperGlass.IsAttached()) m_hyperGlass.UpdateBounds();
             if (m_previewWing) m_previewWing->SyncToOwner();
             break;
         case WM_EXITSIZEMOVE:
@@ -4824,8 +4846,14 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_SIZE:
             if (wParam == SIZE_MINIMIZED) {
                 if (m_previewWing) m_previewWing->HideImmediate();
+                if (m_hyperGlass.IsAttached()) m_hyperGlass.SetCare(hyperglass::GlassCare::Hidden);
                 SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
             } else {
+                if (m_hyperGlass.IsAttached()) {
+                    m_hyperGlass.SetCare(m_active ? hyperglass::GlassCare::Front
+                        : (m_theme.hgFreezeUnfocused ? hyperglass::GlassCare::Frozen : hyperglass::GlassCare::Behind));
+                    m_hyperGlass.UpdateBounds();
+                }
                 LayoutChildren();
                 RenderChrome();
                 if (m_previewWing) m_previewWing->SyncToOwner();

@@ -2,6 +2,8 @@
 
 #include <windows.h>
 
+#include "hyper_glass.h"
+
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -86,6 +88,8 @@ class StandaloneDock {
         bool showFinder = true;
         bool showTaskManager = false;
         bool showRecycleBin = false;
+        bool showTerminal = false;
+        int backdropMode = 0;  // 0 = Liquid Glass, 1 = HyperGlass
     };
 
     void LoadSettings();
@@ -153,6 +157,7 @@ class StandaloneDock {
                                       DWORD dwEventThread, DWORD dwmsEventTime);
 
     HWND m_hwnd = nullptr;
+    hyperglass::HyperGlassHost m_hyperGlass;
     std::vector<HWND> m_triggerHwnds;
     HWND m_tooltipHwnd = nullptr;
     HWND m_previewHwnd = nullptr;

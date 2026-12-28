@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <dwmapi.h>
 
+#include "hyper_glass.h"
 #include "mac_ui_theme.h"
 
 #include <atomic>
@@ -46,6 +47,15 @@ class AltTabSwitcher {
 
     HWND m_hwnd = nullptr;
     macui::MacGlassSurface m_surface;
+    hyperglass::HyperGlassHost m_hyperGlass;
+    macui::HighResFramePacer m_slidePacer;
+    bool m_slidingActive = false;
+    bool m_useHyperGlass = false;
+    bool m_useSlidingGlass = true;
+    D2D1_RECT_F m_selGlassRect{};
+    bool m_hasSelGlassRect = false;
+    LARGE_INTEGER m_lastSlideQpc{};
+    LARGE_INTEGER m_qpcFreq{};
     std::atomic<bool>* m_switchingFlag = nullptr;
     bool m_open = false;
     bool m_inLayout = false;
