@@ -1708,6 +1708,18 @@ LRESULT CALLBACK ShellHost::LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARA
                 return 1;
             }
 
+            // Print Screen (bare or Win+PrintScreen) -> MacSnip
+            if (kb->vkCode == VK_SNAPSHOT && !ctrlHeld && !altHeld && !shiftHeld) {
+                if (down) {
+                    if (winHeld) {
+                        s_winCombo = true;
+                        SendDummyKey();
+                    }
+                    PostMessageW(tray, WM_APP_OPEN_SNIP, 0, 0);
+                }
+                return 1;
+            }
+
             // Alt+Tab live preview switcher
             if (kb->vkCode == VK_TAB && altHeld && !ctrlHeld) {
                 if (down) {
@@ -1895,7 +1907,7 @@ LRESULT CALLBACK ShellHost::TrayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
             self->MinimizeAllWindows();
             return 0;
         case WM_APP_OPEN_SNIP:
-            ShellExecuteW(nullptr, L"open", L"ms-screenclip:", nullptr, nullptr, SW_SHOWNORMAL);
+            LaunchSiblingOrFallback(L"MacSnip.exe", nullptr, L"ms-screenclip:", nullptr);
             return 0;
         case WM_APP_CYCLE_LANG:
             self->CycleKeyboardLayout(wParam != 0);

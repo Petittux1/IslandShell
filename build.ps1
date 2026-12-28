@@ -1,6 +1,6 @@
 param(
     [switch]$Clean,
-    [ValidateSet('all', 'shell', 'finder', 'monitor', 'terminal')]
+    [ValidateSet('all', 'shell', 'finder', 'monitor', 'terminal', 'snip')]
     [string]$Target = 'all',
     [string]$OutputName = 'MacIslandDock.exe',
     [string]$ClangPath = '',
@@ -226,4 +226,28 @@ if ($Target -eq 'all' -or $Target -eq 'terminal') {
     if ($LASTEXITCODE -ne 0) { throw "MacTerminal linking failed" }
     Embed-AppManifest $termExe
     Write-Host "BUILD SUCCESS: $termExe"
+}
+
+if ($Target -eq 'all' -or $Target -eq 'snip') {
+    $snipObjs = Compile-CppUnits @(
+        'snip\snip_capture.cpp', 'snip\snip_recorder.cpp', 'snip\snip_trimmer.cpp', 'snip\snip_ui.cpp', 'snip\main_snip.cpp',
+        'mac_gradient_theme.cpp', 'mac_glass_menu.cpp'
+    ) 'snip_objs'
+
+    $snipDefault = Join-Path $buildDir 'MacSnip.exe'
+    $snipLocked = Get-Process -Name 'MacSnip' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $snipDefault }
+    $snipOutName = if ($snipLocked) { 'MacSnip_new.exe' } else { 'MacSnip.exe' }
+    $snipExe = Join-Path $buildDir $snipOutName
+    $snipLibs = @(
+        '-mwindows', '-municode',
+        '-lole32', '-loleaut32', '-lruntimeobject', '-lshell32', '-lshlwapi', '-ldwmapi',
+        '-lcomctl32', '-lcomdlg32', '-lgdi32', '-ld2d1', '-ldwrite', '-ld3d11', '-ldxgi',
+        '-lwindowscodecs', '-lmfplat', '-lmfreadwrite', '-lmfuuid', '-lmf', '-lwinmm',
+        '-luuid', '-luxtheme', '-luser32', '-ladvapi32', '-lshcore'
+    )
+    Write-Host "Linking $snipExe..."
+    & $clang -s -target x86_64-w64-mingw32 -static-libstdc++ -static-libgcc @snipObjs -o $snipExe @snipLibs
+    if ($LASTEXITCODE -ne 0) { throw "MacSnip linking failed" }
+    Embed-AppManifest $snipExe
+    Write-Host "BUILD SUCCESS: $snipExe"
 }

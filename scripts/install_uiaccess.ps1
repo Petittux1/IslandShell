@@ -94,6 +94,7 @@ if (-not $SkipBuild) {
     & (Join-Path $root 'build.ps1') -Target finder
     & (Join-Path $root 'build.ps1') -Target monitor
     & (Join-Path $root 'build.ps1') -Target terminal
+    & (Join-Path $root 'build.ps1') -Target snip
 }
 
 $binDir = if (Test-Path (Join-Path $buildDir 'MacIslandDock_uiaccess.exe')) { $buildDir } else { $root }
@@ -104,7 +105,7 @@ if (-not (Test-Path $builtShell)) { throw "Missing $builtShell" }
 if (-not (Test-Path $builtLauncher)) { throw "Missing $builtLauncher" }
 
 # Refuse stale binaries: a *_new.exe left by build.ps1, or (in a source checkout) exes older than the sources.
-foreach ($name in @('MacFinder', 'MacActivityMonitor', 'MacTerminal')) {
+foreach ($name in @('MacFinder', 'MacActivityMonitor', 'MacTerminal', 'MacSnip')) {
     $base = Join-Path $binDir "$name.exe"
     $new = Join-Path $binDir "${name}_new.exe"
     if ((Test-Path $new) -and (Test-Path $base) -and ((Get-Item $new).LastWriteTime -gt (Get-Item $base).LastWriteTime)) {
@@ -115,7 +116,7 @@ $srcDir = Join-Path $root 'src'
 if ($binDir -eq $buildDir -and (Test-Path $srcDir)) {
     $newestSrc = (@(Get-ChildItem $srcDir -Recurse -File) + @(Get-Item (Join-Path $root 'tools\prepare_island_core.py')) |
         Measure-Object -Property LastWriteTime -Maximum).Maximum
-    foreach ($name in @('MacIslandDock_uiaccess.exe', 'MacIslandLauncher.exe', 'MacAnimHook.dll', 'MacFinder.exe', 'MacActivityMonitor.exe', 'MacTerminal.exe')) {
+    foreach ($name in @('MacIslandDock_uiaccess.exe', 'MacIslandLauncher.exe', 'MacAnimHook.dll', 'MacFinder.exe', 'MacActivityMonitor.exe', 'MacTerminal.exe', 'MacSnip.exe')) {
         $bin = Join-Path $binDir $name
         if ((Test-Path $bin) -and (Get-Item $bin).LastWriteTime -lt $newestSrc) {
             throw "$name is older than the sources. Re-run without -SkipBuild (or run .\build.ps1)."
@@ -153,6 +154,7 @@ $stageHookDll = Join-Path $env:TEMP 'MacAnimHook_staged.dll'
 $stageFinder = Join-Path $env:TEMP 'MacFinder_staged.exe'
 $stageMonitor = Join-Path $env:TEMP 'MacActivityMonitor_staged.exe'
 $stageTerminal = Join-Path $env:TEMP 'MacTerminal_staged.exe'
+$stageSnip = Join-Path $env:TEMP 'MacSnip_staged.exe'
 try {
     Copy-Item -Path $builtShell -Destination $stageShell -Force
     Unblock-File -Path $stageShell -ErrorAction SilentlyContinue
@@ -185,7 +187,8 @@ try {
         @{ Name = 'MacAnimHook.dll'; Src = $builtHookDll; Stage = $stageHookDll; Required = $false },
         @{ Name = 'MacFinder.exe'; Src = (Join-Path $binDir 'MacFinder.exe'); Stage = $stageFinder; Required = $false },
         @{ Name = 'MacActivityMonitor.exe'; Src = (Join-Path $binDir 'MacActivityMonitor.exe'); Stage = $stageMonitor; Required = $false },
-        @{ Name = 'MacTerminal.exe'; Src = (Join-Path $binDir 'MacTerminal.exe'); Stage = $stageTerminal; Required = $false }
+        @{ Name = 'MacTerminal.exe'; Src = (Join-Path $binDir 'MacTerminal.exe'); Stage = $stageTerminal; Required = $false },
+        @{ Name = 'MacSnip.exe'; Src = (Join-Path $binDir 'MacSnip.exe'); Stage = $stageSnip; Required = $false }
     )
     foreach ($item in $stagedExtras) {
         if (-not (Test-Path $item.Src)) {
@@ -204,7 +207,7 @@ try {
 
     # 4. Stop running MacIslandDock / helper processes before replacing Program Files binaries
     Get-Process MacActivityMonitor -ErrorAction SilentlyContinue | ForEach-Object { if ($_.CloseMainWindow()) { [void]$_.WaitForExit(3000) } }
-    foreach ($procName in @('MacFinder', 'MacActivityMonitor', 'MacTerminal', 'MacIslandLauncher')) {
+    foreach ($procName in @('MacFinder', 'MacActivityMonitor', 'MacTerminal', 'MacSnip', 'MacIslandLauncher')) {
         if (Get-Process -Name $procName -ErrorAction SilentlyContinue) {
             Stop-Process -Name $procName -Force -ErrorAction SilentlyContinue
             Start-Sleep -Milliseconds 300
@@ -273,7 +276,7 @@ try {
     }
     Write-Host "Installed signature verified: Status=$($finalVerified.Status), Thumbprint=$($finalVerified.SignerCertificate.Thumbprint)"
 } finally {
-    foreach ($tmp in @($stageShell, $stageLauncher, $stageHookDll, $stageFinder, $stageMonitor, $stageTerminal)) {
+    foreach ($tmp in @($stageShell, $stageLauncher, $stageHookDll, $stageFinder, $stageMonitor, $stageTerminal, $stageSnip)) {
         if (Test-Path $tmp) { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
     }
 }
