@@ -97,6 +97,9 @@ if (-not $SkipBuild) {
     if (-not (Test-Path (Join-Path $buildDir 'MacActivityMonitor.exe'))) {
         & (Join-Path $root 'build.ps1') -Target monitor
     }
+    if (-not (Test-Path (Join-Path $buildDir 'MacTerminal.exe'))) {
+        & (Join-Path $root 'build.ps1') -Target terminal
+    }
 }
 
 $binDir = if (Test-Path (Join-Path $buildDir 'MacIslandDock_uiaccess.exe')) { $buildDir } else { $root }
@@ -135,6 +138,7 @@ $stageLauncher = Join-Path $env:TEMP 'MacIslandLauncher_staged.exe'
 $stageHookDll = Join-Path $env:TEMP 'MacAnimHook_staged.dll'
 $stageFinder = Join-Path $env:TEMP 'MacFinder_staged.exe'
 $stageMonitor = Join-Path $env:TEMP 'MacActivityMonitor_staged.exe'
+$stageTerminal = Join-Path $env:TEMP 'MacTerminal_staged.exe'
 try {
     Copy-Item -Path $builtShell -Destination $stageShell -Force
     Unblock-File -Path $stageShell -ErrorAction SilentlyContinue
@@ -166,7 +170,8 @@ try {
         @{ Name = 'MacIslandLauncher.exe'; Src = $builtLauncher; Stage = $stageLauncher; Required = $true },
         @{ Name = 'MacAnimHook.dll'; Src = $builtHookDll; Stage = $stageHookDll; Required = $false },
         @{ Name = 'MacFinder.exe'; Src = (Join-Path $binDir 'MacFinder.exe'); Stage = $stageFinder; Required = $false },
-        @{ Name = 'MacActivityMonitor.exe'; Src = (Join-Path $binDir 'MacActivityMonitor.exe'); Stage = $stageMonitor; Required = $false }
+        @{ Name = 'MacActivityMonitor.exe'; Src = (Join-Path $binDir 'MacActivityMonitor.exe'); Stage = $stageMonitor; Required = $false },
+        @{ Name = 'MacTerminal.exe'; Src = (Join-Path $binDir 'MacTerminal.exe'); Stage = $stageTerminal; Required = $false }
     )
     foreach ($item in $stagedExtras) {
         if (-not (Test-Path $item.Src)) {
@@ -184,7 +189,7 @@ try {
     }
 
     # 4. Stop running MacIslandDock / helper processes before replacing Program Files binaries
-    foreach ($procName in @('MacFinder', 'MacActivityMonitor', 'MacIslandLauncher')) {
+    foreach ($procName in @('MacFinder', 'MacActivityMonitor', 'MacTerminal', 'MacIslandLauncher')) {
         if (Get-Process -Name $procName -ErrorAction SilentlyContinue) {
             Stop-Process -Name $procName -Force -ErrorAction SilentlyContinue
             Start-Sleep -Milliseconds 300
@@ -253,7 +258,7 @@ try {
     }
     Write-Host "Installed signature verified: Status=$($finalVerified.Status), Thumbprint=$($finalVerified.SignerCertificate.Thumbprint)"
 } finally {
-    foreach ($tmp in @($stageShell, $stageLauncher, $stageHookDll, $stageFinder, $stageMonitor)) {
+    foreach ($tmp in @($stageShell, $stageLauncher, $stageHookDll, $stageFinder, $stageMonitor, $stageTerminal)) {
         if (Test-Path $tmp) { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
     }
 }

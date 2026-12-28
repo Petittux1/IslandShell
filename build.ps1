@@ -1,6 +1,6 @@
 param(
     [switch]$Clean,
-    [ValidateSet('all', 'shell', 'finder', 'monitor')]
+    [ValidateSet('all', 'shell', 'finder', 'monitor', 'terminal')]
     [string]$Target = 'all',
     [string]$OutputName = 'MacIslandDock.exe',
     [string]$ClangPath = '',
@@ -196,4 +196,27 @@ if ($Target -eq 'all' -or $Target -eq 'monitor') {
     if ($LASTEXITCODE -ne 0) { throw "MacActivityMonitor linking failed" }
     Embed-AppManifest $monExe
     Write-Host "BUILD SUCCESS: $monExe"
+}
+
+if ($Target -eq 'all' -or $Target -eq 'terminal') {
+    $termObjs = Compile-CppUnits @(
+        'terminal\conpty_session.cpp', 'terminal\terminal_window.cpp', 'terminal\main_terminal.cpp',
+        'hyper_glass.cpp', 'mac_glass_menu.cpp', 'mac_gradient_theme.cpp'
+    ) 'terminal_objs'
+
+    $termDefault = Join-Path $buildDir 'MacTerminal.exe'
+    $termLocked = Get-Process -Name 'MacTerminal' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $termDefault }
+    $termOutName = if ($termLocked) { 'MacTerminal_new.exe' } else { 'MacTerminal.exe' }
+    $termExe = Join-Path $buildDir $termOutName
+    $termLibs = @(
+        '-mwindows', '-municode',
+        '-lole32', '-loleaut32', '-lshell32', '-ldwmapi',
+        '-lcomctl32', '-lgdi32', '-ld2d1', '-ldwrite', '-ld3d11', '-ldxgi', '-ldcomp',
+        '-lwindowscodecs', '-luuid', '-luxtheme', '-luser32', '-ladvapi32', '-lshcore'
+    )
+    Write-Host "Linking $termExe..."
+    & $clang -s -target x86_64-w64-mingw32 -static-libstdc++ -static-libgcc @termObjs -o $termExe @termLibs
+    if ($LASTEXITCODE -ne 0) { throw "MacTerminal linking failed" }
+    Embed-AppManifest $termExe
+    Write-Host "BUILD SUCCESS: $termExe"
 }

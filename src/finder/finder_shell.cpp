@@ -2699,6 +2699,18 @@ std::wstring CreateNewShortcutDialog(HWND owner, const std::wstring& dir) {
 
 void OpenPathInTerminal(const std::wstring& dir) {
     std::wstring target = IsRealDirectoryPath(dir) ? dir : KnownFolderPath(FOLDERID_UserProfiles);
+    WCHAR mod[MAX_PATH * 2]{};
+    if (GetModuleFileNameW(nullptr, mod, ARRAYSIZE(mod)) > 0) {
+        if (WCHAR* slash = wcsrchr(mod, L'\\')) {
+            *(slash + 1) = L'\0';
+            std::wstring macTerm = std::wstring(mod) + L"MacTerminal.exe";
+            if (GetFileAttributesW(macTerm.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                std::wstring args = L"--cwd \"" + target + L"\"";
+                ShellExecuteW(nullptr, L"open", macTerm.c_str(), args.c_str(), nullptr, SW_SHOWNORMAL);
+                return;
+            }
+        }
+    }
     std::wstring wtArgs = L"-d \"" + target + L"\"";
     SHELLEXECUTEINFOW sei{sizeof(sei)};
     sei.lpVerb = L"open";

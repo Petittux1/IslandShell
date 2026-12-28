@@ -1339,6 +1339,21 @@ void StandaloneDock::RebuildItems() {
                 }
             }
             di.isActive = !di.windows.empty();
+        } else if (wcscmp(sysKey, L"__sys_terminal__") == 0) {
+            std::wstring exePath = ResolveSiblingExe(L"MacTerminal.exe");
+            if (exePath.empty()) return;
+            di.name = maci18n::Pick(uiLang, L"Terminal", L"Terminal", L"\u7ec8\u7aef");
+            di.target = exePath;
+            di.matchExe = L"macterminal.exe";
+            di.iconPath = L"C:\\Windows\\System32\\cmd.exe";
+            for (size_t i = 0; i < ctx.list.size(); i++) {
+                if (winMatched[i]) continue;
+                if (ToLower(FileNameFromPath(ctx.list[i].exePath)) == L"macterminal.exe") {
+                    di.windows.push_back(ctx.list[i].hwnd);
+                    winMatched[i] = true;
+                }
+            }
+            di.isActive = !di.windows.empty();
         } else if (wcscmp(sysKey, L"__sys_recyclebin__") == 0) {
             di.name = maci18n::Pick(uiLang, L"Recycle Bin", L"Corbeille", L"\u56de\u6536\u7ad9");
             di.target = ResolveSiblingMacFinder();
@@ -1362,6 +1377,9 @@ void StandaloneDock::RebuildItems() {
     }
     if (m_cfg.showTaskManager && !hasTaskMgrPin && !pinHasSysTaskMgr) {
         pushSystemItem(L"__sys_taskmgr__");
+    }
+    if (m_cfg.showTerminal) {
+        pushSystemItem(L"__sys_terminal__");
     }
 
     // Pass 1: exact key match & directory-scoped match (prevents cross-app stealing)
@@ -4686,6 +4704,8 @@ void StandaloneDock::OnRightClick(int x, int y) {
                     WhShim_SetSettingInt(L"dock.showFinder", 0);
                 } else if (key == L"__sys_taskmgr__") {
                     WhShim_SetSettingInt(L"dock.showTaskManager", 0);
+                } else if (key == L"__sys_terminal__") {
+                    WhShim_SetSettingInt(L"dock.showTerminal", 0);
                 } else if (key == L"__sys_recyclebin__") {
                     WhShim_SetSettingInt(L"dock.showRecycleBin", 0);
                 }
