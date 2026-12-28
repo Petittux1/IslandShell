@@ -634,6 +634,13 @@ bool EnumerateDirectory(const std::wstring& path, bool showHidden, std::vector<F
         item.isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         item.isHidden = isHidden;
         item.modifiedTime = fd.ftLastWriteTime;
+        // Zero-I/O cloud sync badge detection from NTFS/Cloud Files attributes
+        const DWORD attrs = fd.dwFileAttributes;
+        if (attrs & (0x00400000u | 0x00040000u | FILE_ATTRIBUTE_OFFLINE)) {
+            item.cloudState = CloudSyncState::CloudOnly;
+        } else if (attrs & (0x00080000u | 0x00100000u)) {
+            item.cloudState = CloudSyncState::Synced;
+        }
 
         if (item.isDir) {
             item.sizeBytes = 0;

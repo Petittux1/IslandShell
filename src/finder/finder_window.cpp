@@ -462,6 +462,9 @@ bool MacFinderWindow::Create(const std::wstring& initialPath, const std::wstring
     DragAcceptFiles(m_hwnd, TRUE);
 
     m_theme = macui::LoadGradientTheme();
+    m_prefs = LoadFinderPrefs();
+    m_shelfPaths = LoadShelfPaths();
+    m_workspaces = LoadWorkspaces();
     macui::SetGlassMenuAccentColor(macui::GetEffectiveAccentRgb(m_theme));
     m_lastAcrylicEnabled = m_theme.transparencyEnabled && m_theme.transparency > 0.005f;
     m_dpiScale = macui::GetWindowDpiScale(m_hwnd);
@@ -612,6 +615,7 @@ void MacFinderWindow::CreatePaneListView(int paneIdx) {
     if (!lv->Create(m_hwnd, cb)) return;
     lv->SetDpiScale(m_dpiScale);
     lv->SetTheme(m_theme);
+    lv->SetShowCloudBadges(m_prefs.cloudBadgesEnabled);
     lv->SetSystemIconLists(m_sysSmallIcons, m_sysLargeIcons, m_sysJumboIcons);
     lv->SetOnDragEnd([this]() {
         if (!m_inContextMenu) ApplyCompletedThumbs();
@@ -756,10 +760,14 @@ void MacFinderWindow::EnsureSettingsView() {
         ApplyViewMode(vm);
         RenderChrome();
     };
+    cb.onPrefsChanged = [this](const FinderPrefs& prefs) {
+        ApplyPrefs(prefs);
+    };
     auto sv = std::make_unique<FinderSettingsView>();
     if (sv->Create(m_hwnd, cb)) {
         sv->SetDpiScale(m_dpiScale);
         sv->SetTheme(m_theme);
+        sv->SyncPrefs(m_prefs);
         m_settingsView = std::move(sv);
     }
 }
@@ -1032,7 +1040,9 @@ void MacFinderWindow::LayoutChildren() {
     const int cardRightPx = static_cast<int>(rc.right - rc.left) - macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale);
     const int contentRight = cardRightPx;
     const int contentW = std::max<int>(80, contentRight - contentLeft);
-    const int contentH = std::max<int>(50, static_cast<int>(rc.bottom - rc.top) - contentTop - macui::DipToPx(kFrameInset + kStatusH + 1.0f, m_dpiScale));
+    const bool showShelfTray = m_prefs.shelfEnabled && m_shelfOpen && !m_settingsOpen;
+    const float shelfReserveDip = showShelfTray ? 44.0f : 0.0f;
+    const int contentH = std::max<int>(50, static_cast<int>(rc.bottom - rc.top) - contentTop - macui::DipToPx(kFrameInset + kStatusH + shelfReserveDip + 1.0f, m_dpiScale));
 
     if (m_settingsOpen) {
         EnsureSettingsView();
@@ -1086,7 +1096,7 @@ void MacFinderWindow::LayoutChildren() {
     if (m_searchEdit) {
         int sx = macui::DipToPx(m_searchRect.left + 26.0f, m_dpiScale);
         int sy = macui::DipToPx(m_searchRect.top + 5.0f, m_dpiScale);
-        int sw = std::max<int>(40, macui::DipToPx(m_searchRect.right - m_searchRect.left - 34.0f, m_dpiScale));
+        int sw = std::max<int>(40, macui::DipToPx(m_searchRect.right - m_searchRect.left - 54.0f, m_dpiScale));
         int sh = macui::DipToPx(18.0f, m_dpiScale);
         SetWindowPos(m_searchEdit, nullptr, sx, sy, sw, sh, SWP_NOZORDER | SWP_NOACTIVATE);
     }
@@ -1105,8 +1115,10 @@ void MacFinderWindow::ComputeGeometry(float winW, float winH) {
     // 1. Tabs across Liquid Glass titlebar (showing active pane's tabs)
     const float tabsLeft = 88.0f;
     const float newTabW = 24.0f;
+    const float wsBtnW = m_prefs.workspacesEnabled ? 26.0f : 0.0f;
+    const float wsGap = m_prefs.workspacesEnabled ? 4.0f : 0.0f;
     m_themeBtnRect = D2D1::RectF(winW - 38.0f, 7.0f, winW - 10.0f, 33.0f);
-    const float tabsRightMax = std::max(tabsLeft + 80.0f, m_themeBtnRect.left - 8.0f - newTabW - 4.0f);
+    const float tabsRightMax = std::max(tabsLeft + 80.0f, m_themeBtnRect.left - 8.0f - newTabW - wsBtnW - wsGap - 4.0f);
     const int nTabs = static_cast<int>(pane.tabs.size());
     float availW = tabsRightMax - tabsLeft;
     float tabW = nTabs > 0 ? std::clamp((availW - (nTabs - 1) * 6.0f) / nTabs, 56.0f, 180.0f) : 140.0f;
@@ -1118,8 +1130,13 @@ void MacFinderWindow::ComputeGeometry(float winW, float winH) {
         mutTabs[i].closeRect = D2D1::RectF(curX + tabW - 23.0f, 11.0f, curX + tabW - 5.0f, 29.0f);
         curX += tabW + 6.0f;
     }
-    float newTabX = std::min(curX + 2.0f, m_themeBtnRect.left - 8.0f - newTabW);
+    float newTabX = std::min(curX + 2.0f, m_themeBtnRect.left - 8.0f - newTabW - wsBtnW - wsGap);
     m_newTabRect = D2D1::RectF(newTabX, 8.0f, newTabX + newTabW, 32.0f);
+    if (m_prefs.workspacesEnabled) {
+        m_workspaceBtnRect = D2D1::RectF(m_newTabRect.right + 4.0f, 8.0f, m_newTabRect.right + 4.0f + wsBtnW, 32.0f);
+    } else {
+        m_workspaceBtnRect = D2D1::RectF(0, 0, 0, 0);
+    }
 
     // 2. Cleaner Toolbar (inside floating rounded content card kSidebarW .. winW - kFrameInset)
     const float tbTop = kTitlebarH + 8.0f;
@@ -1138,6 +1155,7 @@ void MacFinderWindow::ComputeGeometry(float winW, float winH) {
     float rightEdge = winW - kFrameInset - kCardRadius;
 
     m_searchRect = D2D1::RectF(rightEdge - searchW, tbTop, rightEdge, tbBot);
+    m_filterBtnRect = D2D1::RectF(m_searchRect.right - 24.0f, tbTop + 2.0f, m_searchRect.right - 2.0f, tbBot - 2.0f);
     rightEdge -= (searchW + 8.0f);
 
     m_previewBtnRect = D2D1::RectF(rightEdge - btnSq, tbTop, rightEdge, tbBot);
@@ -1260,14 +1278,34 @@ void MacFinderWindow::ComputeGeometry(float winW, float winH) {
         }
     }
     sy += 12.0f + 22.0f;
+    const float sidebarBottomLimit = winH - (m_prefs.shelfEnabled ? 42.0f : kStatusH) - 6.0f;
     m_driveRects.resize(m_drives.size());
     for (size_t i = 0; i < m_drives.size(); i++) {
-        if (sy + 40.0f > winH - kStatusH - 6.0f) {
+        if (sy + 40.0f > sidebarBottomLimit) {
             m_driveRects[i] = D2D1::RectF(0, 0, 0, 0);
         } else {
             m_driveRects[i] = D2D1::RectF(8.0f, sy, kSidebarW - 8.0f, sy + 38.0f);
         }
         sy += 42.0f;
+    }
+
+    if (m_prefs.shelfEnabled) {
+        m_shelfToggleRect = D2D1::RectF(10.0f, winH - 36.0f, kSidebarW - 10.0f, winH - 10.0f);
+    } else {
+        m_shelfToggleRect = D2D1::RectF(0, 0, 0, 0);
+    }
+    if (m_prefs.shelfEnabled && m_shelfOpen && !m_settingsOpen) {
+        const float cardL = kSidebarW;
+        const float cardR = std::max(cardL + 80.0f, winW - kFrameInset);
+        const float cardB = std::max(kTopChromeH + 60.0f, winH - kFrameInset);
+        m_shelfTrayRect = D2D1::RectF(cardL + 8.0f, cardB - kStatusH - 42.0f, cardR - 8.0f, cardB - kStatusH - 3.0f);
+        m_shelfClearRect = D2D1::RectF(m_shelfTrayRect.right - 56.0f, m_shelfTrayRect.top + 7.0f, m_shelfTrayRect.right - 8.0f, m_shelfTrayRect.bottom - 7.0f);
+        m_shelfMoveRect = D2D1::RectF(m_shelfClearRect.left - 76.0f, m_shelfTrayRect.top + 7.0f, m_shelfClearRect.left - 6.0f, m_shelfTrayRect.bottom - 7.0f);
+        m_shelfCopyRect = D2D1::RectF(m_shelfMoveRect.left - 76.0f, m_shelfTrayRect.top + 7.0f, m_shelfMoveRect.left - 6.0f, m_shelfTrayRect.bottom - 7.0f);
+    } else {
+        m_shelfTrayRect = D2D1::RectF(0, 0, 0, 0);
+        m_shelfClearRect = m_shelfMoveRect = m_shelfCopyRect = D2D1::RectF(0, 0, 0, 0);
+        m_shelfChipRemoveRects.clear();
     }
 }
 
@@ -1481,6 +1519,17 @@ void MacFinderWindow::RenderChrome(HDC targetDc) {
         rt->DrawLine(D2D1::Point2F(ncx, ncy - nr), D2D1::Point2F(ncx, ncy + nr), brush.Get(), 1.5f);
     }
 
+    // Saved tab Workspaces button
+    if (m_prefs.workspacesEnabled && m_workspaceBtnRect.right > m_workspaceBtnRect.left) {
+        const bool wsHov = (m_hoverHit.kind == ChromeHitKind::WorkspaceBtn);
+        if (wsHov || !m_workspaces.empty()) {
+            macui::DrawLiquidGlassPill(rt, brush.Get(), m_workspaceBtnRect, 6.0f, false, wsHov, effAccentRgb);
+        }
+        brush->SetColor(wsHov ? macui::kTextPrimaryD2D() : macui::kTextSecondaryD2D());
+        WCHAR wsg = L'\uE737';
+        rt->DrawTextW(&wsg, 1, m_fontGlyph11.Get(), m_workspaceBtnRect, brush.Get());
+    }
+
     // Settings button (top-right gear icon)
     {
         macui::DrawLiquidGlassPill(rt, brush.Get(), m_themeBtnRect, 7.0f, m_settingsOpen,
@@ -1604,6 +1653,18 @@ void MacFinderWindow::RenderChrome(HDC targetDc) {
                                         m_searchRect.left + 26.0f, m_searchRect.bottom);
         WCHAR searchGlyph = L'\uE721';
         rt->DrawTextW(&searchGlyph, 1, m_fontGlyph11.Get(), iconR, brush.Get());
+
+        // Funnel filter icon inside search box
+        const bool fltAct = m_filters.AnyActive();
+        const bool fltHov = (m_hoverHit.kind == ChromeHitKind::FilterBtn);
+        if (fltAct || fltHov) {
+            brush->SetColor(fltAct ? D2D1::ColorF(accentD2D.r, accentD2D.g, accentD2D.b, 0.22f)
+                                   : macui::kHoverOverlayD2D());
+            rt->FillRoundedRectangle(D2D1::RoundedRect(m_filterBtnRect, 5.0f, 5.0f), brush.Get());
+        }
+        brush->SetColor(fltAct ? accentD2D : (fltHov ? macui::kTextPrimaryD2D() : macui::kTextMutedD2D()));
+        WCHAR fltGlyph = L'\uE71C';
+        rt->DrawTextW(&fltGlyph, 1, m_fontGlyph11.Get(), m_filterBtnRect, brush.Get());
     }
 
     // Sidebar
@@ -1783,6 +1844,105 @@ void MacFinderWindow::RenderChrome(HDC targetDc) {
         rt->DrawTextW(status.c_str(), static_cast<UINT32>(status.size()), m_fontUi11.Get(),
                       D2D1::RectF(cardL + 14.0f, cardB - kStatusH, cardR - 14.0f, cardB),
                       brush.Get());
+    }
+
+    // Sidebar footer Shelf pill (0 px content lost when disabled or closed)
+    if (m_prefs.shelfEnabled && m_shelfToggleRect.right > m_shelfToggleRect.left) {
+        const bool shHov = (m_hoverHit.kind == ChromeHitKind::ShelfToggle);
+        macui::DrawLiquidGlassPill(rt, brush.Get(), m_shelfToggleRect, 7.0f, m_shelfOpen, shHov, effAccentRgb);
+        brush->SetColor(m_shelfOpen ? accentD2D : macui::kTextSecondaryD2D());
+        WCHAR sg = L'\uE718';
+        rt->DrawTextW(&sg, 1, m_fontGlyph11.Get(),
+                      D2D1::RectF(m_shelfToggleRect.left + 8.0f, m_shelfToggleRect.top,
+                                  m_shelfToggleRect.left + 26.0f, m_shelfToggleRect.bottom),
+                      brush.Get());
+        std::wstring sLbl = maci18n::Pick(lang, L"Shelf", L"\u00c9tag\u00e8re", L"\u6682\u5b58\u67b6");
+        if (!m_shelfPaths.empty()) {
+            sLbl += L" \u00b7 " + std::to_wstring(m_shelfPaths.size());
+        }
+        brush->SetColor(m_shelfOpen ? macui::kTextPrimaryD2D() : macui::kTextSecondaryD2D());
+        rt->DrawTextW(sLbl.c_str(), static_cast<UINT32>(sLbl.size()), m_fontUi11.Get(),
+                      D2D1::RectF(m_shelfToggleRect.left + 28.0f, m_shelfToggleRect.top,
+                                  m_shelfToggleRect.right - 8.0f, m_shelfToggleRect.bottom),
+                      brush.Get());
+    }
+
+    // Open File Shelf tray (inside cardL..cardR directly above status bar — never overlaps Preview Wing)
+    if (m_prefs.shelfEnabled && m_shelfOpen && !m_settingsOpen && m_shelfTrayRect.right > m_shelfTrayRect.left) {
+        D2D1_ROUNDED_RECT trr = D2D1::RoundedRect(m_shelfTrayRect, 8.0f, 8.0f);
+        brush->SetColor(macui::D2DColor(0x161922, 0.90f));
+        rt->FillRoundedRectangle(trr, brush.Get());
+        brush->SetColor(D2D1::ColorF(accentD2D.r, accentD2D.g, accentD2D.b, 0.35f));
+        rt->DrawRoundedRectangle(trr, brush.Get(), 1.0f);
+
+        auto drawTrayBtn = [&](const D2D1_RECT_F& r, PCWSTR lbl, ChromeHitKind hk, bool enabled) {
+            bool hov = enabled && (m_hoverHit.kind == hk);
+            D2D1_ROUNDED_RECT brr = D2D1::RoundedRect(r, 6.0f, 6.0f);
+            brush->SetColor(hov ? macui::kSurfaceHoverD2D() : macui::D2DColor(0xFFFFFF, 0.06f));
+            rt->FillRoundedRectangle(brr, brush.Get());
+            brush->SetColor(macui::D2DColor(0xFFFFFF, enabled ? 0.14f : 0.05f));
+            rt->DrawRoundedRectangle(brr, brush.Get(), 1.0f);
+            brush->SetColor(enabled ? macui::kTextPrimaryD2D() : macui::kTextMutedD2D());
+            m_fontUi11->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            rt->DrawTextW(lbl, static_cast<UINT32>(wcslen(lbl)), m_fontUi11.Get(), r, brush.Get());
+            m_fontUi11->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        };
+        const bool hasShelf = !m_shelfPaths.empty();
+        drawTrayBtn(m_shelfCopyRect, maci18n::Pick(lang, L"Copy here", L"Copier ici", L"\u590d\u5236\u5230\u6b64"), ChromeHitKind::ShelfCopyHere, hasShelf);
+        drawTrayBtn(m_shelfMoveRect, maci18n::Pick(lang, L"Move here", L"D\u00e9placer", L"\u79fb\u52a8\u5230\u6b64"), ChromeHitKind::ShelfMoveHere, hasShelf);
+        drawTrayBtn(m_shelfClearRect, maci18n::Pick(lang, L"Clear", L"Vider", L"\u6e05\u7a7a"), ChromeHitKind::ShelfClear, hasShelf);
+
+        m_shelfChipRemoveRects.clear();
+        const float maxChipRight = m_shelfCopyRect.left - 8.0f;
+        float cx = m_shelfTrayRect.left + 8.0f;
+        if (!hasShelf) {
+            PCWSTR hint = maci18n::Pick(lang,
+                                        L"Shelf is empty \u2014 right-click items and choose Add to Shelf",
+                                        L"\u00c9tag\u00e8re vide \u2014 clic droit sur un fichier \u2192 Ajouter \u00e0 l'\u00e9tag\u00e8re",
+                                        L"\u6682\u5b58\u67b6\u4e3a\u7a7a \u2014 \u53f3\u952e\u6587\u4ef6\u9009\u62e9\u201c\u6dfb\u52a0\u5230\u6682\u5b58\u67b6\u201d");
+            brush->SetColor(macui::kTextMutedD2D());
+            rt->DrawTextW(hint, static_cast<UINT32>(wcslen(hint)), m_fontUi11.Get(),
+                          D2D1::RectF(cx, m_shelfTrayRect.top, maxChipRight, m_shelfTrayRect.bottom),
+                          brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        } else {
+            for (size_t i = 0; i < m_shelfPaths.size(); i++) {
+                std::wstring nm = m_shelfPaths[i];
+                size_t sl = nm.find_last_of(L"\\/");
+                if (sl != std::wstring::npos && sl + 1 < nm.size()) nm = nm.substr(sl + 1);
+                if (nm.size() > 18) nm = nm.substr(0, 16) + L"\u2026";
+                float chipW = std::clamp(static_cast<float>(nm.size()) * 7.2f + 30.0f, 64.0f, 152.0f);
+                if (cx + chipW > maxChipRight) {
+                    std::wstring more = L"+" + std::to_wstring(m_shelfPaths.size() - i);
+                    brush->SetColor(macui::kTextSecondaryD2D());
+                    rt->DrawTextW(more.c_str(), static_cast<UINT32>(more.size()), m_fontUi11.Get(),
+                                  D2D1::RectF(cx, m_shelfTrayRect.top, maxChipRight, m_shelfTrayRect.bottom), brush.Get());
+                    break;
+                }
+                D2D1_RECT_F chipR = D2D1::RectF(cx, m_shelfTrayRect.top + 6.0f, cx + chipW, m_shelfTrayRect.bottom - 6.0f);
+                brush->SetColor(macui::D2DColor(0xFFFFFF, 0.08f));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(chipR, 6.0f, 6.0f), brush.Get());
+                D2D1_RECT_F xR = D2D1::RectF(chipR.right - 20.0f, chipR.top, chipR.right - 2.0f, chipR.bottom);
+                m_shelfChipRemoveRects.push_back(xR);
+                brush->SetColor(macui::kTextPrimaryD2D());
+                rt->DrawTextW(nm.c_str(), static_cast<UINT32>(nm.size()), m_fontUi11.Get(),
+                              D2D1::RectF(chipR.left + 8.0f, chipR.top, xR.left, chipR.bottom),
+                              brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                brush->SetColor(macui::kTextMutedD2D());
+                rt->DrawTextW(L"\u00d7", 1, m_fontUi11.Get(), xR, brush.Get());
+                cx += chipW + 6.0f;
+            }
+        }
+    }
+
+    // Translucent drop-zone overlay during tab drag-to-split
+    if (m_tabDragActive && !m_dualPane && m_tabDropSplitHot) {
+        float midX = (cardL + cardR) * 0.5f;
+        D2D1_ROUNDED_RECT dz = D2D1::RoundedRect(
+            D2D1::RectF(midX + 6.0f, kTopChromeH + 8.0f, cardR - 10.0f, cardB - kStatusH - 8.0f), 10.0f, 10.0f);
+        brush->SetColor(D2D1::ColorF(accentD2D.r, accentD2D.g, accentD2D.b, 0.16f));
+        rt->FillRoundedRectangle(dz, brush.Get());
+        brush->SetColor(D2D1::ColorF(accentD2D.r, accentD2D.g, accentD2D.b, 0.72f));
+        rt->DrawRoundedRectangle(dz, brush.Get(), 2.0f);
     }
 
     if (targetDc) {
@@ -2233,6 +2393,54 @@ void MacFinderWindow::SetupListViewColumns(int paneIdx, bool force) {
 
 static bool FlatItemMatchesSearch(const std::wstring& rawQuery, const FinderItem& item);
 
+static bool ItemMatchesActiveFilters(const FinderItem& item, int typeKind, int dateKind, int sizeKind, int tagId) {
+    if (typeKind != 0) {
+        if (item.isDir) return false;
+        std::wstring nm = item.name;
+        size_t dot = nm.find_last_of(L'.');
+        std::wstring ext = (dot != std::wstring::npos) ? nm.substr(dot) : L"";
+        for (auto& c : ext) c = static_cast<wchar_t>(std::towlower(c));
+        bool ok = false;
+        switch (typeKind) {
+            case 1: ok = IsImageExt(item.name); break;
+            case 2: ok = (ext == L".mp4" || ext == L".mkv" || ext == L".mov" || ext == L".avi" || ext == L".webm" || ext == L".wmv" || ext == L".m4v"); break;
+            case 3: ok = (ext == L".mp3" || ext == L".wav" || ext == L".flac" || ext == L".aac" || ext == L".ogg" || ext == L".m4a"); break;
+            case 4: ok = (ext == L".pdf" || ext == L".doc" || ext == L".docx" || ext == L".xls" || ext == L".xlsx" || ext == L".ppt" || ext == L".pptx" || ext == L".txt" || ext == L".md" || ext == L".rtf"); break;
+            case 5: ok = IsArchiveExt(item.name); break;
+            case 6: ok = (ext == L".c" || ext == L".cpp" || ext == L".h" || ext == L".hpp" || ext == L".py" || ext == L".js" || ext == L".ts" || ext == L".rs" || ext == L".go" || ext == L".java" || ext == L".json" || ext == L".ps1" || ext == L".html" || ext == L".css"); break;
+        }
+        if (!ok) return false;
+    }
+    if (dateKind != 0) {
+        ULARGE_INTEGER ft{};
+        ft.LowPart = item.modifiedTime.dwLowDateTime;
+        ft.HighPart = item.modifiedTime.dwHighDateTime;
+        FILETIME nowFt{};
+        GetSystemTimeAsFileTime(&nowFt);
+        ULARGE_INTEGER nw{};
+        nw.LowPart = nowFt.dwLowDateTime;
+        nw.HighPart = nowFt.dwHighDateTime;
+        const uint64_t dayTicks = 86400ULL * 10000000ULL;
+        uint64_t maxAge = (dateKind == 1) ? dayTicks : (dateKind == 2 ? dayTicks * 7 : dayTicks * 30);
+        if (nw.QuadPart < ft.QuadPart || (nw.QuadPart - ft.QuadPart) > maxAge) return false;
+    }
+    if (sizeKind != 0) {
+        if (item.isDir) return false;
+        uint64_t minSz = (sizeKind == 1) ? (10ULL * 1024 * 1024)
+            : (sizeKind == 2 ? (100ULL * 1024 * 1024) : (1024ULL * 1024 * 1024));
+        if (item.sizeBytes < minSz) return false;
+    }
+    if (tagId != 0) {
+        uint8_t tg = GetFileTag(item.fullPath);
+        if (tagId == -1) {
+            if (tg == 0) return false;
+        } else if (tg != static_cast<uint8_t>(tagId)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void MacFinderWindow::RebuildVisibleItems(int paneIdx) {
     if (paneIdx < 0) paneIdx = m_activePane;
     FinderTab* tab = m_panes[paneIdx].ActiveTab();
@@ -2241,17 +2449,53 @@ void MacFinderWindow::RebuildVisibleItems(int paneIdx) {
     if (tab->globalSearchMode) {
         tab->visibleIndices.reserve(tab->items.size());
         for (int i = 0; i < static_cast<int>(tab->items.size()); i++) {
+            if (m_filters.AnyActive() && !ItemMatchesActiveFilters(tab->items[i], m_filters.typeKind, m_filters.dateKind, m_filters.sizeKind, m_filters.tagId)) {
+                continue;
+            }
             tab->visibleIndices.push_back(i);
         }
         return;
     }
 
-    tab->visibleIndices.reserve(tab->items.size());
-    for (int i = 0; i < static_cast<int>(tab->items.size()); i++) {
-        if (!tab->searchQuery.empty() && !FlatItemMatchesSearch(tab->searchQuery, tab->items[i])) {
-            continue;
+    const int nItems = static_cast<int>(tab->items.size());
+    const bool hasQuery = !tab->searchQuery.empty();
+    const bool hasFilter = m_filters.AnyActive();
+    const int fType = m_filters.typeKind, fDate = m_filters.dateKind, fSize = m_filters.sizeKind, fTag = m_filters.tagId;
+    const auto itemMatches = [&](int i) {
+        if (hasFilter && !ItemMatchesActiveFilters(tab->items[i], fType, fDate, fSize, fTag)) return false;
+        if (hasQuery && !FlatItemMatchesSearch(tab->searchQuery, tab->items[i])) return false;
+        return true;
+    };
+
+    if (nItems > 2000) {
+        const int nThreads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 2u, 4u));
+        std::vector<std::vector<int>> parts(nThreads);
+        std::vector<std::thread> workers;
+        workers.reserve(nThreads);
+        const int chunk = (nItems + nThreads - 1) / nThreads;
+        for (int t = 0; t < nThreads; t++) {
+            int lo = t * chunk;
+            int hi = std::min(nItems, lo + chunk);
+            if (lo >= hi) break;
+            workers.emplace_back([&, t, lo, hi]() {
+                parts[t].reserve(hi - lo);
+                for (int i = lo; i < hi; i++) {
+                    if (itemMatches(i)) parts[t].push_back(i);
+                }
+            });
         }
-        tab->visibleIndices.push_back(i);
+        for (auto& w : workers) w.join();
+        size_t total = 0;
+        for (const auto& p : parts) total += p.size();
+        tab->visibleIndices.reserve(total);
+        for (auto& p : parts) {
+            tab->visibleIndices.insert(tab->visibleIndices.end(), p.begin(), p.end());
+        }
+    } else {
+        tab->visibleIndices.reserve(nItems);
+        for (int i = 0; i < nItems; i++) {
+            if (itemMatches(i)) tab->visibleIndices.push_back(i);
+        }
     }
 
     const int col = tab->sortColumn;
@@ -2259,7 +2503,7 @@ void MacFinderWindow::RebuildVisibleItems(int paneIdx) {
     const bool isPc = IsVirtualThisPc(tab->currentPath);
     const bool isBin = IsVirtualRecycleBin(tab->currentPath);
 
-    std::sort(tab->visibleIndices.begin(), tab->visibleIndices.end(), [&](int ia, int ib) {
+    auto cmpIdx = [&](int ia, int ib) {
         const FinderItem& a = tab->items[ia];
         const FinderItem& b = tab->items[ib];
         if (!isPc && a.isDir != b.isDir) return a.isDir;
@@ -2282,7 +2526,33 @@ void MacFinderWindow::RebuildVisibleItems(int paneIdx) {
         }
         if (cmp == 0) cmp = _wcsicmp(a.name.c_str(), b.name.c_str());
         return asc ? (cmp < 0) : (cmp > 0);
-    });
+    };
+
+    if (tab->visibleIndices.size() > 2000) {
+        const size_t n = tab->visibleIndices.size();
+        const size_t nThreads = std::clamp<size_t>(std::thread::hardware_concurrency(), 2u, 4u);
+        const size_t chunk = (n + nThreads - 1) / nThreads;
+        std::vector<std::thread> workers;
+        std::vector<std::pair<size_t, size_t>> ranges;
+        for (size_t t = 0; t < nThreads; t++) {
+            size_t lo = t * chunk;
+            size_t hi = std::min(n, lo + chunk);
+            if (lo >= hi) break;
+            ranges.emplace_back(lo, hi);
+            workers.emplace_back([&, lo, hi]() {
+                std::sort(tab->visibleIndices.begin() + lo, tab->visibleIndices.begin() + hi, cmpIdx);
+            });
+        }
+        for (auto& w : workers) w.join();
+        for (size_t i = 1; i < ranges.size(); i++) {
+            std::inplace_merge(tab->visibleIndices.begin(),
+                               tab->visibleIndices.begin() + ranges[i].first,
+                               tab->visibleIndices.begin() + ranges[i].second,
+                               cmpIdx);
+        }
+    } else {
+        std::sort(tab->visibleIndices.begin(), tab->visibleIndices.end(), cmpIdx);
+    }
 }
 
 void MacFinderWindow::PopulateListView(int paneIdx, const std::wstring& selectName,
@@ -3522,6 +3792,17 @@ void MacFinderWindow::FocusActiveView() {
 void MacFinderWindow::HandleOleDropPaths(int paneIdx, const std::vector<std::wstring>& paths,
                                          POINT screenPt, bool fromList, DWORD effect) {
     if (paths.empty()) return;
+    if (!fromList && m_prefs.shelfEnabled) {
+        POINT cpt = screenPt;
+        ScreenToClient(m_hwnd, &cpt);
+        float dx = macui::PxToDip(cpt.x, m_dpiScale);
+        float dy = macui::PxToDip(cpt.y, m_dpiScale);
+        if (PointInRect(m_shelfToggleRect, dx, dy) ||
+            (m_shelfOpen && PointInRect(m_shelfTrayRect, dx, dy))) {
+            AddPathsToShelf(paths);
+            return;
+        }
+    }
     if (paneIdx < 0 || paneIdx > 1) paneIdx = m_activePane;
     FinderPane& pane = m_panes[paneIdx];
     FinderTab* tab = pane.ActiveTab();
@@ -3718,6 +3999,7 @@ void MacFinderWindow::ShowItemMenuAt(int paneIdx, const std::vector<FinderItem>&
         kItemPasteIntoFolder,
         kItemPasteShortcutIntoFolder,
         kItemCopyPath,
+        kItemAddToShelf,
         kItemCalcFolderSize,
         kItemBrowseArchive,
         kItemExtractHere,
@@ -3890,6 +4172,12 @@ void MacFinderWindow::ShowItemMenuAt(int paneIdx, const std::vector<FinderItem>&
                 L'\uE711', L"", leadTag != 0 || !single));
             items.push_back(std::move(tagMenu));
         }
+        if (m_prefs.shelfEnabled && !paths.empty()) {
+            items.push_back(makeIconItem(
+                kItemAddToShelf,
+                maci18n::Pick(lang, L"Add to Shelf", L"Ajouter \u00e0 l'\u00e9tag\u00e8re", L"\u6dfb\u52a0\u5230\u6682\u5b58\u67b6"),
+                L'\uE718'));
+        }
         if (hasXiaomi) {
             items.push_back(makeIconItem(kItemXiaomiShare, maci18n::Pick(
                 lang, L"Send with Xiaomi Share", L"Envoyer avec Xiaomi Share", L"\u4f7f\u7528\u5c0f\u7c73\u4e92\u4f20\u53d1\u9001"), L'\uE72D'));
@@ -3950,6 +4238,7 @@ void MacFinderWindow::ShowItemMenuAt(int paneIdx, const std::vector<FinderItem>&
             if (single && lead.isDir && shellact::PasteShortcutsFromClipboard(m_hwnd, lead.fullPath)) m_pendingDirRefresh = true;
             break;
         case kItemCopyPath: CopyPathsAsTextToClipboard(m_hwnd, paths); break;
+        case kItemAddToShelf: AddPathsToShelf(paths); break;
         case kItemCompressZip: CompressSelection(ArchiveFormat::Zip); break;
         case kItemCompress7z: CompressSelection(ArchiveFormat::SevenZip); break;
         case kItemCompressRar: CompressSelection(ArchiveFormat::Rar); break;
@@ -4200,6 +4489,10 @@ MacFinderWindow::ChromeHit MacFinderWindow::HitTestChrome(float dipX, float dipY
         if (tl == 1) return {ChromeHitKind::TrafficMin, 1};
         if (tl == 2) return {ChromeHitKind::TrafficMax, 2};
         if (PointInRect(m_newTabRect, dipX, dipY)) return {ChromeHitKind::NewTab, 0};
+        if (m_prefs.workspacesEnabled && m_workspaceBtnRect.right > m_workspaceBtnRect.left &&
+            PointInRect(m_workspaceBtnRect, dipX, dipY)) {
+            return {ChromeHitKind::WorkspaceBtn, 0};
+        }
         if (PointInRect(m_themeBtnRect, dipX, dipY)) return {ChromeHitKind::ThemePicker, 0};
         const FinderPane& pane = ActivePane();
         for (int i = 0; i < static_cast<int>(pane.tabs.size()); i++) {
@@ -4222,6 +4515,7 @@ MacFinderWindow::ChromeHit MacFinderWindow::HitTestChrome(float dipX, float dipY
         if (PointInRect(m_hiddenRect, dipX, dipY)) return {ChromeHitKind::ToggleHidden, 0};
         if (PointInRect(m_dualPaneBtnRect, dipX, dipY)) return {ChromeHitKind::ToggleDualPane, 0};
         if (PointInRect(m_previewBtnRect, dipX, dipY)) return {ChromeHitKind::TogglePreview, 0};
+        if (PointInRect(m_filterBtnRect, dipX, dipY)) return {ChromeHitKind::FilterBtn, 0};
         if (PointInRect(m_pathBarRect, dipX, dipY)) {
             for (int i = 0; i < static_cast<int>(m_breadcrumbs.size()); i++) {
                 if (PointInRect(m_breadcrumbs[i].rect, dipX, dipY)) return {ChromeHitKind::BreadcrumbSegment, i};
@@ -4232,6 +4526,10 @@ MacFinderWindow::ChromeHit MacFinderWindow::HitTestChrome(float dipX, float dipY
     }
 
     if (dipX <= kSidebarW && dipY >= kTitlebarH) {
+        if (m_prefs.shelfEnabled && m_shelfToggleRect.right > m_shelfToggleRect.left &&
+            PointInRect(m_shelfToggleRect, dipX, dipY)) {
+            return {ChromeHitKind::ShelfToggle, 0};
+        }
         for (int i = 0; i < static_cast<int>(m_placeRects.size()); i++) {
             if (PointInRect(m_placeRects[i], dipX, dipY)) return {ChromeHitKind::SidebarPlace, i};
         }
@@ -4240,6 +4538,15 @@ MacFinderWindow::ChromeHit MacFinderWindow::HitTestChrome(float dipX, float dipY
         }
         for (int i = 0; i < static_cast<int>(m_driveRects.size()); i++) {
             if (PointInRect(m_driveRects[i], dipX, dipY)) return {ChromeHitKind::SidebarDrive, i};
+        }
+    }
+    if (m_prefs.shelfEnabled && m_shelfOpen && !m_settingsOpen &&
+        m_shelfTrayRect.right > m_shelfTrayRect.left && PointInRect(m_shelfTrayRect, dipX, dipY)) {
+        if (PointInRect(m_shelfCopyRect, dipX, dipY)) return {ChromeHitKind::ShelfCopyHere, 0};
+        if (PointInRect(m_shelfMoveRect, dipX, dipY)) return {ChromeHitKind::ShelfMoveHere, 0};
+        if (PointInRect(m_shelfClearRect, dipX, dipY)) return {ChromeHitKind::ShelfClear, 0};
+        for (int i = 0; i < static_cast<int>(m_shelfChipRemoveRects.size()); i++) {
+            if (PointInRect(m_shelfChipRemoveRects[i], dipX, dipY)) return {ChromeHitKind::ShelfChipRemove, i};
         }
     }
     return {};
@@ -4547,6 +4854,25 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             float dipX = macui::PxToDip(GET_X_LPARAM(lParam), m_dpiScale);
             float dipY = macui::PxToDip(GET_Y_LPARAM(lParam), m_dpiScale);
+            if (m_tabDragPending && m_tabDragIdx >= 0) {
+                float dx = dipX - m_tabDragStartX;
+                float dy = dipY - m_tabDragStartY;
+                if (!m_tabDragActive && (dy > 18.0f || std::fabs(dx) > 26.0f)) {
+                    m_tabDragActive = true;
+                }
+                if (m_tabDragActive) {
+                    RECT cr{};
+                    GetClientRect(m_hwnd, &cr);
+                    float winW = macui::PxToDip(cr.right - cr.left, m_dpiScale);
+                    bool hot = !m_dualPane && dy > 22.0f && dipX > (kSidebarW + (winW - kSidebarW) * 0.45f);
+                    if (hot != m_tabDropSplitHot) {
+                        m_tabDropSplitHot = hot;
+                        RenderChrome();
+                    }
+                    SetCursor(LoadCursorW(nullptr, hot ? IDC_HAND : IDC_SIZEALL));
+                    return 0;
+                }
+            }
             ChromeHit hit = HitTestChrome(dipX, dipY);
             UpdateCursorForHit(hit);
             float newTarget = macui::IsOverWindowButtonsGroup(dipX, dipY, 20.0f, m_theme.windowBtnStyle) ? 1.0f : 0.0f;
@@ -4582,7 +4908,40 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 RenderChrome();
             }
             return 0;
+        case WM_LBUTTONDOWN: {
+            float dipX = macui::PxToDip(GET_X_LPARAM(lParam), m_dpiScale);
+            float dipY = macui::PxToDip(GET_Y_LPARAM(lParam), m_dpiScale);
+            ChromeHit hit = HitTestChrome(dipX, dipY);
+            if (hit.kind == ChromeHitKind::Tab && !m_dualPane) {
+                m_tabDragPending = true;
+                m_tabDragActive = false;
+                m_tabDragIdx = hit.index;
+                m_tabDragStartX = dipX;
+                m_tabDragStartY = dipY;
+                m_tabDropSplitHot = false;
+                SetCapture(m_hwnd);
+            }
+            return 0;
+        }
         case WM_LBUTTONUP: {
+            if (m_tabDragPending) {
+                bool wasDrag = m_tabDragActive;
+                bool doSplit = wasDrag && m_tabDropSplitHot && !m_dualPane;
+                int draggedTab = m_tabDragIdx;
+                m_tabDragPending = false;
+                m_tabDragActive = false;
+                m_tabDragIdx = -1;
+                m_tabDropSplitHot = false;
+                ReleaseCapture();
+                if (doSplit && draggedTab >= 0) {
+                    MoveTabToSplitPane(draggedTab);
+                    return 0;
+                }
+                if (wasDrag) {
+                    RenderChrome();
+                    return 0;
+                }
+            }
             float dipX = macui::PxToDip(GET_X_LPARAM(lParam), m_dpiScale);
             float dipY = macui::PxToDip(GET_Y_LPARAM(lParam), m_dpiScale);
             ChromeHit hit = HitTestChrome(dipX, dipY);
@@ -4593,6 +4952,27 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 case ChromeHitKind::Tab: SwitchToTab(hit.index); break;
                 case ChromeHitKind::TabClose: CloseTab(hit.index); break;
                 case ChromeHitKind::NewTab: AddTab(ActiveTab() ? ActiveTab()->currentPath : kPathThisPc, true); break;
+                case ChromeHitKind::WorkspaceBtn: ShowWorkspacesMenu(); break;
+                case ChromeHitKind::FilterBtn: ShowFilterMenu(); break;
+                case ChromeHitKind::ShelfToggle:
+                    m_shelfOpen = !m_shelfOpen;
+                    LayoutChildren();
+                    RenderChrome();
+                    break;
+                case ChromeHitKind::ShelfChipRemove:
+                    if (hit.index >= 0 && hit.index < static_cast<int>(m_shelfPaths.size())) {
+                        m_shelfPaths.erase(m_shelfPaths.begin() + hit.index);
+                        SaveShelfPaths(m_shelfPaths);
+                        RenderChrome();
+                    }
+                    break;
+                case ChromeHitKind::ShelfCopyHere: ExecuteShelfAction(false); break;
+                case ChromeHitKind::ShelfMoveHere: ExecuteShelfAction(true); break;
+                case ChromeHitKind::ShelfClear:
+                    m_shelfPaths.clear();
+                    SaveShelfPaths(m_shelfPaths);
+                    RenderChrome();
+                    break;
                 case ChromeHitKind::NavBack: NavigateBack(); break;
                 case ChromeHitKind::NavForward: NavigateForward(); break;
                 case ChromeHitKind::NavUp: NavigateUp(); break;
@@ -4640,6 +5020,18 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 FocusActiveView();
             }
             return 0;
+        }
+        case WM_RBUTTONUP: {
+            float dipX = macui::PxToDip(GET_X_LPARAM(lParam), m_dpiScale);
+            float dipY = macui::PxToDip(GET_Y_LPARAM(lParam), m_dpiScale);
+            ChromeHit hit = HitTestChrome(dipX, dipY);
+            if (hit.kind == ChromeHitKind::Tab) {
+                POINT sp{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                ClientToScreen(m_hwnd, &sp);
+                ShowTabContextMenu(hit.index, sp);
+                return 0;
+            }
+            break;
         }
         case WM_MBUTTONUP: {
             float dipX = macui::PxToDip(GET_X_LPARAM(lParam), m_dpiScale);
@@ -4871,6 +5263,260 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
     }
     return DefWindowProcW(m_hwnd, msg, wParam, lParam);
+}
+
+void MacFinderWindow::ApplyPrefs(const FinderPrefs& prefs) {
+    m_prefs = prefs;
+    if (!m_prefs.shelfEnabled) m_shelfOpen = false;
+    for (int pi = 0; pi < 2; pi++) {
+        if (m_panes[pi].listView) m_panes[pi].listView->SetShowCloudBadges(m_prefs.cloudBadgesEnabled);
+    }
+    LayoutChildren();
+    RenderChrome();
+}
+
+void MacFinderWindow::AddPathsToShelf(const std::vector<std::wstring>& paths) {
+    if (!m_prefs.shelfEnabled || paths.empty()) return;
+    bool added = false;
+    for (const auto& p : paths) {
+        if (p.empty() || IsArchiveUri(p)) continue;
+        bool dup = false;
+        for (const auto& ex : m_shelfPaths) {
+            if (_wcsicmp(ex.c_str(), p.c_str()) == 0) { dup = true; break; }
+        }
+        if (!dup) {
+            m_shelfPaths.push_back(p);
+            added = true;
+        }
+    }
+    if (added) {
+        SaveShelfPaths(m_shelfPaths);
+        m_shelfOpen = true;
+        LayoutChildren();
+        RenderChrome();
+    }
+}
+
+void MacFinderWindow::ExecuteShelfAction(bool moveFiles) {
+    FinderTab* tab = ActiveTab();
+    if (!tab || m_shelfPaths.empty() || !IsRealDirectoryPath(tab->currentPath)) return;
+    std::vector<std::wstring> live;
+    for (const auto& p : m_shelfPaths) {
+        if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) live.push_back(p);
+    }
+    if (live.empty()) {
+        m_shelfPaths.clear();
+        SaveShelfPaths(m_shelfPaths);
+        RenderChrome();
+        return;
+    }
+    if (CopyFilesToFolder(m_hwnd, live, tab->currentPath, moveFiles)) {
+        if (moveFiles) {
+            m_shelfPaths.clear();
+            SaveShelfPaths(m_shelfPaths);
+        }
+        RefreshCurrent();
+    }
+    RenderChrome();
+}
+
+void MacFinderWindow::MoveTabToSplitPane(int tabIdx) {
+    FinderPane& src = m_panes[0];
+    if (tabIdx < 0 || tabIdx >= static_cast<int>(src.tabs.size())) return;
+    std::wstring path = src.tabs[tabIdx].currentPath;
+    if (!m_dualPane) {
+        ToggleDualPane();
+    }
+    FinderPane& dst = m_panes[1];
+    dst.tabs.clear();
+    AddTab(path, true, 1);
+    if (src.tabs.size() > 1) {
+        src.tabs.erase(src.tabs.begin() + tabIdx);
+        src.activeTab = std::clamp(src.activeTab, 0, static_cast<int>(src.tabs.size()) - 1);
+    }
+    SetActivePane(1, true);
+    LayoutChildren();
+    RenderChrome();
+}
+
+void MacFinderWindow::ShowTabContextMenu(int tabIdx, POINT screenPt) {
+    FinderPane& pane = ActivePane();
+    if (tabIdx < 0 || tabIdx >= static_cast<int>(pane.tabs.size())) return;
+    const maci18n::UiLang lang = maci18n::GetUiLang();
+    std::vector<macui::GlassMenuItem> items;
+    if (!m_dualPane) {
+        macui::GlassMenuItem sp{};
+        sp.id = 1;
+        sp.label = maci18n::Pick(lang, L"Move tab to split pane", L"D\u00e9placer l'onglet en double volet", L"\u79fb\u52a8\u5230\u5206\u5c4f\u7a97\u683c");
+        sp.iconGlyph = L'\uE8A9';
+        items.push_back(std::move(sp));
+    }
+    macui::GlassMenuItem dup{};
+    dup.id = 2;
+    dup.label = maci18n::Pick(lang, L"Duplicate tab", L"Dupliquer l'onglet", L"\u590d\u5236\u6807\u7b7e\u9875");
+    dup.iconGlyph = L'\uE8C8';
+    items.push_back(std::move(dup));
+    if (pane.tabs.size() > 1) {
+        items.push_back({0, L"", L"", true});
+        macui::GlassMenuItem cl{};
+        cl.id = 3;
+        cl.label = maci18n::Pick(lang, L"Close tab", L"Fermer l'onglet", L"\u5173\u95ed\u6807\u7b7e\u9875");
+        cl.iconGlyph = L'\uE711';
+        items.push_back(std::move(cl));
+    }
+    int cmd = macui::ShowMacGlassMenu(m_hwnd, screenPt, items);
+    if (cmd == 1) MoveTabToSplitPane(tabIdx);
+    else if (cmd == 2) AddTab(pane.tabs[tabIdx].currentPath, true);
+    else if (cmd == 3) CloseTab(tabIdx);
+}
+
+void MacFinderWindow::ShowFilterMenu() {
+    const maci18n::UiLang lang = maci18n::GetUiLang();
+    POINT pt{macui::DipToPx(m_filterBtnRect.left, m_dpiScale), macui::DipToPx(m_filterBtnRect.bottom + 4.0f, m_dpiScale)};
+    ClientToScreen(m_hwnd, &pt);
+
+    auto mk = [](int id, PCWSTR lbl, bool checked = false, WCHAR glyph = 0, uint32_t dotRgb = 0) {
+        macui::GlassMenuItem it{};
+        it.id = id;
+        it.label = lbl;
+        it.checked = checked;
+        it.iconGlyph = glyph;
+        it.dotColorRgb = dotRgb;
+        return it;
+    };
+
+    std::vector<macui::GlassMenuItem> items;
+    items.push_back(mk(1, maci18n::Pick(lang, L"Clear all filters", L"Effacer tous les filtres", L"\u6e05\u9664\u6240\u6709\u7b5b\u9009"), false, L'\uE711'));
+    items.push_back({0, L"", L"", true});
+
+    macui::GlassMenuItem typeMenu{};
+    typeMenu.label = maci18n::Pick(lang, L"Type", L"Type", L"\u7c7b\u578b");
+    typeMenu.iconGlyph = L'\uE8B7';
+    typeMenu.children = {
+        mk(10, maci18n::Pick(lang, L"All types", L"Tous les types", L"\u5168\u90e8"), m_filters.typeKind == 0),
+        mk(11, maci18n::Pick(lang, L"Images", L"Images", L"\u56fe\u7247"), m_filters.typeKind == 1),
+        mk(12, maci18n::Pick(lang, L"Videos", L"Vid\u00e9os", L"\u89c6\u9891"), m_filters.typeKind == 2),
+        mk(13, maci18n::Pick(lang, L"Audio", L"Audio", L"\u97f3\u9891"), m_filters.typeKind == 3),
+        mk(14, maci18n::Pick(lang, L"Documents & PDF", L"Documents et PDF", L"\u6587\u6863\u4e0e PDF"), m_filters.typeKind == 4),
+        mk(15, maci18n::Pick(lang, L"Archives", L"Archives", L"\u538b\u7f29\u5305"), m_filters.typeKind == 5),
+        mk(16, maci18n::Pick(lang, L"Code", L"Code", L"\u4ee3\u7801"), m_filters.typeKind == 6),
+    };
+    items.push_back(std::move(typeMenu));
+
+    macui::GlassMenuItem dateMenu{};
+    dateMenu.label = maci18n::Pick(lang, L"Date modified", L"Date de modification", L"\u4fee\u6539\u65e5\u671f");
+    dateMenu.iconGlyph = L'\uE787';
+    dateMenu.children = {
+        mk(20, maci18n::Pick(lang, L"Any time", L"Toutes dates", L"\u4e0d\u9650"), m_filters.dateKind == 0),
+        mk(21, maci18n::Pick(lang, L"Today (24h)", L"Aujourd'hui (24h)", L"\u4eca\u5929 (24h)"), m_filters.dateKind == 1),
+        mk(22, maci18n::Pick(lang, L"Last 7 days", L"7 derniers jours", L"\u6700\u8fd1 7 \u5929"), m_filters.dateKind == 2),
+        mk(23, maci18n::Pick(lang, L"Last 30 days", L"30 derniers jours", L"\u6700\u8fd1 30 \u5929"), m_filters.dateKind == 3),
+    };
+    items.push_back(std::move(dateMenu));
+
+    macui::GlassMenuItem sizeMenu{};
+    sizeMenu.label = maci18n::Pick(lang, L"Size", L"Taille", L"\u5927\u5c0f");
+    sizeMenu.iconGlyph = L'\uE740';
+    sizeMenu.children = {
+        mk(30, maci18n::Pick(lang, L"Any size", L"Toutes tailles", L"\u4e0d\u9650"), m_filters.sizeKind == 0),
+        mk(31, L"> 10 MB", m_filters.sizeKind == 1),
+        mk(32, L"> 100 MB", m_filters.sizeKind == 2),
+        mk(33, L"> 1 GB", m_filters.sizeKind == 3),
+    };
+    items.push_back(std::move(sizeMenu));
+
+    macui::GlassMenuItem tagMenu{};
+    tagMenu.label = maci18n::Pick(lang, L"Color Tag", L"\u00c9tiquette", L"\u989c\u8272\u6807\u7b7e");
+    tagMenu.iconGlyph = L'\uE8EC';
+    tagMenu.children.push_back(mk(40, maci18n::Pick(lang, L"Any", L"Toutes", L"\u4e0d\u9650"), m_filters.tagId == 0));
+    tagMenu.children.push_back(mk(49, maci18n::Pick(lang, L"Any tagged", L"Avec \u00e9tiquette", L"\u5df2\u6807\u8bb0"), m_filters.tagId == -1));
+    for (uint8_t t = 1; t <= kTagCount; t++) {
+        tagMenu.children.push_back(mk(40 + t, GetTagLabel(t, lang), m_filters.tagId == t, 0, GetTagColorRgb(t)));
+    }
+    items.push_back(std::move(tagMenu));
+
+    int cmd = macui::ShowMacGlassMenu(m_hwnd, pt, items);
+    if (cmd == 0) return;
+    if (cmd == 1) m_filters.Clear();
+    else if (cmd >= 10 && cmd <= 16) m_filters.typeKind = cmd - 10;
+    else if (cmd >= 20 && cmd <= 23) m_filters.dateKind = cmd - 20;
+    else if (cmd >= 30 && cmd <= 33) m_filters.sizeKind = cmd - 30;
+    else if (cmd == 40) m_filters.tagId = 0;
+    else if (cmd == 49) m_filters.tagId = -1;
+    else if (cmd >= 41 && cmd <= 47) m_filters.tagId = cmd - 40;
+
+    RebuildVisibleItems(m_activePane);
+    PopulateListView(m_activePane, L"", true);
+    RenderChrome();
+}
+
+void MacFinderWindow::ShowWorkspacesMenu() {
+    if (!m_prefs.workspacesEnabled) return;
+    const maci18n::UiLang lang = maci18n::GetUiLang();
+    POINT pt{macui::DipToPx(m_workspaceBtnRect.left, m_dpiScale), macui::DipToPx(m_workspaceBtnRect.bottom + 4.0f, m_dpiScale)};
+    ClientToScreen(m_hwnd, &pt);
+
+    std::vector<macui::GlassMenuItem> items;
+    macui::GlassMenuItem saveIt{};
+    saveIt.id = 1;
+    saveIt.label = maci18n::Pick(lang, L"Save current tabs as workspace", L"Sauvegarder l'espace actuel", L"\u4fdd\u5b58\u5f53\u524d\u6807\u7b7e\u4e3a\u5de5\u4f5c\u533a");
+    saveIt.iconGlyph = L'\uE74E';
+    items.push_back(std::move(saveIt));
+
+    if (!m_workspaces.empty()) {
+        items.push_back({0, L"", L"", true});
+        for (size_t i = 0; i < m_workspaces.size(); i++) {
+            macui::GlassMenuItem it{};
+            it.id = 100 + static_cast<int>(i);
+            it.label = m_workspaces[i].name.c_str();
+            it.iconGlyph = m_workspaces[i].dualPane ? L'\uE8A9' : L'\uE737';
+            items.push_back(std::move(it));
+        }
+        items.push_back({0, L"", L"", true});
+        macui::GlassMenuItem delIt{};
+        delIt.id = 2;
+        delIt.label = maci18n::Pick(lang, L"Remove last workspace", L"Supprimer le dernier espace", L"\u5220\u9664\u6700\u540e\u4e00\u4e2a\u5de5\u4f5c\u533a");
+        delIt.iconGlyph = L'\uE74D';
+        items.push_back(std::move(delIt));
+    }
+
+    int cmd = macui::ShowMacGlassMenu(m_hwnd, pt, items);
+    if (cmd == 1) {
+        SavedWorkspace ws;
+        ws.dualPane = m_dualPane;
+        for (const auto& t : m_panes[0].tabs) ws.pane0Tabs.push_back(t.currentPath);
+        if (m_dualPane) {
+            for (const auto& t : m_panes[1].tabs) ws.pane1Tabs.push_back(t.currentPath);
+        }
+        std::wstring base = ActiveTab() ? TitleForPath(ActiveTab()->currentPath) : L"Workspace";
+        ws.name = base + L" (" + std::to_wstring(ws.pane0Tabs.size() + ws.pane1Tabs.size()) + L")";
+        m_workspaces.push_back(std::move(ws));
+        SaveWorkspaces(m_workspaces);
+        RenderChrome();
+    } else if (cmd == 2 && !m_workspaces.empty()) {
+        m_workspaces.pop_back();
+        SaveWorkspaces(m_workspaces);
+        RenderChrome();
+    } else if (cmd >= 100 && cmd < 100 + static_cast<int>(m_workspaces.size())) {
+        const auto ws = m_workspaces[cmd - 100];
+        m_panes[0].tabs.clear();
+        for (const auto& p : ws.pane0Tabs) AddTab(p, false, 0);
+        if (m_panes[0].tabs.empty()) AddTab(kPathThisPc, false, 0);
+        m_panes[0].activeTab = 0;
+        if (ws.dualPane && !ws.pane1Tabs.empty()) {
+            m_dualPane = true;
+            m_panes[1].tabs.clear();
+            for (const auto& p : ws.pane1Tabs) AddTab(p, false, 1);
+            m_panes[1].activeTab = 0;
+        } else {
+            m_dualPane = false;
+        }
+        m_activePane = 0;
+        LayoutChildren();
+        SwitchToTab(0);
+        if (m_dualPane) RefreshPane(1, L"", false, true);
+        RenderChrome();
+    }
 }
 
 }  // namespace finder

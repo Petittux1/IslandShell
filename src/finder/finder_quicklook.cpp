@@ -379,11 +379,15 @@ void QuickLookWindow::UpdateItem(const FinderItem& item) {
     StartLoadForItem(item);
 }
 
-void QuickLookWindow::StartLoadForItem(const FinderItem& item) {
+void QuickLookWindow::StartLoadForItem(const FinderItem& item, uint32_t pdfPage) {
     const uint64_t myGen = m_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
     m_currentPath = item.fullPath;
+    m_currentItem = item;
     m_title = item.name;
     m_tagId = GetFileTag(item.fullPath);
+    m_isPdf = (!item.isDir && !item.isArchiveEntry && IsPdfExt(item.fullPath));
+    m_pdfPageIndex = pdfPage;
+    if (!m_isPdf) m_pdfPageCount = 0;
     m_subtitle = maci18n::T(L"Loading\u2026", L"Chargement\u2026", L"\u6b63\u5728\u52a0\u8f7d\u2026");
     m_metaLine1.clear();
     m_metaLine2.clear();
@@ -395,7 +399,7 @@ void QuickLookWindow::StartLoadForItem(const FinderItem& item) {
 
     HWND notify = m_hwnd;
     FinderItem copy = item;
-    std::thread([this, myGen, notify, copy]() {
+    std::thread([this, myGen, notify, copy, pdfPage]() {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         LoadedPayload pay;
         pay.gen = myGen;
@@ -413,15 +417,17 @@ void QuickLookWindow::StartLoadForItem(const FinderItem& item) {
 
         if (!copy.isDir && !copy.isArchiveEntry && IsPdfExt(copy.fullPath)) {
             int pageCount = 0;
-            if (RenderPdfPageBgra(copy.fullPath, 1400, pay.bgraPixels, pay.pxW, pay.pxH, pageCount, 0)) {
+            if (RenderPdfPageBgra(copy.fullPath, 1400, pay.bgraPixels, pay.pxW, pay.pxH, pageCount, pdfPage)) {
                 pay.kind = ContentKind::Image;
                 pay.origW = pay.pxW;
                 pay.origH = pay.pxH;
-                pay.subtitle = std::to_wstring(pageCount) + L" " +
-                               maci18n::Pick(lang,
-                                             pageCount == 1 ? L"page" : L"pages",
-                                             pageCount == 1 ? L"page" : L"pages",
-                                             L"\u9875") +
+                pay.isPdf = true;
+                pay.pdfPageCount = pageCount;
+                pay.pdfPageIndex = (pageCount > 0 && pdfPage >= static_cast<uint32_t>(pageCount))
+                    ? static_cast<uint32_t>(pageCount - 1) : pdfPage;
+                pay.subtitle = maci18n::Pick(lang, L"Page ", L"Page ", L"\u7b2c ") +
+                               std::to_wstring(pay.pdfPageIndex + 1) + L" / " + std::to_wstring(pageCount) +
+                               (lang == maci18n::UiLang::Zh ? L" \u9875" : L"") +
                                (sizeStr.empty() ? L"" : (L"  \u2022  " + sizeStr));
             }
         }
@@ -530,6 +536,15 @@ void QuickLookWindow::StartLoadForItem(const FinderItem& item) {
     }).detach();
 }
 
+void QuickLookWindow::StepPdfPage(int delta) {
+    if (!m_isPdf || m_pdfPageCount <= 1) return;
+    int next = static_cast<int>(m_pdfPageIndex) + delta;
+    next = std::clamp(next, 0, m_pdfPageCount - 1);
+    if (static_cast<uint32_t>(next) != m_pdfPageIndex) {
+        StartLoadForItem(m_currentItem, static_cast<uint32_t>(next));
+    }
+}
+
 void QuickLookWindow::ApplyLoadedPayload() {
     LoadedPayload pay;
     {
@@ -547,6 +562,9 @@ void QuickLookWindow::ApplyLoadedPayload() {
     m_pxH = pay.pxH;
     m_origW = pay.origW;
     m_origH = pay.origH;
+    m_isPdf = pay.isPdf;
+    m_pdfPageCount = pay.pdfPageCount;
+    m_pdfPageIndex = pay.pdfPageIndex;
     m_bitmap.Reset();
 
     if (m_kind == ContentKind::Text && m_textEdit) {
@@ -619,6 +637,9 @@ void QuickLookWindow::LayoutChildren() {
     float dipW = macui::PxToDip(rc.right - rc.left, m_dpiScale);
     m_closeBtnRect = D2D1::RectF(dipW - 38.0f, 9.0f, dipW - 12.0f, 35.0f);
     m_openBtnRect = D2D1::RectF(dipW - 116.0f, 9.0f, dipW - 46.0f, 35.0f);
+    m_nextPageRect = D2D1::RectF(m_openBtnRect.left - 34.0f, 9.0f, m_openBtnRect.left - 10.0f, 35.0f);
+    m_pageLabelRect = D2D1::RectF(m_nextPageRect.left - 64.0f, 9.0f, m_nextPageRect.left - 4.0f, 35.0f);
+    m_prevPageRect = D2D1::RectF(m_pageLabelRect.left - 28.0f, 9.0f, m_pageLabelRect.left - 4.0f, 35.0f);
 
     if (m_textEdit) {
         int x = macui::DipToPx(kPad, m_dpiScale);
@@ -669,7 +690,7 @@ void QuickLookWindow::Paint(HDC targetDc) {
                 rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(20.0f, kHeaderH * 0.5f), 4.5f, 4.5f), br.Get());
                 titleLeft = 32.0f;
             }
-            float titleRight = m_openBtnRect.left - 12.0f;
+            float titleRight = (m_isPdf && m_pdfPageCount > 1) ? (m_prevPageRect.left - 10.0f) : (m_openBtnRect.left - 12.0f);
             br->SetColor(macui::D2DColor(0xF5F7FA, 0.98f));
             rt->DrawText(m_title.c_str(), static_cast<UINT32>(m_title.size()),
                          m_fontTitle.Get(), D2D1::RectF(titleLeft, 4.0f, std::max(titleLeft + 40.0f, titleRight), 24.0f),
@@ -678,6 +699,21 @@ void QuickLookWindow::Paint(HDC targetDc) {
             rt->DrawText(m_subtitle.c_str(), static_cast<UINT32>(m_subtitle.size()),
                          m_fontSub.Get(), D2D1::RectF(titleLeft, 23.0f, std::max(titleLeft + 40.0f, titleRight), 40.0f),
                          br.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+
+            if (m_isPdf && m_pdfPageCount > 1) {
+                auto drawNavBtn = [&](const D2D1_RECT_F& r, PCWSTR txt, bool enabled, bool hov) {
+                    D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(r, 6.0f, 6.0f);
+                    br->SetColor(hov && enabled ? macui::D2DColor(0xFFFFFF, 0.22f) : macui::D2DColor(0xFFFFFF, 0.10f));
+                    rt->FillRoundedRectangle(rr, br.Get());
+                    br->SetColor(macui::D2DColor(0xFFFFFF, enabled ? 0.96f : 0.30f));
+                    rt->DrawText(txt, static_cast<UINT32>(wcslen(txt)), m_fontBtn.Get(), r, br.Get());
+                };
+                drawNavBtn(m_prevPageRect, L"\u2039", m_pdfPageIndex > 0, m_hoverBtn == 3);
+                drawNavBtn(m_nextPageRect, L"\u203a", static_cast<int>(m_pdfPageIndex) + 1 < m_pdfPageCount, m_hoverBtn == 4);
+                std::wstring pl = std::to_wstring(m_pdfPageIndex + 1) + L" / " + std::to_wstring(m_pdfPageCount);
+                br->SetColor(macui::D2DColor(0xDCE2EE, 0.94f));
+                rt->DrawText(pl.c_str(), static_cast<UINT32>(pl.size()), m_fontMeta.Get(), m_pageLabelRect, br.Get());
+            }
 
             // Open button
             D2D1_ROUNDED_RECT openRr = D2D1::RoundedRect(m_openBtnRect, 6.0f, 6.0f);
@@ -769,9 +805,19 @@ void QuickLookWindow::HandleKey(WPARAM vk) {
         std::wstring path = m_currentPath;
         Hide();
         if (m_onOpenItem && !path.empty()) m_onOpenItem(path);
-    } else if (vk == VK_UP || vk == VK_LEFT) {
+    } else if (vk == VK_PRIOR) {
+        if (m_isPdf && m_pdfPageCount > 1) StepPdfPage(-1);
+    } else if (vk == VK_NEXT) {
+        if (m_isPdf && m_pdfPageCount > 1) StepPdfPage(1);
+    } else if (vk == VK_LEFT) {
+        if (m_isPdf && m_pdfPageCount > 1) StepPdfPage(-1);
+        else if (m_onStepItem) m_onStepItem(-1);
+    } else if (vk == VK_RIGHT) {
+        if (m_isPdf && m_pdfPageCount > 1) StepPdfPage(1);
+        else if (m_onStepItem) m_onStepItem(1);
+    } else if (vk == VK_UP) {
         if (m_onStepItem) m_onStepItem(-1);
-    } else if (vk == VK_DOWN || vk == VK_RIGHT) {
+    } else if (vk == VK_DOWN) {
         if (m_onStepItem) m_onStepItem(1);
     }
 }
@@ -823,7 +869,8 @@ LRESULT QuickLookWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             ScreenToClient(m_hwnd, &pt);
             float dx = macui::PxToDip(pt.x, m_dpiScale);
             float dy = macui::PxToDip(pt.y, m_dpiScale);
-            if (dy < kHeaderH && !PtInD2D(m_openBtnRect, dx, dy) && !PtInD2D(m_closeBtnRect, dx, dy)) {
+            if (dy < kHeaderH && !PtInD2D(m_openBtnRect, dx, dy) && !PtInD2D(m_closeBtnRect, dx, dy) &&
+                !(m_isPdf && m_pdfPageCount > 1 && (PtInD2D(m_prevPageRect, dx, dy) || PtInD2D(m_nextPageRect, dx, dy)))) {
                 return HTCAPTION;
             }
             return HTCLIENT;
@@ -856,7 +903,10 @@ LRESULT QuickLookWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             float dx = macui::PxToDip(GET_X_LPARAM(lParam), m_dpiScale);
             float dy = macui::PxToDip(GET_Y_LPARAM(lParam), m_dpiScale);
-            int hov = PtInD2D(m_openBtnRect, dx, dy) ? 1 : (PtInD2D(m_closeBtnRect, dx, dy) ? 2 : 0);
+            int hov = PtInD2D(m_openBtnRect, dx, dy) ? 1
+                : (PtInD2D(m_closeBtnRect, dx, dy) ? 2
+                : ((m_isPdf && m_pdfPageCount > 1 && PtInD2D(m_prevPageRect, dx, dy)) ? 3
+                : ((m_isPdf && m_pdfPageCount > 1 && PtInD2D(m_nextPageRect, dx, dy)) ? 4 : 0)));
             if (hov != m_hoverBtn) {
                 m_hoverBtn = hov;
                 InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -875,6 +925,10 @@ LRESULT QuickLookWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             float dy = macui::PxToDip(GET_Y_LPARAM(lParam), m_dpiScale);
             if (PtInD2D(m_closeBtnRect, dx, dy)) {
                 Hide();
+            } else if (m_isPdf && m_pdfPageCount > 1 && PtInD2D(m_prevPageRect, dx, dy)) {
+                StepPdfPage(-1);
+            } else if (m_isPdf && m_pdfPageCount > 1 && PtInD2D(m_nextPageRect, dx, dy)) {
+                StepPdfPage(1);
             } else if (PtInD2D(m_openBtnRect, dx, dy)) {
                 std::wstring path = m_currentPath;
                 Hide();

@@ -62,6 +62,12 @@ private:
     LPITEMIDLIST m_ptr = nullptr;
 };
 
+enum class CloudSyncState : uint8_t {
+    None = 0,
+    CloudOnly = 1,
+    Synced = 2,
+};
+
 struct FinderItem {
     std::wstring name;
     std::wstring fullPath;
@@ -79,6 +85,7 @@ struct FinderItem {
     bool folderSizeComputed = false;
     bool isPreviewable = false;
     bool needsAsyncIcon = false;
+    CloudSyncState cloudState = CloudSyncState::None;
     int iconIndex = -1;
     int gridImageIndex = -1;
     UniquePidl recyclePidl;

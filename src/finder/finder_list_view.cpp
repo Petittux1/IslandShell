@@ -1112,20 +1112,31 @@ void FinderListView::Paint(HDC targetDc) {
                                    1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
                 }
 
-                // Tag dot next to name
+                // Tag dot + Cloud sync badge next to name
                 uint8_t tag = GetFileTag(item->fullPath);
+                bool showCloud = m_showCloudBadges && (item->cloudState != CloudSyncState::None);
+                float trailReserve = (tag != 0 ? 14.0f : 0.0f) + (showCloud ? 16.0f : 0.0f);
                 float nameLeft = iconX + m_detailsIconDip + 8.0f;
-                float nameRight = m_colLefts[0] + m_colWidths[0] - kPadX - (tag != 0 ? 14.0f : 0.0f);
+                float nameRight = m_colLefts[0] + m_colWidths[0] - kPadX - trailReserve;
                 if (nameRight > nameLeft + 4.0f) {
                     br->SetColor(item->isHidden ? macui::kTextSecondaryD2D() : macui::kTextPrimaryD2D());
                     rt->DrawTextW(item->name.c_str(), static_cast<UINT32>(item->name.size()),
                                   m_fontRow.Get(), D2D1::RectF(nameLeft, y, nameRight, y + rh), br.Get(),
                                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    float rx = m_colLefts[0] + m_colWidths[0] - kPadX;
                     if (tag != 0) {
                         br->SetColor(ColorFromRef(GetTagColorRef(tag), 1.0f));
                         rt->FillEllipse(D2D1::Ellipse(
-                            D2D1::Point2F(m_colLefts[0] + m_colWidths[0] - kPadX - 4.0f, y + rh * 0.5f),
-                            3.8f, 3.8f), br.Get());
+                            D2D1::Point2F(rx - 4.0f, y + rh * 0.5f), 3.8f, 3.8f), br.Get());
+                        rx -= 14.0f;
+                    }
+                    if (showCloud && m_fontGlyph) {
+                        WCHAR cg = (item->cloudState == CloudSyncState::CloudOnly) ? L'\uE753' : L'\uE73E';
+                        br->SetColor(item->cloudState == CloudSyncState::CloudOnly
+                                         ? macui::D2DColor(0x64D2FF, 0.90f)
+                                         : macui::D2DColor(0x30D158, 0.90f));
+                        rt->DrawTextW(&cg, 1, m_fontGlyph.Get(),
+                                      D2D1::RectF(rx - 12.0f, y, rx, y + rh), br.Get());
                     }
                 }
 
@@ -1236,6 +1247,16 @@ void FinderListView::Paint(HDC targetDc) {
                     br->SetColor(ColorFromRef(GetTagColorRef(tag), 1.0f));
                     rt->FillEllipse(D2D1::Ellipse(
                         D2D1::Point2F(card.right - 10.0f, card.top + 10.0f), 4.5f, 4.5f), br.Get());
+                }
+                if (m_showCloudBadges && item->cloudState != CloudSyncState::None && m_fontGlyph) {
+                    D2D1_RECT_F badgeR = D2D1::RectF(card.left + 6.0f, card.top + 6.0f, card.left + 22.0f, card.top + 22.0f);
+                    br->SetColor(macui::D2DColor(0x10131A, 0.72f));
+                    rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(card.left + 14.0f, card.top + 14.0f), 8.0f, 8.0f), br.Get());
+                    WCHAR cg = (item->cloudState == CloudSyncState::CloudOnly) ? L'\uE753' : L'\uE73E';
+                    br->SetColor(item->cloudState == CloudSyncState::CloudOnly
+                                     ? macui::D2DColor(0x64D2FF, 0.96f)
+                                     : macui::D2DColor(0x30D158, 0.96f));
+                    rt->DrawTextW(&cg, 1, m_fontGlyph.Get(), badgeR, br.Get());
                 }
 
                 D2D1_RECT_F lblRc = D2D1::RectF(card.left + 4.0f, thumbBox.bottom + 3.0f,

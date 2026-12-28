@@ -6,6 +6,7 @@
 #include "finder_fastops.h"
 #include "finder_list_view.h"
 #include "finder_photos_view.h"
+#include "finder_prefs.h"
 #include "finder_preview_wing.h"
 #include "finder_quicklook.h"
 #include "finder_settings_view.h"
@@ -148,12 +149,14 @@ private:
         Tab,
         TabClose,
         NewTab,
+        WorkspaceBtn,
         NavBack,
         NavForward,
         NavUp,
         NavRefresh,
         BreadcrumbSegment,
         BreadcrumbArea,
+        FilterBtn,
         ViewDetails,
         ViewGrid,
         ViewPhotos,
@@ -161,6 +164,11 @@ private:
         ToggleHidden,
         ToggleDualPane,
         TogglePreview,
+        ShelfToggle,
+        ShelfChipRemove,
+        ShelfCopyHere,
+        ShelfMoveHere,
+        ShelfClear,
         SidebarPlace,
         SidebarCloud,
         SidebarDrive,
@@ -272,6 +280,23 @@ private:
     ChromeHit HitTestChrome(float dipX, float dipY) const;
     void UpdateCursorForHit(const ChromeHit& hit);
 
+    struct ActiveFilters {
+        int typeKind = 0;  // 0=All,1=Images,2=Videos,3=Audio,4=Docs/PDF,5=Archives,6=Code
+        int dateKind = 0;  // 0=Any,1=Today,2=7d,3=30d
+        int sizeKind = 0;  // 0=Any,1=>10MB,2=>100MB,3=>1GB
+        int tagId = 0;     // 0=Any,-1=AnyTagged,1..7=color
+        bool AnyActive() const { return typeKind != 0 || dateKind != 0 || sizeKind != 0 || tagId != 0; }
+        void Clear() { typeKind = dateKind = sizeKind = tagId = 0; }
+    };
+
+    void ShowFilterMenu();
+    void ShowWorkspacesMenu();
+    void ShowTabContextMenu(int tabIdx, POINT screenPt);
+    void MoveTabToSplitPane(int tabIdx);
+    void AddPathsToShelf(const std::vector<std::wstring>& paths);
+    void ExecuteShelfAction(bool moveFiles);
+    void ApplyPrefs(const FinderPrefs& prefs);
+
     FinderTab* ActiveTab();
     const FinderTab* ActiveTab() const;
 
@@ -323,6 +348,7 @@ private:
     std::vector<BreadcrumbSegment> m_breadcrumbs;
 
     D2D1_RECT_F m_newTabRect{};
+    D2D1_RECT_F m_workspaceBtnRect{};
     D2D1_RECT_F m_navGroupRect{};
     D2D1_RECT_F m_backRect{};
     D2D1_RECT_F m_fwdRect{};
@@ -337,6 +363,26 @@ private:
     D2D1_RECT_F m_dualPaneBtnRect{};
     D2D1_RECT_F m_previewBtnRect{};
     D2D1_RECT_F m_searchRect{};
+    D2D1_RECT_F m_filterBtnRect{};
+
+    // Phase 3: Shelf, Filters, Workspaces, Tab drag-to-split
+    FinderPrefs m_prefs;
+    bool m_shelfOpen = false;
+    std::vector<std::wstring> m_shelfPaths;
+    D2D1_RECT_F m_shelfToggleRect{};
+    D2D1_RECT_F m_shelfTrayRect{};
+    D2D1_RECT_F m_shelfCopyRect{};
+    D2D1_RECT_F m_shelfMoveRect{};
+    D2D1_RECT_F m_shelfClearRect{};
+    std::vector<D2D1_RECT_F> m_shelfChipRemoveRects;
+    ActiveFilters m_filters;
+    std::vector<SavedWorkspace> m_workspaces;
+    bool m_tabDragPending = false;
+    bool m_tabDragActive = false;
+    int m_tabDragIdx = -1;
+    float m_tabDragStartX = 0.0f;
+    float m_tabDragStartY = 0.0f;
+    bool m_tabDropSplitHot = false;
 
     // Attached / floating preview wing state
     bool m_previewEnabled = true;

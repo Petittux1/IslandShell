@@ -122,6 +122,11 @@ void FinderSettingsView::SyncFinderState(bool showHidden, bool isDefaultFm, int 
     if (m_hwnd && IsWindow(m_hwnd)) InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
+void FinderSettingsView::SyncPrefs(const FinderPrefs& prefs) {
+    m_prefs = prefs;
+    if (m_hwnd && IsWindow(m_hwnd)) InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
 void FinderSettingsView::EnsureD2D() {
     if (!m_d2d) D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2d.GetAddressOf());
     if (!m_dw) DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
@@ -289,14 +294,17 @@ void FinderSettingsView::ComputeLayout(float viewW) {
 
     // Card 3: General
     y = m_cardWinBtnRect.bottom + 12.0f;
-    m_cardGenRect = D2D1::RectF(left, y, right, y + 150.0f);
+    m_cardGenRect = D2D1::RectF(left, y, right, y + 258.0f);
     m_defaultFmToggleRect = D2D1::RectF(right - 66.0f, y + 48.0f, right - 18.0f, y + 70.0f);
     m_hiddenToggleRect = D2D1::RectF(right - 66.0f, y + 84.0f, right - 18.0f, y + 106.0f);
+    m_shelfToggleRect = D2D1::RectF(right - 66.0f, y + 120.0f, right - 18.0f, y + 142.0f);
+    m_workspacesToggleRect = D2D1::RectF(right - 66.0f, y + 156.0f, right - 18.0f, y + 178.0f);
+    m_cloudBadgesToggleRect = D2D1::RectF(right - 66.0f, y + 192.0f, right - 18.0f, y + 214.0f);
     float segW = 228.0f;
     float segX = right - 18.0f - segW;
     float oneSeg = segW / 3.0f;
     for (int i = 0; i < 3; i++) {
-        m_viewSegRects[i] = D2D1::RectF(segX + i * oneSeg, y + 115.0f, segX + (i + 1) * oneSeg, y + 141.0f);
+        m_viewSegRects[i] = D2D1::RectF(segX + i * oneSeg, y + 223.0f, segX + (i + 1) * oneSeg, y + 249.0f);
     }
 
     m_contentH = m_cardGenRect.bottom + 20.0f;
@@ -806,9 +814,24 @@ void FinderSettingsView::Paint(HDC targetDc) {
                       D2D1::RectF(m_cardGenRect.left + 18.0f, m_cardGenRect.top + 80.0f, m_hiddenToggleRect.left - 12.0f, m_cardGenRect.top + 110.0f), br.Get());
         drawToggle(m_hiddenToggleRect, m_showHidden);
 
+        PCWSTR shelfLbl = maci18n::Pick(lang, L"Enable File Shelf (drop tray)", L"Activer l'\u00e9tag\u00e8re de fichiers (Shelf)", L"\u542f\u7528\u6587\u4ef6\u6682\u5b58\u67b6 (Shelf)");
+        rt->DrawTextW(shelfLbl, static_cast<UINT32>(wcslen(shelfLbl)), m_fontLabel.Get(),
+                      D2D1::RectF(m_cardGenRect.left + 18.0f, m_cardGenRect.top + 116.0f, m_shelfToggleRect.left - 12.0f, m_cardGenRect.top + 146.0f), br.Get());
+        drawToggle(m_shelfToggleRect, m_prefs.shelfEnabled);
+
+        PCWSTR wsLbl = maci18n::Pick(lang, L"Enable saved tab Workspaces", L"Activer les espaces d'onglets sauvegard\u00e9s", L"\u542f\u7528\u6807\u7b7e\u5de5\u4f5c\u533a");
+        rt->DrawTextW(wsLbl, static_cast<UINT32>(wcslen(wsLbl)), m_fontLabel.Get(),
+                      D2D1::RectF(m_cardGenRect.left + 18.0f, m_cardGenRect.top + 152.0f, m_workspacesToggleRect.left - 12.0f, m_cardGenRect.top + 182.0f), br.Get());
+        drawToggle(m_workspacesToggleRect, m_prefs.workspacesEnabled);
+
+        PCWSTR cbLbl = maci18n::Pick(lang, L"Show cloud sync badges", L"Afficher les badges de synchro cloud", L"\u663e\u793a\u4e91\u540c\u6b65\u89d2\u6807");
+        rt->DrawTextW(cbLbl, static_cast<UINT32>(wcslen(cbLbl)), m_fontLabel.Get(),
+                      D2D1::RectF(m_cardGenRect.left + 18.0f, m_cardGenRect.top + 188.0f, m_cloudBadgesToggleRect.left - 12.0f, m_cardGenRect.top + 218.0f), br.Get());
+        drawToggle(m_cloudBadgesToggleRect, m_prefs.cloudBadgesEnabled);
+
         PCWSTR vmLbl = maci18n::Pick(lang, L"Current view mode", L"Mode d'affichage actuel", L"\u5f53\u524d\u89c6\u56fe\u6a21\u5f0f");
         rt->DrawTextW(vmLbl, static_cast<UINT32>(wcslen(vmLbl)), m_fontLabel.Get(),
-                      D2D1::RectF(m_cardGenRect.left + 18.0f, m_cardGenRect.top + 114.0f, m_viewSegRects[0].left - 12.0f, m_cardGenRect.top + 142.0f), br.Get());
+                      D2D1::RectF(m_cardGenRect.left + 18.0f, m_cardGenRect.top + 222.0f, m_viewSegRects[0].left - 12.0f, m_cardGenRect.top + 250.0f), br.Get());
 
         D2D1_RECT_F fullSeg = D2D1::RectF(m_viewSegRects[0].left, m_viewSegRects[0].top, m_viewSegRects[2].right, m_viewSegRects[2].bottom);
         macui::DrawLiquidGlassPill(rt, br.Get(), fullSeg, 7.0f, false, false, effAccentRgb);
@@ -869,6 +892,9 @@ int FinderSettingsView::HitId(float x, float y) const {
     for (int i = 0; i < 9; i++) if (PtIn(m_swatchRects[i], x, y)) return 30 + i;
     if (PtIn(m_defaultFmToggleRect, x, y)) return 50;
     if (PtIn(m_hiddenToggleRect, x, y)) return 51;
+    if (PtIn(m_shelfToggleRect, x, y)) return 52;
+    if (PtIn(m_workspacesToggleRect, x, y)) return 53;
+    if (PtIn(m_cloudBadgesToggleRect, x, y)) return 54;
     for (int i = 0; i < 3; i++) if (PtIn(m_viewSegRects[i], x, y)) return 60 + i;
     if (PtIn(m_iconFinderToggleRect, x, y)) return 70;
     if (PtIn(m_iconDesktopToggleRect, x, y)) return 71;
@@ -1209,6 +1235,21 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             } else if (id == 51) {
                 m_showHidden = !m_showHidden;
                 if (m_cb.onToggleHidden) m_cb.onToggleHidden(m_showHidden);
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            } else if (id == 52) {
+                m_prefs.shelfEnabled = !m_prefs.shelfEnabled;
+                SaveFinderPrefs(m_prefs);
+                if (m_cb.onPrefsChanged) m_cb.onPrefsChanged(m_prefs);
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            } else if (id == 53) {
+                m_prefs.workspacesEnabled = !m_prefs.workspacesEnabled;
+                SaveFinderPrefs(m_prefs);
+                if (m_cb.onPrefsChanged) m_cb.onPrefsChanged(m_prefs);
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            } else if (id == 54) {
+                m_prefs.cloudBadgesEnabled = !m_prefs.cloudBadgesEnabled;
+                SaveFinderPrefs(m_prefs);
+                if (m_cb.onPrefsChanged) m_cb.onPrefsChanged(m_prefs);
                 InvalidateRect(m_hwnd, nullptr, FALSE);
             } else if (id >= 60 && id < 63) {
                 m_viewMode = id - 60;

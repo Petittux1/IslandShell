@@ -58,6 +58,9 @@ private:
         int pxH = 0;
         int origW = 0;
         int origH = 0;
+        int pdfPageCount = 0;
+        uint32_t pdfPageIndex = 0;
+        bool isPdf = false;
     };
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -71,7 +74,8 @@ private:
     void EnsureD2D();
     void DiscardD2D();
     void Paint(HDC targetDc = nullptr);
-    void StartLoadForItem(const FinderItem& item);
+    void StartLoadForItem(const FinderItem& item, uint32_t pdfPage = 0);
+    void StepPdfPage(int delta);
     void ApplyLoadedPayload();
     void HandleKey(WPARAM vk);
 
@@ -83,11 +87,15 @@ private:
 
     float m_dpiScale = 1.0f;
     std::wstring m_currentPath;
+    FinderItem m_currentItem;
     std::wstring m_title;
     std::wstring m_subtitle;
     std::wstring m_metaLine1;
     std::wstring m_metaLine2;
     uint8_t m_tagId = 0;
+    bool m_isPdf = false;
+    uint32_t m_pdfPageIndex = 0;
+    int m_pdfPageCount = 0;
     ContentKind m_kind = ContentKind::Loading;
 
     std::vector<uint8_t> m_pixels;
@@ -99,7 +107,10 @@ private:
 
     D2D1_RECT_F m_openBtnRect{};
     D2D1_RECT_F m_closeBtnRect{};
-    int m_hoverBtn = 0;  // 0 none, 1 open, 2 close
+    D2D1_RECT_F m_prevPageRect{};
+    D2D1_RECT_F m_nextPageRect{};
+    D2D1_RECT_F m_pageLabelRect{};
+    int m_hoverBtn = 0;  // 0 none, 1 open, 2 close, 3 prevPage, 4 nextPage
     bool m_trackingMouse = false;
 
     std::function<void(int delta)> m_onStepItem;

@@ -67,6 +67,7 @@ public:
     void SetVisible(bool visible);
     void SetTheme(const macui::GradientTheme& theme);
     void SetDpiScale(float dpiScale);
+    void SetShowCloudBadges(bool show) { if (m_showCloudBadges != show) { m_showCloudBadges = show; Invalidate(); } }
 
     void SetDataSource(const std::vector<FinderItem>* items,
                        const std::vector<int>* visibleIndices,
@@ -186,6 +187,7 @@ private:
     std::wstring m_currentPath;
     bool m_isArchive = false;
     bool m_loading = false;
+    bool m_showCloudBadges = true;
     std::wstring m_searchQuery;
 
     ViewMode m_viewMode = ViewMode::Details;

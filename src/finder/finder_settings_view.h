@@ -1,5 +1,6 @@
 #pragma once
 
+#include "finder_prefs.h"
 #include "../mac_autoscroll.h"
 #include "../mac_gradient_theme.h"
 #include "../mac_ui_theme.h"
@@ -18,6 +19,7 @@ struct FinderSettingsCallbacks {
     std::function<void(bool)> onToggleHidden;
     std::function<void(bool)> onToggleDefaultFm;
     std::function<void(int)> onChangeViewMode;  // 0=Details, 1=Grid, 2=Photos
+    std::function<void(const FinderPrefs&)> onPrefsChanged;
 };
 
 class FinderSettingsView {
@@ -35,6 +37,7 @@ public:
     void SetTheme(const macui::GradientTheme& theme);
     void SetDpiScale(float dpiScale);
     void SyncFinderState(bool showHidden, bool isDefaultFm, int currentViewMode);
+    void SyncPrefs(const FinderPrefs& prefs);
 
 private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -58,6 +61,7 @@ private:
     bool m_showHidden = false;
     bool m_isDefaultFm = false;
     int m_viewMode = 0;
+    FinderPrefs m_prefs;
 
     float m_scrollY = 0.0f;
     float m_contentH = 660.0f;
@@ -108,6 +112,9 @@ private:
     D2D1_RECT_F m_cardGenRect{};
     D2D1_RECT_F m_defaultFmToggleRect{};
     D2D1_RECT_F m_hiddenToggleRect{};
+    D2D1_RECT_F m_shelfToggleRect{};
+    D2D1_RECT_F m_workspacesToggleRect{};
+    D2D1_RECT_F m_cloudBadgesToggleRect{};
     D2D1_RECT_F m_viewSegRects[3]{};
 
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2d;
