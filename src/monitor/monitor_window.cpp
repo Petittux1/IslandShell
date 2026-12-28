@@ -20,6 +20,19 @@ namespace monitor {
 namespace {
 
 constexpr PCWSTR kMonitorWndClass = L"MacActivityMonitor_Wnd";
+
+void SyncEditGlassLayer(HWND hEdit, bool fullGlass) {
+    if (!hEdit || !IsWindow(hEdit)) return;
+    LONG_PTR ex = GetWindowLongPtrW(hEdit, GWL_EXSTYLE);
+    if (fullGlass) {
+        if (!(ex & WS_EX_LAYERED)) {
+            SetWindowLongPtrW(hEdit, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+        }
+        SetLayeredWindowAttributes(hEdit, 0, 236, LWA_ALPHA);
+    } else if (ex & WS_EX_LAYERED) {
+        SetWindowLongPtrW(hEdit, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+    }
+}
 constexpr float kTitlebarH = 48.0f;
 constexpr float kFilterBarH = 40.0f;
 constexpr float kFooterH = 42.0f;
@@ -402,6 +415,7 @@ void MacMonitorWindow::ApplyTheme(const macui::GradientTheme& theme) {
         m_lastBackdropMode = m_theme.backdropMode;
         UpdateLiquidGlassMargins();
     }
+    SyncEditGlassLayer(m_searchEdit, m_theme.backdropMode == 2);
     if (m_hwnd && m_theme.backdropMode == 2) {
         if (m_hyperGlass.Attach(m_hwnd, false)) {
             hyperglass::HyperGlassParams hp{};
@@ -509,15 +523,19 @@ void MacMonitorWindow::LayoutChildren() {
 
 void MacMonitorWindow::UpdateLiquidGlassMargins(bool forceRefresh) {
     if (!m_hwnd) return;
-    MARGINS m{
-        macui::DipToPx(((m_tab == MonitorTab::Performance) ? kRailW : kFrameInset) + kCardRadius, m_dpiScale),
-        macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale),
-        macui::DipToPx(kTitlebarH + kCardRadius, m_dpiScale),
-        macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale)
-    };
+    const bool isHg = (m_theme.backdropMode == 2);
+    MARGINS m = isHg
+        ? MARGINS{-1, -1, -1, -1}
+        : MARGINS{
+            macui::DipToPx(((m_tab == MonitorTab::Performance) ? kRailW : kFrameInset) + kCardRadius, m_dpiScale),
+            macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale),
+            macui::DipToPx(kTitlebarH + kCardRadius, m_dpiScale),
+            macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale)
+        };
     m_lastAcrylicEnabled = (m_theme.backdropMode == 1) && m_theme.transparency > 0.005f;
     m_lastBackdropMode = m_theme.backdropMode;
     macui::ApplyMacLiquidGlassBackdrop(m_hwnd, m, m_lastAcrylicEnabled, forceRefresh);
+    SyncEditGlassLayer(m_searchEdit, isHg);
 }
 
 void MacMonitorWindow::SwitchTab(MonitorTab tab) {
@@ -603,8 +621,10 @@ void MacMonitorWindow::Render(HDC targetDc) {
     const uint32_t effAccentRgb = macui::GetEffectiveAccentRgb(m_theme);
     const D2D1_COLOR_F accentD2D = macui::GetThemeAccentD2D(m_theme);
     const auto pal = macui::GetThemeSurfacePalette(m_theme);
+    const bool isHg = (m_theme.backdropMode == 2);
     const D2D1_COLOR_F canvasD2D = D2D1::ColorF(
-        GetRValue(pal.canvas) / 255.0f, GetGValue(pal.canvas) / 255.0f, GetBValue(pal.canvas) / 255.0f, 1.0f);
+        GetRValue(pal.canvas) / 255.0f, GetGValue(pal.canvas) / 255.0f, GetBValue(pal.canvas) / 255.0f,
+        isHg ? 0.20f : 1.0f);
     const D2D1_COLOR_F surfaceD2D = D2D1::ColorF(
         GetRValue(pal.surface) / 255.0f, GetGValue(pal.surface) / 255.0f, GetBValue(pal.surface) / 255.0f, 1.0f);
 
@@ -624,7 +644,7 @@ void MacMonitorWindow::Render(HDC targetDc) {
             ComPtr<ID2D1SolidColorBrush> bgBrush;
             if (SUCCEEDED(bgRt->CreateSolidColorBrush(canvasD2D, &bgBrush)) && bgBrush) {
                 bgRt->FillRoundedRectangle(cardRr, bgBrush.Get());
-                bgBrush->SetColor(macui::D2DColor(0xFFFFFF, 0.085f));
+                bgBrush->SetColor(macui::D2DColor(0xFFFFFF, isHg ? 0.14f : 0.085f));
                 bgRt->DrawRoundedRectangle(cardRr, bgBrush.Get(), 1.0f);
             }
             if (m_backdropCache.EndOnly()) {
@@ -656,7 +676,7 @@ void MacMonitorWindow::Render(HDC targetDc) {
         macui::FillThemeGradientBackdrop(m_rt, fullWinR, fullWinR, m_theme, 0.96f, true);
         brush->SetColor(canvasD2D);
         m_rt->FillRoundedRectangle(cardRr, brush.Get());
-        brush->SetColor(macui::D2DColor(0xFFFFFF, 0.085f));
+        brush->SetColor(macui::D2DColor(0xFFFFFF, isHg ? 0.14f : 0.085f));
         m_rt->DrawRoundedRectangle(cardRr, brush.Get(), 1.0f);
     }
 
@@ -846,7 +866,8 @@ void MacMonitorWindow::DrawAreaChart(const D2D1_RECT_F& rect, const float* value
     ComPtr<ID2D1SolidColorBrush> brush;
     auto palPerf = macui::GetThemeSurfacePalette(m_theme);
     D2D1_COLOR_F cardPerfBg = D2D1::ColorF(
-        GetRValue(palPerf.surface) / 255.0f, GetGValue(palPerf.surface) / 255.0f, GetBValue(palPerf.surface) / 255.0f, 0.72f);
+        GetRValue(palPerf.surface) / 255.0f, GetGValue(palPerf.surface) / 255.0f, GetBValue(palPerf.surface) / 255.0f,
+        (m_theme.backdropMode == 2) ? 0.36f : 0.72f);
     m_rt->CreateSolidColorBrush(cardPerfBg, &brush);
     if (!brush) return;
 
@@ -1730,6 +1751,10 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         UpdateLiquidGlassMargins(true);
         SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        if (m_hyperGlass.IsAttached()) {
+            m_hyperGlass.UpdateBounds();
+            m_hyperGlass.RenderNow();
+        }
         Render();
         return 0;
     }

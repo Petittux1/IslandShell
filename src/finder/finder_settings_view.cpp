@@ -382,11 +382,12 @@ void FinderSettingsView::Paint(HDC targetDc) {
     ComPtr<ID2D1SolidColorBrush> br;
     rt->CreateSolidColorBrush(macui::kCanvasD2D(), &br);
     if (br) {
+        const bool isHg = (m_theme.backdropMode == 2);
         COLORREF cRef = macui::GetThemeCanvasColorRef(m_theme);
-        br->SetColor(D2D1::ColorF(GetRValue(cRef) / 255.0f, GetGValue(cRef) / 255.0f, GetBValue(cRef) / 255.0f, 1.0f));
+        br->SetColor(D2D1::ColorF(GetRValue(cRef) / 255.0f, GetGValue(cRef) / 255.0f, GetBValue(cRef) / 255.0f, isHg ? 0.16f : 1.0f));
         rt->FillRectangle(D2D1::RectF(0, 0, viewW, viewH), br.Get());
 
-        if (m_theme.enabled) {
+        if (m_theme.enabled && !isHg) {
             macui::FillThemeGradientBackdrop(rt, D2D1::RectF(0, 0, viewW, viewH), D2D1::RectF(0, 0, viewW, viewH), m_theme, 0.22f, false);
         }
 
@@ -412,12 +413,13 @@ void FinderSettingsView::Paint(HDC targetDc) {
 
         auto pal = macui::GetThemeSurfacePalette(m_theme);
         D2D1_COLOR_F cardFill = D2D1::ColorF(
-            GetRValue(pal.surface) / 255.0f, GetGValue(pal.surface) / 255.0f, GetBValue(pal.surface) / 255.0f, 0.86f);
+            GetRValue(pal.surface) / 255.0f, GetGValue(pal.surface) / 255.0f, GetBValue(pal.surface) / 255.0f,
+            isHg ? 0.42f : 0.86f);
         auto drawCard = [&](const D2D1_RECT_F& r) {
             D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(r, 12.0f, 12.0f);
             br->SetColor(cardFill);
             rt->FillRoundedRectangle(rr, br.Get());
-            br->SetColor(macui::D2DColor(0xFFFFFF, 0.08f));
+            br->SetColor(macui::D2DColor(0xFFFFFF, isHg ? 0.14f : 0.08f));
             rt->DrawRoundedRectangle(rr, br.Get(), 1.0f);
         };
         auto drawToggle = [&](const D2D1_RECT_F& r, bool on) {

@@ -186,7 +186,7 @@ if ($Target -eq 'all' -or $Target -eq 'monitor') {
     $monExe = Join-Path $buildDir $monOutName
     $monLibs = @(
         '-mwindows', '-municode',
-        '-lole32', '-loleaut32', '-lshell32', '-ldwmapi',
+        '-lole32', '-loleaut32', '-lruntimeobject', '-lshell32', '-ldwmapi',
         '-lcomctl32', '-lgdi32', '-ld2d1', '-ldwrite', '-ld3d11', '-ldxgi', '-ldcomp',
         '-lpdh', '-liphlpapi', '-lws2_32', '-lpsapi',
         '-luuid', '-luxtheme', '-luser32', '-ladvapi32', '-lshcore'
@@ -210,7 +210,7 @@ if ($Target -eq 'all' -or $Target -eq 'terminal') {
     $termExe = Join-Path $buildDir $termOutName
     $termLibs = @(
         '-mwindows', '-municode',
-        '-lole32', '-loleaut32', '-lshell32', '-ldwmapi',
+        '-lole32', '-loleaut32', '-lruntimeobject', '-lshell32', '-ldwmapi',
         '-lcomctl32', '-lgdi32', '-ld2d1', '-ldwrite', '-ld3d11', '-ldxgi', '-ldcomp',
         '-lwindowscodecs', '-luuid', '-luxtheme', '-luser32', '-ladvapi32', '-lshcore'
     )

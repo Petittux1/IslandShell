@@ -668,6 +668,11 @@ void FinderListView::BeginInlineRename(int row) {
         m_renamingRow = -1;
         return;
     }
+    if (m_theme.backdropMode == 2) {
+        LONG_PTR rex = GetWindowLongPtrW(m_renameEdit, GWL_EXSTYLE);
+        SetWindowLongPtrW(m_renameEdit, GWL_EXSTYLE, rex | WS_EX_LAYERED);
+        SetLayeredWindowAttributes(m_renameEdit, 0, 245, LWA_ALPHA);
+    }
     SendMessageW(m_renameEdit, WM_SETFONT, reinterpret_cast<WPARAM>(m_renameFont), TRUE);
     SetWindowSubclass(m_renameEdit, RenameEditProc, 0x524E4D31, reinterpret_cast<DWORD_PTR>(this));
     SetFocus(m_renameEdit);
@@ -1055,9 +1060,10 @@ void FinderListView::Paint(HDC targetDc) {
     ComPtr<ID2D1SolidColorBrush> br = m_brush;
     if (br) {
         const auto pal = macui::GetThemeSurfacePalette(m_theme);
-        const D2D1_COLOR_F canvasCol = ColorFromRef(pal.canvas, 1.0f);
-        const D2D1_COLOR_F hdrCol = ColorFromRef(pal.header, 1.0f);
-        const D2D1_COLOR_F hdrHotCol = ColorFromRef(pal.headerHot, 1.0f);
+        const bool isHg = (m_theme.backdropMode == 2);
+        const D2D1_COLOR_F canvasCol = ColorFromRef(pal.canvas, isHg ? 0.20f : 1.0f);
+        const D2D1_COLOR_F hdrCol = ColorFromRef(pal.header, isHg ? 0.30f : 1.0f);
+        const D2D1_COLOR_F hdrHotCol = ColorFromRef(pal.headerHot, isHg ? 0.42f : 1.0f);
         const D2D1_COLOR_F selFill = macui::GetThemeSelectionFillD2D(m_theme);
         const D2D1_COLOR_F accent = macui::GetThemeAccentD2D(m_theme, 1.0f);
         const D2D1_COLOR_F accentRim = macui::GetThemeAccentD2D(m_theme, 0.45f);

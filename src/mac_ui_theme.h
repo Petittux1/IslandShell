@@ -568,6 +568,7 @@ private:
                 m_rtGen = 0;
                 return false;
             }
+            m_rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             static std::atomic<uint64_t> s_nextRtGen{1};
             m_rtGen = s_nextRtGen.fetch_add(1, std::memory_order_relaxed);
         } else {

@@ -1,16 +1,27 @@
 #include "hyper_glass.h"
 
+#include <d3d10.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <dcomp.h>
 #include <dwmapi.h>
 #include <dxgi1_2.h>
 #include <dxgi1_3.h>
+#include <inspectable.h>
 #include <shlobj.h>
+#include <windows.graphics.capture.interop.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Graphics.Capture.h>
+#include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
+#include <winrt/Windows.Graphics.DirectX.h>
+#include <winrt/Windows.Security.Authorization.AppCapabilityAccess.h>
+#include <winrt/Windows.UI.h>
 #include <wrl/client.h>
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -31,6 +42,45 @@ constexpr DWORD kWdaNone = 0u;
 constexpr DWORD kWdaExcludeFromCapture = 0x00000011u;
 constexpr DWORD kMaxLogBytes = 64u * 1024u;
 constexpr PCWSTR kHgOverlayClass = L"MacIslandDock_HyperGlassUnderlay";
+
+// Windows.Graphics.DirectX.Direct3D11 internal DXGI interop interface
+constexpr GUID kIidDirect3DDxgiInterfaceAccess = {
+    0xA9B3D012, 0x3DF2, 0x4EE3, {0xB8, 0xD1, 0x86, 0x95, 0xF4, 0x57, 0xD3, 0xC1}};
+struct IDirect3DDxgiInterfaceAccess : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetInterface(REFIID iid, void** p) = 0;
+};
+
+// Windows 11 24H2+ IDisplayGraphicsCaptureSession (per-session window exclusion list, keeps target visible to screenshots)
+constexpr GUID kIidDisplayGraphicsCaptureSession = {
+    0xBB91F61B, 0x218A, 0x587D, {0x85, 0x80, 0x27, 0x01, 0xA7, 0x4C, 0x05, 0x25}};
+struct IDisplayGraphicsCaptureSession : public ::IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE SetWindowExclusionList(void* windows, uint64_t* result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetWindowExclusionList(void** result) = 0;
+};
+
+using CreateDirect3D11DeviceFromDXGIDeviceFn = HRESULT(WINAPI*)(IDXGIDevice*, ::IInspectable**);
+
+CreateDirect3D11DeviceFromDXGIDeviceFn GetCreateD3D11WinrtDeviceFn() {
+    static CreateDirect3D11DeviceFromDXGIDeviceFn s_fn = []() -> CreateDirect3D11DeviceFromDXGIDeviceFn {
+        HMODULE h = GetModuleHandleW(L"d3d11.dll");
+        if (!h) h = LoadLibraryW(L"d3d11.dll");
+        return h ? reinterpret_cast<CreateDirect3D11DeviceFromDXGIDeviceFn>(
+                       GetProcAddress(h, "CreateDirect3D11DeviceFromDXGIDevice"))
+                 : nullptr;
+    }();
+    return s_fn;
+}
+
+bool IsBorderlessWgcAllowed() {
+    try {
+        using winrt::Windows::Security::Authorization::AppCapabilityAccess::AppCapability;
+        using winrt::Windows::Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus;
+        auto cap = AppCapability::Create(L"graphicsCaptureWithoutBorder");
+        return cap && cap.CheckAccess() == AppCapabilityAccessStatus::Allowed;
+    } catch (...) {
+        return false;
+    }
+}
 
 uint64_t Fnv1a64(const char* data, size_t len) {
     uint64_t h = 14695981039346656037ULL;
@@ -108,6 +158,12 @@ void LogHgHrOnce(const char* stage, HRESULT hr, const wchar_t* adapterDesc = nul
 
 bool SameLuid(const LUID& a, const LUID& b) {
     return a.LowPart == b.LowPart && a.HighPart == b.HighPart;
+}
+
+bool IsWindowCloaked(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    DWORD cloaked = 0;
+    return SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && (cloaked != 0);
 }
 
 RECT GetVisibleWindowRect(HWND hwnd) {
@@ -410,12 +466,30 @@ bool LocateMonitorAdapter(HMONITOR mon, LocatedOutput& out) {
     return false;
 }
 
+struct WinrtApartmentGuard {
+    bool inited = false;
+    WinrtApartmentGuard() {
+        try {
+            winrt::init_apartment(winrt::apartment_type::multi_threaded);
+            inited = true;
+        } catch (...) {
+            inited = false;
+        }
+    }
+    ~WinrtApartmentGuard() {
+        if (inited) {
+            try { winrt::uninit_apartment(); } catch (...) {}
+        }
+    }
+};
+
 }  // namespace
 
 struct HyperGlassHost::Impl {
     HWND target = nullptr;
     HWND underlay = nullptr;
     bool useInlineTarget = false;
+    std::atomic<bool> appliedWdaOnTarget{false};
     RECT lastUiRc{};
     bool lastUiVisible = false;
     bool lastUiTopmost = false;
@@ -434,7 +508,7 @@ struct HyperGlassHost::Impl {
     bool initOk = false;
     std::thread worker;
 
-    // Worker-thread-only COM resources
+    // Worker-thread-only COM/WinRT resources
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> ctx;
     LUID adapterLuid{};
@@ -452,6 +526,18 @@ struct HyperGlassHost::Impl {
     ComPtr<ID3D11SamplerState> samp;
     ComPtr<ID3D11Buffer> cb;
 
+    // WGC (Windows 11 24H2+) per-session exclusion backend — keeps target visible to screenshots
+    bool usingWgc = false;
+    bool wgcUnsupported = false;
+    winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice wgcDevice{nullptr};
+    winrt::Windows::Graphics::Capture::GraphicsCaptureItem wgcItem{nullptr};
+    winrt::Windows::Graphics::Capture::Direct3D11CaptureFramePool wgcPool{nullptr};
+    winrt::Windows::Graphics::Capture::GraphicsCaptureSession wgcSession{nullptr};
+    winrt::event_token wgcFrameToken{};
+    int wgcPoolW = 0;
+    int wgcPoolH = 0;
+
+    // DXGI Desktop Duplication fallback
     ComPtr<IDXGIOutputDuplication> dupl;
     HMONITOR dupMon = nullptr;
     RECT monRc{};
@@ -498,7 +584,33 @@ struct HyperGlassHost::Impl {
         hasMirrorFrame = false;
     }
 
+    void ReleaseWgc() {
+        try {
+            if (wgcPool && wgcFrameToken.value != 0) {
+                wgcPool.FrameArrived(wgcFrameToken);
+                wgcFrameToken = {};
+            }
+            if (wgcSession) {
+                wgcSession.Close();
+                wgcSession = nullptr;
+            }
+            if (wgcPool) {
+                wgcPool.Close();
+                wgcPool = nullptr;
+            }
+        } catch (...) {
+            wgcFrameToken = {};
+            wgcSession = nullptr;
+            wgcPool = nullptr;
+        }
+        wgcItem = nullptr;
+        wgcDevice = nullptr;
+        wgcPoolW = wgcPoolH = 0;
+        usingWgc = false;
+    }
+
     void ReleaseDuplication() {
+        ReleaseWgc();
         dupl.Reset();
         dupMon = nullptr;
     }
@@ -536,6 +648,17 @@ struct HyperGlassHost::Impl {
         }
     }
 
+    void EnsureFallbackWdaOnTarget() {
+        if (!appliedWdaOnTarget.load(std::memory_order_acquire) && target && IsWindow(target)) {
+            if (SetWindowDisplayAffinity(target, kWdaExcludeFromCapture)) {
+                appliedWdaOnTarget.store(true, std::memory_order_release);
+            }
+        }
+        if (underlay && IsWindow(underlay)) {
+            SetWindowDisplayAffinity(underlay, kWdaExcludeFromCapture);
+        }
+    }
+
     bool InitDeviceForMonitor(HMONITOR mon) {
         ReleaseAllD3D();
 
@@ -561,6 +684,12 @@ struct HyperGlassHost::Impl {
         if (FAILED(hr) || !device) {
             LogHgHrOnce("D3D11CreateDevice", hr, adapterName.c_str(), &monRc);
             return false;
+        }
+
+        // Required for WinRT WGC capture service sharing the D3D11 device
+        ComPtr<ID3D10Multithread> mt;
+        if (SUCCEEDED(device.As(&mt)) && mt) {
+            mt->SetMultithreadProtected(TRUE);
         }
 
         ShaderBlobs blobs;
@@ -688,8 +817,120 @@ struct HyperGlassHost::Impl {
         return true;
     }
 
-    bool EnsureDuplicationForMonitor(HMONITOR mon) {
-        if (dupl && dupMon == mon) return true;
+    bool TryStartWgcForMonitor(HMONITOR mon, const RECT& expectedMonRc) {
+        if (wgcUnsupported || !device || !IsBorderlessWgcAllowed()) {
+            return false;
+        }
+        auto createFn = GetCreateD3D11WinrtDeviceFn();
+        if (!createFn) {
+            wgcUnsupported = true;
+            return false;
+        }
+        try {
+            using namespace winrt::Windows::Graphics::Capture;
+            using namespace winrt::Windows::Graphics::DirectX;
+            using namespace winrt::Windows::Graphics::DirectX::Direct3D11;
+
+            ComPtr<IDXGIDevice> dxgiDev;
+            if (FAILED(device.As(&dxgiDev)) || !dxgiDev) return false;
+            ComPtr<::IInspectable> winrtInsp;
+            HRESULT hr = createFn(dxgiDev.Get(), &winrtInsp);
+            if (FAILED(hr) || !winrtInsp) {
+                LogHgHrOnce("WGC_CreateD3D11Device", hr, adapterName.c_str(), &expectedMonRc);
+                return false;
+            }
+            wgcDevice = winrt::com_ptr<::IInspectable>{winrtInsp.Get(), winrt::take_ownership_from_abi}
+                            .try_as<IDirect3DDevice>();
+            winrtInsp.Detach();
+            if (!wgcDevice) return false;
+
+            auto interop = winrt::get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
+            hr = interop->CreateForMonitor(mon, winrt::guid_of<GraphicsCaptureItem>(), winrt::put_abi(wgcItem));
+            if (FAILED(hr) || !wgcItem) {
+                LogHgHrOnce("WGC_CreateForMonitor", hr, adapterName.c_str(), &expectedMonRc);
+                ReleaseWgc();
+                return false;
+            }
+
+            auto sz = wgcItem.Size();
+            if (sz.Width <= 0 || sz.Height <= 0) {
+                ReleaseWgc();
+                return false;
+            }
+
+            wgcPool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+                wgcDevice, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, sz);
+            wgcSession = wgcPool.CreateCaptureSession(wgcItem);
+
+            // Check Windows 11 24H2+ per-session window exclusion interface
+            ComPtr<IDisplayGraphicsCaptureSession> disp;
+            ::IUnknown* sessUnk = static_cast<::IUnknown*>(winrt::get_abi(wgcSession));
+            hr = sessUnk ? sessUnk->QueryInterface(kIidDisplayGraphicsCaptureSession, reinterpret_cast<void**>(disp.GetAddressOf())) : E_NOINTERFACE;
+            if (FAILED(hr) || !disp) {
+                LogHgHrOnce("WGC_IDisplayGraphicsCaptureSession", hr, adapterName.c_str(), &expectedMonRc);
+                wgcUnsupported = true;
+                ReleaseWgc();
+                return false;
+            }
+
+            wgcSession.IsBorderRequired(false);
+            wgcSession.IsCursorCaptureEnabled(false);
+            if (wgcSession.IsBorderRequired() || wgcSession.IsCursorCaptureEnabled()) {
+                LogHgOnce(0x57474302, "WGC_BorderOrCursorStillOn");
+                wgcUnsupported = true;
+                ReleaseWgc();
+                return false;
+            }
+
+            try {
+                wgcSession.MinUpdateInterval(std::chrono::milliseconds(16));
+            } catch (...) {}
+
+            // Exclude our own target & underlay windows from THIS capture session ONLY
+            // (they remain 100% visible to Snipping Tool, WeChat, Discord, OBS, etc.)
+            auto excl = winrt::single_threaded_vector<winrt::Windows::UI::WindowId>();
+            if (target && IsWindow(target)) {
+                excl.Append(winrt::Windows::UI::WindowId{static_cast<uint64_t>(reinterpret_cast<uintptr_t>(target))});
+            }
+            if (underlay && IsWindow(underlay)) {
+                excl.Append(winrt::Windows::UI::WindowId{static_cast<uint64_t>(reinterpret_cast<uintptr_t>(underlay))});
+            }
+            auto iter = excl.as<winrt::Windows::Foundation::Collections::IIterable<winrt::Windows::UI::WindowId>>();
+            uint64_t cfgIter = 0;
+            hr = disp->SetWindowExclusionList(winrt::get_abi(iter), &cfgIter);
+            if (FAILED(hr)) {
+                LogHgHrOnce("WGC_SetWindowExclusionList", hr, adapterName.c_str(), &expectedMonRc);
+                wgcUnsupported = true;
+                ReleaseWgc();
+                return false;
+            }
+
+            wgcFrameToken = wgcPool.FrameArrived([wake = wakeEvent](auto&&, auto&&) {
+                if (wake) SetEvent(wake);
+            });
+            wgcSession.StartCapture();
+
+            usingWgc = true;
+            wgcPoolW = sz.Width;
+            wgcPoolH = sz.Height;
+            dupMon = mon;
+            monRc = expectedMonRc;
+            duplBackoffMs = 0;
+            nextDuplTryMs = 0;
+            return true;
+        } catch (const winrt::hresult_error& e) {
+            LogHgHrOnce("WGC_Exception", static_cast<HRESULT>(e.code()), adapterName.c_str(), &expectedMonRc);
+            ReleaseWgc();
+            return false;
+        } catch (...) {
+            LogHgOnce(0x57474303, "WGC_UnknownException");
+            ReleaseWgc();
+            return false;
+        }
+    }
+
+    bool EnsureCaptureForMonitor(HMONITOR mon) {
+        if ((usingWgc || dupl) && dupMon == mon) return true;
         ULONGLONG nowMs = GetTickCount64();
         if (nowMs < nextDuplTryMs) return false;
 
@@ -711,6 +952,14 @@ struct HyperGlassHost::Impl {
             }
             if (!LocateMonitorAdapter(mon, loc)) return false;
         }
+
+        // Prefer WGC with per-session exclusion list so target stays visible in screenshots.
+        if (TryStartWgcForMonitor(mon, loc.outputDesc.DesktopCoordinates)) {
+            return true;
+        }
+
+        // Fallback: DXGI Desktop Duplication (+ WDA_EXCLUDEFROMCAPTURE on target/underlay).
+        EnsureFallbackWdaOnTarget();
 
         ComPtr<IDXGIOutput1> out1;
         HRESULT hr = loc.output.As(&out1);
@@ -736,15 +985,92 @@ struct HyperGlassHost::Impl {
         return true;
     }
 
+    bool CopyTextureToMirror(ID3D11Texture2D* srcTex) {
+        if (!srcTex) return false;
+        D3D11_TEXTURE2D_DESC dd{};
+        srcTex->GetDesc(&dd);
+        if (!mirrorTex || mirrorW != static_cast<int>(dd.Width) ||
+            mirrorH != static_cast<int>(dd.Height) || mirrorFmt != dd.Format) {
+            ReleaseMirror();
+            D3D11_TEXTURE2D_DESC md = dd;
+            md.BindFlags = 0;
+            md.CPUAccessFlags = 0;
+            md.MiscFlags = 0;
+            md.Usage = D3D11_USAGE_DEFAULT;
+            if (SUCCEEDED(device->CreateTexture2D(&md, nullptr, &mirrorTex))) {
+                mirrorW = static_cast<int>(dd.Width);
+                mirrorH = static_cast<int>(dd.Height);
+                mirrorFmt = dd.Format;
+            }
+        }
+        if (mirrorTex) {
+            ctx->CopyResource(mirrorTex.Get(), srcTex);
+            hasMirrorFrame = true;
+            return true;
+        }
+        return false;
+    }
+
     bool UpdateMirror(HMONITOR mon, bool& gotNewDesktopFrame) {
         gotNewDesktopFrame = false;
-        if (!EnsureDuplicationForMonitor(mon)) return hasMirrorFrame;
+        if (!EnsureCaptureForMonitor(mon)) return hasMirrorFrame;
 
+        if (usingWgc && wgcPool) {
+            try {
+                winrt::Windows::Graphics::Capture::Direct3D11CaptureFrame latest{nullptr};
+                while (auto next = wgcPool.TryGetNextFrame()) {
+                    if (latest) latest.Close();
+                    latest = std::move(next);
+                }
+                if (latest) {
+                    auto csz = latest.ContentSize();
+                    if (csz.Width > 0 && csz.Height > 0 &&
+                        (csz.Width != wgcPoolW || csz.Height != wgcPoolH)) {
+                        wgcPool.Recreate(wgcDevice,
+                                         winrt::Windows::Graphics::DirectX::DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                                         2, csz);
+                        wgcPoolW = csz.Width;
+                        wgcPoolH = csz.Height;
+                        latest.Close();
+                        return hasMirrorFrame;
+                    }
+                    auto surf = latest.Surface();
+                    if (surf) {
+                        ComPtr<IDirect3DDxgiInterfaceAccess> acc;
+                        ::IUnknown* surfUnk = static_cast<::IUnknown*>(winrt::get_abi(surf));
+                        if (surfUnk && SUCCEEDED(surfUnk->QueryInterface(kIidDirect3DDxgiInterfaceAccess, reinterpret_cast<void**>(acc.GetAddressOf()))) && acc) {
+                            ComPtr<ID3D11Texture2D> srcTex;
+                            if (SUCCEEDED(acc->GetInterface(__uuidof(ID3D11Texture2D),
+                                                            reinterpret_cast<void**>(srcTex.GetAddressOf()))) && srcTex) {
+                                if (CopyTextureToMirror(srcTex.Get())) {
+                                    gotNewDesktopFrame = true;
+                                }
+                            }
+                        }
+                    }
+                    latest.Close();
+                }
+                return hasMirrorFrame;
+            } catch (const winrt::hresult_error& e) {
+                LogHgHrOnce("WGC_TryGetNextFrame", static_cast<HRESULT>(e.code()), adapterName.c_str(), &monRc);
+                ReleaseWgc();
+                duplBackoffMs = 200;
+                nextDuplTryMs = GetTickCount64() + 200;
+                return hasMirrorFrame;
+            } catch (...) {
+                ReleaseWgc();
+                duplBackoffMs = 200;
+                nextDuplTryMs = GetTickCount64() + 200;
+                return hasMirrorFrame;
+            }
+        }
+
+        // DXGI Desktop Duplication fallback
         DXGI_OUTDUPL_FRAME_INFO fi{};
         ComPtr<IDXGIResource> res;
         HRESULT hr = dupl->AcquireNextFrame(0, &fi, &res);
         if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
-            return hasMirrorFrame;  // reuse persistent mirror cleanly
+            return hasMirrorFrame;
         }
         if (hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_INVALID_CALL) {
             LogHgHrOnce("AcquireNextFrame_Lost", hr, adapterName.c_str(), &monRc);
@@ -760,25 +1086,7 @@ struct HyperGlassHost::Impl {
 
         ComPtr<ID3D11Texture2D> desktopTex;
         if (SUCCEEDED(res.As(&desktopTex)) && desktopTex) {
-            D3D11_TEXTURE2D_DESC dd{};
-            desktopTex->GetDesc(&dd);
-            if (!mirrorTex || mirrorW != static_cast<int>(dd.Width) ||
-                mirrorH != static_cast<int>(dd.Height) || mirrorFmt != dd.Format) {
-                ReleaseMirror();
-                D3D11_TEXTURE2D_DESC md = dd;
-                md.BindFlags = 0;
-                md.CPUAccessFlags = 0;
-                md.MiscFlags = 0;
-                md.Usage = D3D11_USAGE_DEFAULT;
-                if (SUCCEEDED(device->CreateTexture2D(&md, nullptr, &mirrorTex))) {
-                    mirrorW = static_cast<int>(dd.Width);
-                    mirrorH = static_cast<int>(dd.Height);
-                    mirrorFmt = dd.Format;
-                }
-            }
-            if (mirrorTex) {
-                ctx->CopyResource(mirrorTex.Get(), desktopTex.Get());
-                hasMirrorFrame = true;
+            if (CopyTextureToMirror(desktopTex.Get())) {
                 gotNewDesktopFrame = true;
             }
         }
@@ -890,6 +1198,7 @@ struct HyperGlassHost::Impl {
     }
 
     void WorkerMain() {
+        WinrtApartmentGuard mtaGuard;
         RECT initRc{};
         {
             std::lock_guard<std::mutex> lock(mu);
@@ -932,6 +1241,13 @@ struct HyperGlassHost::Impl {
                 continue;
             }
 
+            const bool targetVisible = target && IsWindow(target) && IsWindowVisible(target) &&
+                                       !IsIconic(target) && !IsWindowCloaked(target);
+            if (!targetVisible) {
+                WaitForSingleObject(wakeEvent, 66u);
+                continue;
+            }
+
             if (c == GlassCare::Frozen || (c == GlassCare::Behind && p.freezeUnfocused)) {
                 if ((dParams || dBounds || fRender) && sr.right > sr.left && sr.bottom > sr.top) {
                     int w = sr.right - sr.left;
@@ -949,8 +1265,7 @@ struct HyperGlassHost::Impl {
             }
 
             // Active Front or un-frozen Behind
-            if (sr.right > sr.left && sr.bottom > sr.top && target && IsWindow(target) &&
-                IsWindowVisible(target) && !IsIconic(target)) {
+            if (sr.right > sr.left && sr.bottom > sr.top) {
                 int w = sr.right - sr.left;
                 int h = sr.bottom - sr.top;
                 if (EnsureSized(w, h)) {
@@ -990,7 +1305,7 @@ struct HyperGlassHost::Impl {
         underlay = CreateWindowExW(ex, kHgOverlayClass, L"", WS_POPUP,
                                    0, 0, 16, 16, nullptr, nullptr, hInst, nullptr);
         if (!underlay) return false;
-        SetWindowDisplayAffinity(underlay, kWdaExcludeFromCapture);
+        // Underlay itself is excluded only if fallback DXGI duplication runs (WGC excludes it per-session).
         lastUiTopmost = isTopmost;
         lastUiRc = {};
         lastUiVisible = false;
@@ -1035,12 +1350,8 @@ bool HyperGlassHost::Attach(HWND targetWnd, bool inlineBehindTopmostDcomp) {
         return false;
     }
 
-    // Exclude target from capture to avoid self-feedback loops.
-    SetWindowDisplayAffinity(targetWnd, kWdaExcludeFromCapture);
-
     if (!impl->useInlineTarget) {
         if (!impl->CreateUnderlayHwnd()) {
-            SetWindowDisplayAffinity(targetWnd, kWdaNone);
             CloseHandle(impl->wakeEvent);
             CloseHandle(impl->initDoneEvent);
             delete impl;
@@ -1050,7 +1361,7 @@ bool HyperGlassHost::Attach(HWND targetWnd, bool inlineBehindTopmostDcomp) {
 
     impl->StartWorker();
 
-    // If inline topmost=FALSE DComp target fails (e.g. Windows 11 target conflict), fall back cleanly to underlay HWND.
+    // If inline topmost=FALSE DComp target fails, fall back cleanly to underlay HWND.
     if (!impl->initOk && impl->useInlineTarget) {
         impl->StopWorker();
         impl->useInlineTarget = false;
@@ -1062,7 +1373,9 @@ bool HyperGlassHost::Attach(HWND targetWnd, bool inlineBehindTopmostDcomp) {
     if (!impl->initOk) {
         impl->StopWorker();
         if (impl->underlay && IsWindow(impl->underlay)) DestroyWindow(impl->underlay);
-        SetWindowDisplayAffinity(targetWnd, kWdaNone);
+        if (impl->appliedWdaOnTarget.load(std::memory_order_acquire)) {
+            SetWindowDisplayAffinity(targetWnd, kWdaNone);
+        }
         CloseHandle(impl->wakeEvent);
         CloseHandle(impl->initDoneEvent);
         delete impl;
@@ -1079,11 +1392,12 @@ void HyperGlassHost::Detach() {
     if (!m_impl) return;
     HWND target = m_impl->target;
     HWND underlay = m_impl->underlay;
+    bool hadWda = m_impl->appliedWdaOnTarget.load(std::memory_order_acquire);
     m_impl->StopWorker();
     if (underlay && IsWindow(underlay)) {
         DestroyWindow(underlay);
     }
-    if (target && IsWindow(target)) {
+    if (hadWda && target && IsWindow(target)) {
         SetWindowDisplayAffinity(target, kWdaNone);
     }
     if (m_impl->wakeEvent) CloseHandle(m_impl->wakeEvent);
@@ -1129,7 +1443,8 @@ void HyperGlassHost::UpdateBounds() {
 
     const bool targetShown = (curCare != GlassCare::Hidden) &&
                              IsWindowVisible(m_impl->target) &&
-                             !IsIconic(m_impl->target);
+                             !IsIconic(m_impl->target) &&
+                             !IsWindowCloaked(m_impl->target);
     if (!targetShown) {
         if (!m_impl->useInlineTarget && m_impl->underlay && IsWindow(m_impl->underlay) && m_impl->lastUiVisible) {
             ShowWindow(m_impl->underlay, SW_HIDE);

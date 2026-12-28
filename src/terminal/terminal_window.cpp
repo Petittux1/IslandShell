@@ -764,6 +764,10 @@ LRESULT CALLBACK MacTerminalWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPAR
 LRESULT MacTerminalWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     if (macui::HandleOpenAnimUncloakMessage(m_hwnd, msg, wp)) {
         ApplyTheme(m_theme);
+        if (m_hyperGlass.IsAttached()) {
+            m_hyperGlass.UpdateBounds();
+            m_hyperGlass.RenderNow();
+        }
         return 0;
     }
     if (msg == macui::GetGradientThemeChangedMessage()) {
