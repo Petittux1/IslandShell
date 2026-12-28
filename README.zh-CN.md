@@ -18,7 +18,7 @@
 
 <br>
 
-<img src="docs/social_preview.png" alt="IslandShell 桌面总览：灵动岛、MacFinder、MacActivityMonitor、MacTerminal 与 macOS 程序坞" width="100%">
+<img src="docs/social_preview_zh.png" alt="IslandShell 桌面总览：灵动岛、MacFinder、MacActivityMonitor、MacTerminal 与 macOS 程序坞" width="100%">
 
 <br>
 
@@ -44,13 +44,13 @@
     </td>
   </tr>
   <tr>
-    <td align="center" width="58%">
+    <td align="center" width="52%">
+      <img src="docs/demos/island_panels.gif" alt="灵动岛面板特写：桌宠、日历、CPU/内存/显存/网络监控与快捷控制" width="100%">
+      <br><sub><b>灵动岛 — 桌宠、日历与实时硬件监控面板</b></sub>
+    </td>
+    <td align="center" width="48%">
       <img src="docs/screenshots/finder_print.png" alt="MacFinder 原生打印预览与设置对话框" width="100%">
       <br><sub><b>MacFinder — 原生打印预览与设置</b></sub>
-    </td>
-    <td align="center" width="42%">
-      <img src="docs/screenshots/island_tray.png" alt="灵动岛系统托盘浮窗" width="100%">
-      <br><sub><b>系统托盘浮窗 — 拖拽排序与固定</b></sub>
     </td>
   </tr>
 </table>

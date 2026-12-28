@@ -18,7 +18,7 @@
 
 <br>
 
-<img src="docs/social_preview.png" alt="Bureau IslandShell avec Dynamic Island, MacFinder, MacActivityMonitor, MacTerminal et le Dock macOS" width="100%">
+<img src="docs/social_preview_fr.png" alt="Bureau IslandShell avec Dynamic Island, MacFinder, MacActivityMonitor, MacTerminal et le Dock macOS" width="100%">
 
 <br>
 
@@ -44,13 +44,13 @@
     </td>
   </tr>
   <tr>
-    <td align="center" width="58%">
+    <td align="center" width="52%">
+      <img src="docs/demos/island_panels.gif" alt="Gros plan sur les panneaux de la Dynamic Island — compagnon, calendrier, CPU/RAM/VRAM/réseau et contrôles" width="100%">
+      <br><sub><b>Dynamic Island — Compagnon, calendrier &amp; stats en direct</b></sub>
+    </td>
+    <td align="center" width="48%">
       <img src="docs/screenshots/finder_print.png" alt="Dialogue d'impression natif MacFinder avec aperçu" width="100%">
       <br><sub><b>MacFinder — Aperçu et paramètres d'impression natifs</b></sub>
-    </td>
-    <td align="center" width="42%">
-      <img src="docs/screenshots/island_tray.png" alt="Zone de notification de la Dynamic Island" width="100%">
-      <br><sub><b>Barre de notification — Glisser-déposer et épingler</b></sub>
     </td>
   </tr>
 </table>

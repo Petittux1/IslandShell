@@ -44,13 +44,13 @@
     </td>
   </tr>
   <tr>
-    <td align="center" width="58%">
+    <td align="center" width="52%">
+      <img src="docs/demos/island_panels.gif" alt="Dynamic Island panels close-up — Pet, Calendar, Live CPU/RAM/VRAM/Network, and Controls" width="100%">
+      <br><sub><b>Dynamic Island — Pet, Calendar &amp; Live System Panels</b></sub>
+    </td>
+    <td align="center" width="48%">
       <img src="docs/screenshots/finder_print.png" alt="MacFinder native Print Preview and Settings dialog" width="100%">
       <br><sub><b>MacFinder — Native Print Preview &amp; Settings</b></sub>
-    </td>
-    <td align="center" width="42%">
-      <img src="docs/screenshots/island_tray.png" alt="Dynamic Island System Tray Popover" width="100%">
-      <br><sub><b>System Tray Popover — Drag &amp; Pin Icons</b></sub>
     </td>
   </tr>
 </table>
