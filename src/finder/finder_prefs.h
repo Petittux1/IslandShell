@@ -13,7 +13,7 @@ struct FinderPrefs {
     bool shelfEnabled = true;
     bool workspacesEnabled = true;
     bool cloudBadgesEnabled = true;
-    bool ctxShowXiaomiShare = true;
+    bool ctxShowXiaomiShare = false;
 };
 
 struct SavedWorkspace {
@@ -42,7 +42,7 @@ inline FinderPrefs LoadFinderPrefs() {
     p.shelfEnabled = GetPrivateProfileIntW(L"Finder", L"shelfEnabled", 1, ini.c_str()) != 0;
     p.workspacesEnabled = GetPrivateProfileIntW(L"Finder", L"workspacesEnabled", 1, ini.c_str()) != 0;
     p.cloudBadgesEnabled = GetPrivateProfileIntW(L"Finder", L"cloudBadgesEnabled", 1, ini.c_str()) != 0;
-    p.ctxShowXiaomiShare = GetPrivateProfileIntW(L"ContextMenu", L"xiaomiShare", 1, ini.c_str()) != 0;
+    p.ctxShowXiaomiShare = GetPrivateProfileIntW(L"ContextMenu", L"xiaomiShare", 0, ini.c_str()) != 0;
     return p;
 }
 

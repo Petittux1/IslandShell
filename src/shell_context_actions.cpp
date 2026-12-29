@@ -601,11 +601,11 @@ bool PasteShortcutsFromClipboard(HWND owner, const std::wstring& destDir) {
 bool IsContextMenuXiaomiShareEnabled() {
     PWSTR appData = nullptr;
     if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &appData)) || !appData) {
-        return true;
+        return false;
     }
     std::wstring ini = std::wstring(appData) + L"\\MacIslandDock\\finder_prefs.ini";
     CoTaskMemFree(appData);
-    return GetPrivateProfileIntW(L"ContextMenu", L"xiaomiShare", 1, ini.c_str()) != 0;
+    return GetPrivateProfileIntW(L"ContextMenu", L"xiaomiShare", 0, ini.c_str()) != 0;
 }
 
 bool IsXiaomiShareAvailable() {
