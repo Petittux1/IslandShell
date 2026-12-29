@@ -310,7 +310,7 @@ inline void UncloakWindowForOpenAnim(HWND hwnd) {
         RemovePropW(hwnd, L"MacAnim_CloakedAt");
     }
     RefreshSystemBackdropAfterUncloak(hwnd);
-    InvalidateRect(hwnd, nullptr, FALSE);
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 
 inline bool HandleOpenAnimUncloakMessage(HWND hwnd, UINT msg, WPARAM wParam) {
@@ -677,6 +677,7 @@ inline void SyncEditGlassLayer(HWND edit, bool fullGlass, COLORREF background) {
     if (fullGlass) {
         if (!(ex & WS_EX_LAYERED)) SetWindowLongPtrW(edit, GWL_EXSTYLE, ex | WS_EX_LAYERED);
         SetLayeredWindowAttributes(edit, background, 0, LWA_COLORKEY);
+        RedrawWindow(edit, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_UPDATENOW);
     } else if (ex & WS_EX_LAYERED) {
         SetWindowLongPtrW(edit, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
     }

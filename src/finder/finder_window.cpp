@@ -434,7 +434,7 @@ bool MacFinderWindow::Create(const std::wstring& initialPath, const std::wstring
     wc.style = CS_DBLCLKS;
     RegisterClassExW(&wc);
 
-    m_editBgBrush = CreateSolidBrush(macui::kSurfaceColorRef);
+    m_editBgBrush = CreateSolidBrush(macui::GetThemeSurfacePalette(m_theme).surface);
     m_canvasBrush = CreateSolidBrush(macui::kCanvasColorRef);
 
     POINT cur{};
@@ -676,8 +676,6 @@ void MacFinderWindow::CreateChildControls() {
     SetWindowLongPtrW(m_searchEdit, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     m_origSearchProc = reinterpret_cast<WNDPROC>(
         SetWindowLongPtrW(m_searchEdit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(SearchEditProc)));
-    macui::SyncEditGlassLayer(m_addressEdit, m_theme.backdropMode == 2, macui::GetThemeSurfacePalette(m_theme).surface);
-    macui::SyncEditGlassLayer(m_searchEdit, m_theme.backdropMode == 2, macui::GetThemeSurfacePalette(m_theme).surface);
 }
 
 void MacFinderWindow::RebuildEditFont() {
@@ -734,8 +732,13 @@ void MacFinderWindow::ApplyTheme(const macui::GradientTheme& theme) {
         SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
-    macui::SyncEditGlassLayer(m_searchEdit, m_theme.backdropMode == 2, macui::GetThemeSurfacePalette(m_theme).surface);
-    macui::SyncEditGlassLayer(m_addressEdit, m_theme.backdropMode == 2, macui::GetThemeSurfacePalette(m_theme).surface);
+    macui::SetGlassMenuAccentColor(macui::GetEffectiveAccentRgb(m_theme));
+    const auto pal = macui::GetThemeSurfacePalette(m_theme);
+    macui::SetDarkHeaderThemeColors(pal.header, pal.headerHot, pal.headerSep);
+    if (m_editBgBrush) DeleteObject(m_editBgBrush);
+    m_editBgBrush = CreateSolidBrush(pal.surface);
+    macui::SyncEditGlassLayer(m_searchEdit, m_theme.backdropMode == 2, pal.surface);
+    macui::SyncEditGlassLayer(m_addressEdit, m_theme.backdropMode == 2, pal.surface);
     if (m_hwnd && m_theme.backdropMode == 2) {
         if (m_hyperGlass.Attach(m_hwnd, false)) {
             hyperglass::HyperGlassParams hp{};
@@ -753,18 +756,15 @@ void MacFinderWindow::ApplyTheme(const macui::GradientTheme& theme) {
     } else {
         m_hyperGlass.Detach();
     }
-    macui::SetGlassMenuAccentColor(macui::GetEffectiveAccentRgb(m_theme));
-    const auto pal = macui::GetThemeSurfacePalette(m_theme);
-    macui::SetDarkHeaderThemeColors(pal.header, pal.headerHot, pal.headerSep);
 
     if (m_searchEdit) {
         RebuildEditFont();
         macui::SetSearchCue(m_searchEdit, m_theme.backdropMode == 2, SearchPlaceholder());
+        RedrawWindow(m_searchEdit, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_UPDATENOW);
     }
-    if (m_editBgBrush) DeleteObject(m_editBgBrush);
-    m_editBgBrush = CreateSolidBrush(pal.surface);
-    if (m_searchEdit) InvalidateRect(m_searchEdit, nullptr, TRUE);
-    if (m_addressEdit) InvalidateRect(m_addressEdit, nullptr, TRUE);
+    if (m_addressEdit) {
+        RedrawWindow(m_addressEdit, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_UPDATENOW);
+    }
 
     for (auto& p : m_panes) {
         if (p.listView) p.listView->SetTheme(m_theme);
@@ -1146,6 +1146,9 @@ void MacFinderWindow::LayoutChildren() {
         int sw = std::max<int>(40, macui::DipToPx(m_searchRect.right - m_searchRect.left - 54.0f, m_dpiScale));
         int sh = macui::DipToPx(18.0f, m_dpiScale);
         SetWindowPos(m_searchEdit, nullptr, sx, sy, sw, sh, SWP_NOZORDER | SWP_NOACTIVATE);
+        if (m_theme.backdropMode == 2) {
+            RedrawWindow(m_searchEdit, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_UPDATENOW);
+        }
     }
 
     if (m_addressEdit) {
@@ -1435,6 +1438,7 @@ void MacFinderWindow::RenderChrome(HDC targetDc) {
     const uint32_t effAccentRgb = macui::GetEffectiveAccentRgb(m_theme);
     const D2D1_COLOR_F accentD2D = macui::GetThemeAccentD2D(m_theme);
     const D2D1_COLOR_F selFillD2D = macui::GetThemeSelectionFillD2D(m_theme);
+    macui::SetGlassMenuAccentColor(macui::GetEffectiveAccentRgb(m_theme));
     const auto pal = macui::GetThemeSurfacePalette(m_theme);
     const bool isHg = (m_theme.backdropMode == 2);
     const D2D1_COLOR_F canvasD2D = D2D1::ColorF(
