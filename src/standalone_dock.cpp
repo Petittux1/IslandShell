@@ -15,6 +15,7 @@
 #include "mac_i18n.h"
 #include "mac_icon_pack.h"
 #include "mac_ui_theme.h"
+#include "updater/updater_core.h"
 #include "windhawk_shim.h"
 #include "window_animator.h"
 #include "shared_shell_gpu.h"
@@ -4582,6 +4583,7 @@ void StandaloneDock::OnRightClick(int x, int y) {
         kCmdSquircleIcons = 9,
         kCmdEmptyRecycleBin = 10,
         kCmdHideSystemShortcut = 11,
+        kCmdCheckUpdates = 12,
         kCmdReload = 5,
         kCmdQuit = 6
     };
@@ -4672,6 +4674,11 @@ void StandaloneDock::OnRightClick(int x, int y) {
         L"macOS Squircle Icons",
         L"Ic\u00f4nes Squircle macOS",
         L"macOS \u5706\u89d2\u56fe\u6807"), L'\uE80A', L"", true, m_cfg.squircleIcons));
+    items.push_back(makeIconItem(kCmdCheckUpdates, maci18n::Pick(
+        lang,
+        L"Check for updates\u2026",
+        L"V\u00e9rifier les mises \u00e0 jour\u2026",
+        L"\u68c0\u67e5\u66f4\u65b0\u2026"), L'\uE895'));
     items.push_back(makeIconItem(kCmdReload, maci18n::Pick(
         lang,
         L"Reload settings",
@@ -4808,6 +4815,9 @@ void StandaloneDock::OnRightClick(int x, int y) {
                 }
                 ReloadSettings();
             }
+            break;
+        case kCmdCheckUpdates:
+            macupdater::LaunchMacUpdater();
             break;
         case kCmdReload:
             StandaloneIslandReloadSettings();

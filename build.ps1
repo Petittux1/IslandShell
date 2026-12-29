@@ -1,6 +1,6 @@
 param(
     [switch]$Clean,
-    [ValidateSet('all', 'shell', 'finder', 'monitor', 'terminal', 'snip')]
+    [ValidateSet('all', 'shell', 'finder', 'monitor', 'terminal', 'snip', 'updater')]
     [string]$Target = 'all',
     [string]$OutputName = 'MacIslandDock.exe',
     [string]$ClangPath = '',
@@ -250,4 +250,26 @@ if ($Target -eq 'all' -or $Target -eq 'snip') {
     if ($LASTEXITCODE -ne 0) { throw "MacSnip linking failed" }
     Embed-AppManifest $snipExe
     Write-Host "BUILD SUCCESS: $snipExe"
+}
+
+if ($Target -eq 'all' -or $Target -eq 'updater') {
+    $updObjs = Compile-CppUnits @(
+        'updater\updater_core.cpp', 'updater\main_updater.cpp', 'mac_gradient_theme.cpp'
+    ) 'updater_objs'
+
+    $updDefault = Join-Path $buildDir 'MacUpdater.exe'
+    $updLocked = Get-Process -Name 'MacUpdater' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $updDefault }
+    $updOutName = if ($updLocked) { 'MacUpdater_new.exe' } else { 'MacUpdater.exe' }
+    $updExe = Join-Path $buildDir $updOutName
+    $updLibs = @(
+        '-mwindows', '-municode',
+        '-lole32', '-loleaut32', '-lshell32', '-lshlwapi', '-ldwmapi',
+        '-lgdi32', '-ld2d1', '-ldwrite', '-lwinhttp', '-lbcrypt',
+        '-luuid', '-luxtheme', '-luser32', '-ladvapi32', '-lshcore'
+    )
+    Write-Host "Linking $updExe..."
+    & $clang -s -target x86_64-w64-mingw32 -static-libstdc++ -static-libgcc @updObjs -o $updExe @updLibs
+    if ($LASTEXITCODE -ne 0) { throw "MacUpdater linking failed" }
+    Embed-AppManifest $updExe
+    Write-Host "BUILD SUCCESS: $updExe"
 }

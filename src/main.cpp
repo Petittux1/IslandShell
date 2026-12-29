@@ -8,6 +8,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "windhawk_shim.h"
@@ -16,6 +17,7 @@
 #include "launch_as_user.h"
 #include "standalone_dock.h"
 #include "shell_host.h"
+#include "updater/updater_core.h"
 #include "window_animator.h"
 #include "shared_shell_gpu.h"
 
@@ -338,6 +340,17 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         shell.LaunchStartupAppsAsync();
     }
     hypermouse::SyncHyperMouseProcess();
+
+    if (macupdater::ShouldRunQuietAutoCheck()) {
+        std::thread([]() {
+            for (int i = 0; i < 30 && !g_cleanExiting.load(std::memory_order_acquire); i++) {
+                Sleep(500);
+            }
+            if (!g_cleanExiting.load(std::memory_order_acquire)) {
+                macupdater::LaunchMacUpdater(L"--check-quiet");
+            }
+        }).detach();
+    }
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

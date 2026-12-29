@@ -1,6 +1,7 @@
 #include "finder_settings_view.h"
 #include "../mac_i18n.h"
 #include "../mac_icon_pack.h"
+#include "../version.h"
 
 #include <windowsx.h>
 
@@ -54,6 +55,7 @@ bool FinderSettingsView::Create(HWND parent, const FinderSettingsCallbacks& cb) 
     m_cb = cb;
     m_dpiScale = macui::GetWindowDpiScale(parent);
     m_theme = macui::LoadGradientTheme();
+    m_updSettings = macupdater::LoadUpdaterSettings();
 
     HINSTANCE hInst = GetModuleHandleW(nullptr);
     static bool s_reg = false;
@@ -94,6 +96,7 @@ void FinderSettingsView::SetVisible(bool visible) {
     ShowWindow(m_hwnd, visible ? SW_SHOW : SW_HIDE);
     if (visible) {
         m_theme = macui::LoadGradientTheme();
+    m_updSettings = macupdater::LoadUpdaterSettings();
         m_scrollY = 0.0f;
         InvalidateRect(m_hwnd, nullptr, FALSE);
     }
@@ -124,6 +127,7 @@ void FinderSettingsView::SyncFinderState(bool showHidden, bool isDefaultFm, int 
 
 void FinderSettingsView::SyncPrefs(const FinderPrefs& prefs) {
     m_prefs = prefs;
+    m_updSettings = macupdater::LoadUpdaterSettings();
     if (m_hwnd && IsWindow(m_hwnd)) InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -334,7 +338,21 @@ void FinderSettingsView::ComputeLayout(float viewW) {
     m_cardCtxMenuRect = D2D1::RectF(left, y, right, y + 110.0f);
     m_ctxXiaomiToggleRect = D2D1::RectF(right - 66.0f, y + 74.0f, right - 18.0f, y + 96.0f);
 
-    m_contentH = m_cardCtxMenuRect.bottom + 20.0f;
+    // Card 5: Updates (GitHub + GitCode China Mirror)
+    y = m_cardCtxMenuRect.bottom + 12.0f;
+    m_cardUpdateRect = D2D1::RectF(left, y, right, y + 150.0f);
+    m_btnCheckUpdateRect = D2D1::RectF(right - 18.0f - 156.0f, y + 11.0f, right - 18.0f, y + 37.0f);
+    {
+        float uSegW = 240.0f;
+        float uSegX = right - 18.0f - uSegW;
+        float uOne = uSegW / 3.0f;
+        for (int i = 0; i < 3; i++) {
+            m_updSrcSegRects[i] = D2D1::RectF(uSegX + i * uOne, y + 58.0f, uSegX + (i + 1) * uOne, y + 84.0f);
+        }
+    }
+    m_updAutoToggleRect = D2D1::RectF(right - 66.0f, y + 106.0f, right - 18.0f, y + 128.0f);
+
+    m_contentH = m_cardUpdateRect.bottom + 20.0f;
     if (m_hwnd) {
         RECT rc{};
         GetClientRect(m_hwnd, &rc);
@@ -941,6 +959,60 @@ void FinderSettingsView::Paint(HDC targetDc) {
                                   m_ctxXiaomiToggleRect.left - 12.0f, m_cardCtxMenuRect.top + 100.0f), br.Get());
         drawToggle(m_ctxXiaomiToggleRect, m_prefs.ctxShowXiaomiShare);
 
+        // Card 5: Updates
+        drawCard(m_cardUpdateRect);
+        br->SetColor(macui::kTextPrimaryD2D());
+        std::wstring updTitle = maci18n::Pick(lang, L"Updates  \u00B7  v", L"Mises \u00e0 jour  \u00B7  v", L"\u66f4\u65b0  \u00B7  v");
+        updTitle += ISLANDSHELL_VERSION;
+        rt->DrawTextW(updTitle.c_str(), static_cast<UINT32>(updTitle.size()), m_fontCardTitle.Get(),
+                      D2D1::RectF(m_cardUpdateRect.left + 18.0f, m_cardUpdateRect.top + 12.0f,
+                                  m_btnCheckUpdateRect.left - 12.0f, m_cardUpdateRect.top + 38.0f), br.Get());
+
+        macui::DrawLiquidGlassPill(rt, br.Get(), m_btnCheckUpdateRect, 8.0f, false, m_hoverId == 56, effAccentRgb);
+        br->SetColor(macui::kTextPrimaryD2D());
+        PCWSTR chkLbl = maci18n::Pick(lang, L"Check for updates", L"V\u00e9rifier", L"\u68c0\u67e5\u66f4\u65b0");
+        m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        rt->DrawTextW(chkLbl, static_cast<UINT32>(wcslen(chkLbl)), m_fontSmall.Get(), m_btnCheckUpdateRect, br.Get());
+        m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+
+        br->SetColor(macui::D2DColor(0xFFFFFF, 0.08f));
+        rt->DrawLine(D2D1::Point2F(m_cardUpdateRect.left + 18.0f, m_cardUpdateRect.top + 48.0f),
+                     D2D1::Point2F(m_cardUpdateRect.right - 18.0f, m_cardUpdateRect.top + 48.0f), br.Get(), 1.0f);
+
+        br->SetColor(macui::kTextPrimaryD2D());
+        PCWSTR srcLbl = maci18n::Pick(lang, L"Update source", L"Source de mise \u00e0 jour", L"\u66f4\u65b0\u6e90");
+        rt->DrawTextW(srcLbl, static_cast<UINT32>(wcslen(srcLbl)), m_fontLabel.Get(),
+                      D2D1::RectF(m_cardUpdateRect.left + 18.0f, m_cardUpdateRect.top + 56.0f,
+                                  m_updSrcSegRects[0].left - 12.0f, m_cardUpdateRect.top + 86.0f), br.Get());
+        D2D1_RECT_F fullUpdSeg = D2D1::RectF(m_updSrcSegRects[0].left, m_updSrcSegRects[0].top,
+                                             m_updSrcSegRects[2].right, m_updSrcSegRects[2].bottom);
+        macui::DrawLiquidGlassPill(rt, br.Get(), fullUpdSeg, 7.0f, false, false, effAccentRgb);
+        PCWSTR updNames[3] = {
+            maci18n::Pick(lang, L"Auto", L"Auto", L"\u81ea\u52a8"),
+            L"GitHub",
+            L"GitCode",
+        };
+        for (int i = 0; i < 3; i++) {
+            const bool act = (static_cast<int>(m_updSettings.source) == i);
+            if (act) {
+                br->SetColor(macui::GetThemeSelectionFillD2D(m_theme));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(m_updSrcSegRects[i], 6.0f, 6.0f), br.Get());
+            }
+            br->SetColor(act ? accent : macui::kTextSecondaryD2D());
+            m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            rt->DrawTextW(updNames[i], static_cast<UINT32>(wcslen(updNames[i])), m_fontSmall.Get(), m_updSrcSegRects[i], br.Get());
+            m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        }
+
+        br->SetColor(macui::kTextPrimaryD2D());
+        PCWSTR acLbl = maci18n::Pick(lang, L"Check automatically (daily)",
+                                     L"V\u00e9rifier automatiquement (1/jour)",
+                                     L"\u6bcf\u65e5\u81ea\u52a8\u68c0\u67e5\u66f4\u65b0");
+        rt->DrawTextW(acLbl, static_cast<UINT32>(wcslen(acLbl)), m_fontLabel.Get(),
+                      D2D1::RectF(m_cardUpdateRect.left + 18.0f, m_cardUpdateRect.top + 102.0f,
+                                  m_updAutoToggleRect.left - 12.0f, m_cardUpdateRect.top + 132.0f), br.Get());
+        drawToggle(m_updAutoToggleRect, m_updSettings.autoCheck);
+
         rt->SetTransform(D2D1::Matrix3x2F::Identity());
 
         // Subtle scrollbar thumb when content exceeds viewport height
@@ -987,6 +1059,9 @@ int FinderSettingsView::HitId(float x, float y) const {
     if (PtIn(m_workspacesToggleRect, x, y)) return 53;
     if (PtIn(m_cloudBadgesToggleRect, x, y)) return 54;
     if (PtIn(m_ctxXiaomiToggleRect, x, y)) return 55;
+    if (PtIn(m_btnCheckUpdateRect, x, y)) return 56;
+    for (int i = 0; i < 3; i++) if (PtIn(m_updSrcSegRects[i], x, y)) return 57 + i;
+    if (PtIn(m_updAutoToggleRect, x, y)) return 63;
     for (int i = 0; i < 3; i++) if (PtIn(m_viewSegRects[i], x, y)) return 60 + i;
     if (PtIn(m_iconFinderToggleRect, x, y)) return 70;
     if (PtIn(m_iconDesktopToggleRect, x, y)) return 71;
@@ -1370,6 +1445,16 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 m_prefs.ctxShowXiaomiShare = !m_prefs.ctxShowXiaomiShare;
                 SaveFinderPrefs(m_prefs);
                 if (m_cb.onPrefsChanged) m_cb.onPrefsChanged(m_prefs);
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            } else if (id == 56) {
+                macupdater::LaunchMacUpdater();
+            } else if (id >= 57 && id <= 59) {
+                m_updSettings.source = static_cast<macupdater::UpdateSource>(id - 57);
+                macupdater::SaveUpdaterSettings(m_updSettings);
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            } else if (id == 63) {
+                m_updSettings.autoCheck = !m_updSettings.autoCheck;
+                macupdater::SaveUpdaterSettings(m_updSettings);
                 InvalidateRect(m_hwnd, nullptr, FALSE);
             } else if (id >= 60 && id < 63) {
                 m_viewMode = id - 60;

@@ -5,6 +5,7 @@
 #include "../mac_autoscroll.h"
 #include "../mac_gradient_theme.h"
 #include "../mac_ui_theme.h"
+#include "../updater/updater_core.h"
 
 #include <d2d1.h>
 #include <dwrite.h>
@@ -63,6 +64,7 @@ private:
     bool m_isDefaultFm = false;
     int m_viewMode = 0;
     FinderPrefs m_prefs;
+    macupdater::UpdaterSettings m_updSettings{};
 
     float m_scrollY = 0.0f;
     float m_contentH = 660.0f;
@@ -125,6 +127,10 @@ private:
     D2D1_RECT_F m_viewSegRects[3]{};
     D2D1_RECT_F m_cardCtxMenuRect{};
     D2D1_RECT_F m_ctxXiaomiToggleRect{};
+    D2D1_RECT_F m_cardUpdateRect{};
+    D2D1_RECT_F m_btnCheckUpdateRect{};
+    D2D1_RECT_F m_updSrcSegRects[3]{};
+    D2D1_RECT_F m_updAutoToggleRect{};
 
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2d;
     uint64_t m_lastRtGen = 0;

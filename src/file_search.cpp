@@ -389,6 +389,9 @@ constexpr SettingEntry kSettingsCatalog[] = {
     {L"MacSnip", L"MacSnip (Capture d'\u00e9cran)", L"MacSnip \u622a\u56fe\u5f55\u5c4f", true,
      L"MacSnip.exe", L"", 0xE722,
      L"snip snipping screenshot screen capture record video 30fps 50fps 60fps 120fps capture ecran video enregistrer outil capture \u622a\u56fe \u5f55\u5c4f \u5c4f\u5e55\u5f55\u5236"},
+    {L"Check for Updates", L"V\u00e9rifier les mises \u00e0 jour", L"\u68c0\u67e5\u66f4\u65b0 (MacUpdater)", true,
+     L"MacUpdater.exe", L"", 0xE895,
+     L"update updater upgrade version github gitcode mise a jour maj \u66f4\u65b0 \u5347\u7ea7 \u68c0\u67e5\u66f4\u65b0"},
 
     // --- Mouse & Input Devices ---
     {L"Mouse settings", L"Param\u00e8tres de la souris", L"\u9f20\u6807\u8bbe\u7f6e", false,
@@ -725,7 +728,8 @@ void FillSettingHit(const SettingEntry& e, maci18n::UiLang lang, WH_SETTING_SEAR
     wcsncpy_s(out.title, title, _TRUNCATE);
     wcsncpy_s(out.subtitle, subtitle, _TRUNCATE);
     wcsncpy_s(out.target, e.target, _TRUNCATE);
-    if (wcscmp(e.target, L"MacTerminal.exe") == 0 || wcscmp(e.target, L"MacSnip.exe") == 0) {
+    if (wcscmp(e.target, L"MacTerminal.exe") == 0 || wcscmp(e.target, L"MacSnip.exe") == 0 ||
+        wcscmp(e.target, L"MacUpdater.exe") == 0) {
         WCHAR mod[MAX_PATH]{};
         const DWORD n = GetModuleFileNameW(nullptr, mod, ARRAYSIZE(mod));
         WCHAR* slash = (n && n < ARRAYSIZE(mod)) ? wcsrchr(mod, L'\\') : nullptr;
