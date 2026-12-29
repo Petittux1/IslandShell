@@ -546,6 +546,10 @@ void AltTabSwitcher::Commit(bool cancel) {
     if (m_hwnd) {
         KillTimer(m_hwnd, kAltTabClipTimerId);
     }
+    // Stop HyperGlass WGC desktop capture before handing focus to a fullscreen game.
+    m_slidingActive = false;
+    m_slidePacer.Stop();
+    m_hyperGlass.SetCare(hyperglass::GlassCare::Hidden);
 
     // Activate target BEFORE hiding m_hwnd so we hand off our Win32 foreground lock cleanly.
     if (target && IsWindow(target)) {
@@ -564,9 +568,6 @@ void AltTabSwitcher::Commit(bool cancel) {
         LONG_PTR ex = GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE);
         SetWindowLongPtrW(m_hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE);
     }
-    m_slidingActive = false;
-    m_slidePacer.Stop();
-    m_hyperGlass.SetCare(hyperglass::GlassCare::Hidden);
     m_surface.Release();
     ClearEntries();
 }

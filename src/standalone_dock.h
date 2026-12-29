@@ -136,6 +136,8 @@ class StandaloneDock {
     void ApplyMonitorIconSize(HMONITOR mon);
     void ApplyMonitorFrameRate(HMONITOR mon);
     bool IsFullscreenOnMonitor(HMONITOR mon, bool ignoreMaximized = false) const;
+    void SyncTriggerVisibility();
+    void HideDockImmediatelyForFullscreen();
     void PollFullscreen();
     void UpdateFullscreenPoll();
     void PublishPins();

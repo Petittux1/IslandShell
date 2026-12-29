@@ -54,6 +54,7 @@ constexpr UINT_PTR kPreviewHideTimerId = 106;
 constexpr UINT_PTR kFullscreenPollId = 107;
 constexpr UINT WM_APP_DOCK_VSYNC = WM_APP + 201;
 constexpr UINT WM_APP_DOCK_RELOAD = WM_APP + 202;
+constexpr UINT WM_APP_DOCK_CHECK_FS = WM_APP + 203;
 
 bool IsIslandPanelOpen() {
     HWND prev = nullptr;
@@ -890,6 +891,14 @@ void StandaloneDock::ReloadSettings() {
 }
 
 void StandaloneDock::OnDisplayChange() {
+    QUERY_USER_NOTIFICATION_STATE qns = QUNS_ACCEPTS_NOTIFICATIONS;
+    const bool qnsFs = SUCCEEDED(SHQueryUserNotificationState(&qns)) &&
+                       (qns == QUNS_RUNNING_D3D_FULL_SCREEN || qns == QUNS_PRESENTATION_MODE);
+    if (qnsFs || IsFullscreenOnMonitor(m_monitor, true)) {
+        HideDockImmediatelyForFullscreen();
+        SyncTriggerVisibility();
+        return;
+    }
     m_monitor = TargetMonitor();
     ApplyMonitorIconSize(m_monitor);
     ApplyMonitorFrameRate(m_monitor);
@@ -2873,21 +2882,36 @@ bool StandaloneDock::IsFullscreenOnMonitor(HMONITOR mon, bool ignoreMaximized) c
     HWND fg = GetForegroundWindow();
     if (fg) {
         WCHAR fgCls[64]{};
-        if (GetClassNameW(fg, fgCls, ARRAYSIZE(fgCls)) &&
-            (wcsncmp(fgCls, L"MacIslandDock_", 14) == 0 ||
-             wcsncmp(fgCls, L"WindhawkMacIslandDock", 21) == 0)) {
-            return false;
+        if (GetClassNameW(fg, fgCls, ARRAYSIZE(fgCls))) {
+            if (wcsncmp(fgCls, L"MacIslandDock_", 14) == 0 ||
+                wcsncmp(fgCls, L"WindhawkMacIslandDock", 21) == 0) {
+                return false;
+            }
+            if (IsWindowVisible(fg) && !IsIconic(fg) &&
+                _wcsicmp(fgCls, L"RiotWindowClass") == 0) {
+                if (MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) == mon) {
+                    return true;
+                }
+                RECT fgRc{};
+                if (GetWindowRect(fg, &fgRc) &&
+                    (fgRc.right - fgRc.left) <= 64 && (fgRc.bottom - fgRc.top) <= 64 &&
+                    mon == MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY)) {
+                    return true;
+                }
+            }
         }
     }
 
     MONITORINFO mi{sizeof(mi)};
     if (!GetMonitorInfoW(mon, &mi)) return false;
 
-    if (m_cfg.fullscreenGuard && fg && MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) == mon) {
-        QUERY_USER_NOTIFICATION_STATE qns = QUNS_ACCEPTS_NOTIFICATIONS;
-        if (SUCCEEDED(SHQueryUserNotificationState(&qns)) && qns == QUNS_RUNNING_D3D_FULL_SCREEN) {
-            return true;
-        }
+    QUERY_USER_NOTIFICATION_STATE qns = QUNS_ACCEPTS_NOTIFICATIONS;
+    const bool haveQns = SUCCEEDED(SHQueryUserNotificationState(&qns));
+    const bool windowsBusy = haveQns && qns == QUNS_BUSY;
+    if (m_cfg.fullscreenGuard && haveQns &&
+        (qns == QUNS_RUNNING_D3D_FULL_SCREEN || qns == QUNS_PRESENTATION_MODE) &&
+        fg && MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) == mon) {
+        return true;
     }
 
     auto isFullscreenCandidate = [&](HWND w) -> bool {
@@ -2916,6 +2940,10 @@ bool StandaloneDock::IsFullscreenOnMonitor(HMONITOR mon, bool ignoreMaximized) c
             wr.left <= mi.rcMonitor.left + tol && wr.top <= mi.rcMonitor.top + tol &&
             wr.right >= mi.rcMonitor.right - tol && wr.bottom >= mi.rcMonitor.bottom - tol;
         if (!coversMonitor) return false;
+        if (windowsBusy && w == fg &&
+            !(hasCaption && IsZoomed(w) && !EqualRect(&wr, &mi.rcMonitor))) {
+            return true;
+        }
         // Without a taskbar (Shell mode) a maximized window covers the whole monitor.
         if (IsZoomed(w) && (hasCaption || (style & WS_THICKFRAME))) {
             if (m_cfg.showOverMaximized || ignoreMaximized) return false;
@@ -2976,8 +3004,9 @@ void StandaloneDock::UpdateTriggerWindow() {
                 nullptr, nullptr, c->hInst, c->self);
             if (th) {
                 SetLayeredWindowAttributes(th, 0, 1, LWA_ALPHA);
+                const bool hideInit = c->self->IsFullscreenOnMonitor(hMon, true);
                 SetWindowPos(th, HWND_TOPMOST, rc->left, rc->bottom - trigH, w, trigH,
-                             SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                             SWP_NOACTIVATE | (hideInit ? 0 : SWP_SHOWWINDOW));
                 c->out->push_back(th);
             }
             return TRUE;
@@ -3189,22 +3218,69 @@ void StandaloneDock::ShowDock(bool bypassFullscreen) {
     }
 }
 
-// With auto-hide off nothing else hides the Dock over a fullscreen app.
+void StandaloneDock::SyncTriggerVisibility() {
+    for (HWND th : m_triggerHwnds) {
+        if (!th || !IsWindow(th)) continue;
+        HMONITOR trigMon = MonitorFromWindow(th, MONITOR_DEFAULTTONEAREST);
+        const bool fs = IsFullscreenOnMonitor(trigMon, true);
+        if (fs && IsWindowVisible(th)) {
+            ShowWindow(th, SW_HIDE);
+        } else if (!fs && !IsWindowVisible(th) && m_cfg.autoHide) {
+            ShowWindow(th, SW_SHOWNA);
+        }
+    }
+}
+
+void StandaloneDock::HideDockImmediatelyForFullscreen() {
+    if (m_hwnd) {
+        KillTimer(m_hwnd, kTriggerHidePollId);
+        KillTimer(m_hwnd, kHideDelayTimerId);
+        KillTimer(m_hwnd, kPreviewShowTimerId);
+        KillTimer(m_hwnd, kPreviewHideTimerId);
+    }
+    m_dockVisible = false;
+    m_dockTargetVisible = false;
+    m_showT = 0.0f;
+    m_mouseInside = false;
+    m_hoverIdx = -1;
+    m_mouseX = -10000.0f;
+    m_hyperGlass.SetCare(hyperglass::GlassCare::Hidden);
+    if (m_hwnd && IsWindowVisible(m_hwnd)) {
+        ShowWindow(m_hwnd, SW_HIDE);
+    }
+    HideTooltip();
+    HideWinPreview();
+    ScheduleSharedShellGpuTrim(5000);
+}
+
+// Keep Band-12 triggers, Dock, Tooltip, and HyperGlass WGC off fullscreen monitors.
 void StandaloneDock::PollFullscreen() {
-    if (m_cfg.autoHide || m_dragging || m_menuOpen || !m_hwnd) return;
-    const bool hide = QpcSeconds() >= m_startSummonUntil && IsFullscreenOnMonitor(m_monitor, !m_shellMode);
-    if (!hide && !m_dockVisible) {
+    SyncTriggerVisibility();
+    if (m_dragging || m_menuOpen || !m_hwnd) return;
+    const bool fsNow = (QpcSeconds() >= m_startSummonUntil) &&
+                       IsFullscreenOnMonitor(m_monitor, !m_shellMode);
+    if (m_cfg.autoHide) {
+        if (fsNow) {
+            if (m_dockVisible || m_dockTargetVisible || IsWindowVisible(m_hwnd)) {
+                HideDockImmediatelyForFullscreen();
+            } else {
+                m_hyperGlass.SetCare(hyperglass::GlassCare::Hidden);
+            }
+        }
+        return;
+    }
+    if (fsNow) {
+        if (m_dockVisible || m_dockTargetVisible || IsWindowVisible(m_hwnd)) {
+            HideDockImmediatelyForFullscreen();
+        }
+    } else if (!m_dockVisible) {
         ShowDock(true);
-    } else if (hide != !m_dockTargetVisible) {
-        m_dockTargetVisible = !hide;
-        StartAnimTimer();
     }
 }
 
 void StandaloneDock::UpdateFullscreenPoll() {
     if (!m_hwnd) return;
-    if (m_cfg.autoHide) KillTimer(m_hwnd, kFullscreenPollId);
-    else SetTimer(m_hwnd, kFullscreenPollId, 700, nullptr);
+    SetTimer(m_hwnd, kFullscreenPollId, 500, nullptr);
 }
 
 void StandaloneDock::ScheduleHide() {
@@ -4853,6 +4929,9 @@ void StandaloneDock::OnRightClick(int x, int y) {
 void CALLBACK StandaloneDock::WinEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd,
                                            LONG idObject, LONG idChild, DWORD, DWORD) {
     if (!g_dockInstance || !g_dockInstance->m_hwnd) return;
+    if (event == EVENT_SYSTEM_FOREGROUND) {
+        PostMessageW(g_dockInstance->m_hwnd, WM_APP_DOCK_CHECK_FS, 0, 0);
+    }
     bool relevant = (event == EVENT_SYSTEM_FOREGROUND ||
                      event == EVENT_SYSTEM_MINIMIZESTART ||
                      event == EVENT_SYSTEM_MINIMIZEEND) ||
@@ -4913,6 +4992,9 @@ LRESULT CALLBACK StandaloneDock::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
             return 0;
         case WM_APP_DOCK_RELOAD:
             self->ReloadSettings();
+            return 0;
+        case WM_APP_DOCK_CHECK_FS:
+            self->PollFullscreen();
             return 0;
         case WM_MOUSEMOVE:
             self->OnMouseMove(static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)));

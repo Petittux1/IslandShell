@@ -554,8 +554,54 @@ void ShellHost::RestoreStockTaskbars() {
     m_hiddenTaskbars.clear();
 }
 
+static bool IsFullscreenOrGameModeActive() {
+    QUERY_USER_NOTIFICATION_STATE qns = QUNS_ACCEPTS_NOTIFICATIONS;
+    const bool haveQns = SUCCEEDED(SHQueryUserNotificationState(&qns));
+    if (haveQns && (qns == QUNS_RUNNING_D3D_FULL_SCREEN || qns == QUNS_PRESENTATION_MODE)) {
+        return true;
+    }
+
+    HWND fg = GetForegroundWindow();
+    if (!fg || !IsWindowVisible(fg) || IsIconic(fg)) return false;
+
+    WCHAR cls[64]{};
+    if (!GetClassNameW(fg, cls, ARRAYSIZE(cls))) return false;
+    if (_wcsicmp(cls, L"RiotWindowClass") == 0) return true;
+    if (_wcsicmp(cls, L"Progman") == 0 ||
+        _wcsicmp(cls, L"WorkerW") == 0 ||
+        _wcsicmp(cls, L"Shell_TrayWnd") == 0 ||
+        _wcsicmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
+        wcsncmp(cls, L"MacIslandDock_", 14) == 0 ||
+        wcsncmp(cls, L"WindhawkMacIslandDock", 21) == 0) {
+        return false;
+    }
+
+    HMONITOR mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof(mi)};
+    if (!mon || !GetMonitorInfoW(mon, &mi)) return false;
+    RECT wr{};
+    if (!GetWindowRect(fg, &wr)) return false;
+    const bool covers = wr.left <= mi.rcMonitor.left + 2 &&
+                        wr.top <= mi.rcMonitor.top + 2 &&
+                        wr.right >= mi.rcMonitor.right - 2 &&
+                        wr.bottom >= mi.rcMonitor.bottom - 2;
+    if (!covers) return false;
+
+    const LONG_PTR style = GetWindowLongPtrW(fg, GWL_STYLE);
+    const bool hasCaption = (style & WS_CAPTION) == WS_CAPTION;
+    const bool isBorderless = !hasCaption || (style & WS_POPUP) != 0;
+    if (haveQns && qns == QUNS_BUSY &&
+        !(hasCaption && IsZoomed(fg) && !EqualRect(&wr, &mi.rcMonitor))) {
+        return true;
+    }
+    return isBorderless && !(hasCaption && IsZoomed(fg));
+}
+
 void ShellHost::UpdateTrayProxyPosition() {
     if (!m_trayWnd || !IsWindow(m_trayWnd)) return;
+    if (IsFullscreenOrGameModeActive()) {
+        return;
+    }
     HMONITOR prim = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO mi{sizeof(mi)};
     if (prim && GetMonitorInfoW(prim, &mi)) {
@@ -683,6 +729,9 @@ void ShellHost::ScheduleDisplayLayoutSync(bool forceRebuild) {
 }
 
 void ShellHost::SyncWallpaperWindows(bool forceRebuild) {
+    if (!m_wallpaperWnds.empty() && IsFullscreenOrGameModeActive()) {
+        return;
+    }
     std::vector<WallpaperMonitorLayout> current;
     EnumDisplayMonitors(
         nullptr, nullptr,
@@ -2009,20 +2058,28 @@ LRESULT CALLBACK ShellHost::TrayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
             if (g_altTabSwitching.load(std::memory_order_acquire)) {
                 return 0;
             }
-            ForceActivateWindow(target);
+            DWORD pid = 0;
+            GetWindowThreadProcessId(target, &pid);
+            AllowSetForegroundWindow(pid ? pid : ASFW_ANY);
+
             RECT rc{};
             const bool expanded = GetWindowRect(target, &rc) &&
-                                  (rc.right - rc.left) > 16 && (rc.bottom - rc.top) > 16;
-            if (GetForegroundWindow() != target || !expanded) {
+                                  (rc.right - rc.left) > 64 && (rc.bottom - rc.top) > 64;
+            if (expanded) {
+                if (GetForegroundWindow() != target) {
+                    ForceActivateWindow(target);
+                }
+            } else {
+                // Still 1x1 initializing DXGI: grant permission only and wait for expansion.
                 self->m_pendingGameHwnd = target;
-                self->m_pendingGameRetries = 6;
-                SetTimer(hWnd, kGameLaunchFocusTimerId, 450, nullptr);
+                self->m_pendingGameRetries = 8;
+                SetTimer(hWnd, kGameLaunchFocusTimerId, 400, nullptr);
             }
             return 0;
         }
         case WM_DISPLAYCHANGE:
         case WM_DPICHANGED:
-            self->ScheduleDisplayLayoutSync(true);
+            self->ScheduleDisplayLayoutSync(false);
             return 0;
         case WM_SETTINGCHANGE:
             if (IsWallpaperSettingChange(wParam, lParam)) {
@@ -2049,7 +2106,7 @@ LRESULT CALLBACK ShellHost::TrayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
             }
             if (wParam == kDisplaySyncFollowupTimerId) {
                 KillTimer(hWnd, kDisplaySyncFollowupTimerId);
-                self->SyncWallpaperWindows(true);
+                self->SyncWallpaperWindows(false);
                 return 0;
             }
             if (wParam == kGameLaunchFocusTimerId) {
@@ -2065,21 +2122,28 @@ LRESULT CALLBACK ShellHost::TrayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
                 self->m_pendingGameRetries--;
                 RECT rc{};
                 const bool expanded = GetWindowRect(target, &rc) &&
-                                      (rc.right - rc.left) > 16 && (rc.bottom - rc.top) > 16;
-                if (GetForegroundWindow() == target && expanded) {
-                    KillTimer(hWnd, kGameLaunchFocusTimerId);
-                    self->m_pendingGameHwnd = nullptr;
-                    self->m_pendingGameRetries = 0;
+                                      (rc.right - rc.left) > 64 && (rc.bottom - rc.top) > 64;
+                if (!expanded) {
+                    HWND fg = GetForegroundWindow();
+                    DWORD fgPid = 0;
+                    if (fg) GetWindowThreadProcessId(fg, &fgPid);
+                    if (fgPid == GetCurrentProcessId()) {
+                        DWORD pid = 0;
+                        GetWindowThreadProcessId(target, &pid);
+                        AllowSetForegroundWindow(pid ? pid : ASFW_ANY);
+                    }
+                    if (self->m_pendingGameRetries <= 0) {
+                        KillTimer(hWnd, kGameLaunchFocusTimerId);
+                        self->m_pendingGameHwnd = nullptr;
+                        self->m_pendingGameRetries = 0;
+                    }
                     return 0;
                 }
-                ForceActivateWindow(target);
-                const bool nowExpanded = GetWindowRect(target, &rc) &&
-                                         (rc.right - rc.left) > 16 && (rc.bottom - rc.top) > 16;
-                if ((GetForegroundWindow() == target && nowExpanded) ||
-                    self->m_pendingGameRetries <= 0) {
-                    KillTimer(hWnd, kGameLaunchFocusTimerId);
-                    self->m_pendingGameHwnd = nullptr;
-                    self->m_pendingGameRetries = 0;
+                KillTimer(hWnd, kGameLaunchFocusTimerId);
+                self->m_pendingGameHwnd = nullptr;
+                self->m_pendingGameRetries = 0;
+                if (GetForegroundWindow() != target) {
+                    ForceActivateWindow(target);
                 }
                 return 0;
             }
@@ -2204,7 +2268,7 @@ LRESULT CALLBACK ShellHost::WallpaperWndProc(HWND hWnd, UINT msg, WPARAM wParam,
             return 0;
         case WM_DPICHANGED:
         case WM_DISPLAYCHANGE:
-            self->ScheduleDisplayLayoutSync(true);
+            self->ScheduleDisplayLayoutSync(false);
             return 0;
         case WM_SETTINGCHANGE:
             if (IsWallpaperSettingChange(wParam, lParam)) {

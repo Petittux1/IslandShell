@@ -7544,6 +7544,140 @@ _share_sub("    if (inPill) target->PushAxisAlignedClip(m_pill,",
            "                    PetStyleNow(m_petPillOpacity), m_petGlowIn, nullptr, m_petGlowAmount);\n    }\n"
            "    if (inPill) target->PushAxisAlignedClip(m_pill,",
            "PetGlow_Draw")
+_share_sub(
+    "bool IsFullscreenAppOn(HMONITOR monitor) {\n"
+    "    // Exclusive full screen (Direct3D) and presentations, as reported by\n"
+    "    // Windows.\n"
+    "    QUERY_USER_NOTIFICATION_STATE state = QUNS_ACCEPTS_NOTIFICATIONS;\n"
+    "    if (NotificationState(&state) && IsExclusiveState(state)) {\n"
+    "        return true;\n"
+    "    }\n"
+    "    // \"Busy\": Windows sees a full-screen app (not only Direct3D ones).\n"
+    "    const bool busy = state == QUNS_BUSY;\n"
+    "\n"
+    "    MONITORINFO info{sizeof(info)};\n"
+    "    if (!GetMonitorInfo(monitor, &info)) {\n"
+    "        return false;\n"
+    "    }\n"
+    "    HWND foreground = GetForegroundWindow();\n",
+    "bool IsFullscreenGameWindow(HWND hWnd) {\n"
+    "    if (!hWnd || !IsWindowVisible(hWnd) || IsIconic(hWnd)) {\n"
+    "        return false;\n"
+    "    }\n"
+    "    WCHAR cls[64]{};\n"
+    "    if (!GetClassNameW(hWnd, cls, ARRAYSIZE(cls))) {\n"
+    "        return false;\n"
+    "    }\n"
+    "    return _wcsicmp(cls, L\"RiotWindowClass\") == 0;\n"
+    "}\n"
+    "\n"
+    "bool IsFullscreenAppOn(HMONITOR monitor) {\n"
+    "    // Exclusive full screen (Direct3D) and presentations, as reported by\n"
+    "    // Windows.\n"
+    "    QUERY_USER_NOTIFICATION_STATE state = QUNS_ACCEPTS_NOTIFICATIONS;\n"
+    "    if (NotificationState(&state) && IsExclusiveState(state)) {\n"
+    "        return true;\n"
+    "    }\n"
+    "    // \"Busy\": Windows sees a full-screen app (not only Direct3D ones).\n"
+    "    const bool busy = state == QUNS_BUSY;\n"
+    "\n"
+    "    MONITORINFO info{sizeof(info)};\n"
+    "    if (!GetMonitorInfo(monitor, &info)) {\n"
+    "        return false;\n"
+    "    }\n"
+    "    HWND foreground = GetForegroundWindow();\n"
+    "    HWND fgRoot = GetAncestor(foreground, GA_ROOT);\n"
+    "    if (IsFullscreenGameWindow(fgRoot)) {\n"
+    "        if (MonitorFromWindow(fgRoot, MONITOR_DEFAULTTONEAREST) == monitor) {\n"
+    "            return true;\n"
+    "        }\n"
+    "        RECT fgRc{};\n"
+    "        if (GetWindowRect(fgRoot, &fgRc) &&\n"
+    "            (fgRc.right - fgRc.left) <= 64 && (fgRc.bottom - fgRc.top) <= 64 &&\n"
+    "            monitor == MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY)) {\n"
+    "            return true;\n"
+    "        }\n"
+    "    }\n",
+    "IsFullscreenAppOn_RiotGame",
+)
+_share_sub(
+    "        ForEachIsland([&](Island& island) {\n"
+    "            island.OnForegroundChanged(front);\n"
+    "            island.CheckBannerClick(true);\n"
+    "        });\n",
+    "        ForEachIsland([&](Island& island) {\n"
+    "            island.OnForegroundChanged(front);\n"
+    "            island.CheckShown();\n"
+    "            island.CheckBannerClick(true);\n"
+    "        });\n",
+    "IslandForegroundProc_CheckShown",
+)
+_share_sub(
+    "    if (m_visible && m_hwnd &&\n"
+    "        (g_settings.islandOverFullscreen || TimeUpOverFullscreen() ||\n"
+    "         m_fullscreenPeek) &&\n"
+    "        !m_yieldedForTrayMenu && !front.flyout) {\n",
+    "    if (m_visible && m_hwnd &&\n"
+    "        (g_settings.islandOverFullscreen || TimeUpOverFullscreen() ||\n"
+    "         m_fullscreenPeek) &&\n"
+    "        !m_yieldedForTrayMenu && !front.flyout &&\n"
+    "        !IsFullscreenGameWindow(foreground) && !IsExclusiveFullscreen()) {\n",
+    "Island_OnForegroundChanged_NoTopmostOverGame",
+)
+_share_sub(
+    "            // Shown once, still fully transparent; never hidden again.\n"
+    "            if (!m_shownOnce) {\n"
+    "                m_shownOnce = true;\n"
+    "                ShowWindow(m_hwnd, SW_SHOWNOACTIVATE);\n"
+    "            }\n"
+    "            // The notices that waited for it (see ShowToasts).\n"
+    "            if (!m_bannerWanted && !m_waitingToasts.empty()) {\n"
+    "                SetTimer(m_hwnd, kBannerNextTimerId, kBannerNextMs, nullptr);\n"
+    "            }\n"
+    "        } else {\n"
+    "            CloseAllPanels();\n"
+    "            EndTakeover();\n"
+    "        }\n"
+    "        StartAnimating();\n",
+    "            // Shown once, still fully transparent; re-shown after fullscreen hide.\n"
+    "            if (!m_shownOnce) {\n"
+    "                m_shownOnce = true;\n"
+    "                ShowWindow(m_hwnd, SW_SHOWNOACTIVATE);\n"
+    "            } else if (!m_useGpu && m_hwnd && !IsWindowVisible(m_hwnd)) {\n"
+    "                ShowWindow(m_hwnd, SW_SHOWNOACTIVATE);\n"
+    "            }\n"
+    "            // The notices that waited for it (see ShowToasts).\n"
+    "            if (!m_bannerWanted && !m_waitingToasts.empty()) {\n"
+    "                SetTimer(m_hwnd, kBannerNextTimerId, kBannerNextMs, nullptr);\n"
+    "            }\n"
+    "        } else {\n"
+    "            CloseAllPanels();\n"
+    "            EndTakeover();\n"
+    "            if (fullscreen) {\n"
+    "                m_away = true;\n"
+    "                m_appear = 0;\n"
+    "                m_appearVelocity = 0;\n"
+    "                if (m_hwnd && IsWindowVisible(m_hwnd)) {\n"
+    "                    ShowWindow(m_hwnd, SW_HIDE);\n"
+    "                    m_gpuVisible = false;\n"
+    "                }\n"
+    "                m_liquid.Hide();\n"
+    "                if (m_glassStrip && IsWindowVisible(m_glassStrip)) {\n"
+    "                    ShowWindow(m_glassStrip, SW_HIDE);\n"
+    "                }\n"
+    "                Render(true);\n"
+    "                UpdateNotchGone();\n"
+    "                return;\n"
+    "            }\n"
+    "        }\n"
+    "        StartAnimating();\n",
+    "Island_CheckShown_InstantFullscreenHide",
+)
+_share_sub(
+    "        case WM_DISPLAYCHANGE:\n            if (m_main) {\n                g_displayChanges++;\n            }\n",
+    "        case WM_DISPLAYCHANGE:\n            if (IsExclusiveFullscreen() || IsFullscreenAppOn(CurrentMonitor())) {\n                CheckShown();\n                break;\n            }\n            if (m_main) {\n                g_displayChanges++;\n            }\n",
+    "DisplayChange_ExclusiveFullscreen",
+)
 assert text.count('L"Mac Island & Dock " WH_MOD_VERSION') == 3, "version strings"
 text = text.replace('L"Mac Island & Dock " WH_MOD_VERSION', 'L"Mac Island & Dock " ISLANDSHELL_VERSION')
 text = '#include "config_share.h"' + nl + '#include "version.h"' + nl + '#include <unordered_set>' + nl + text

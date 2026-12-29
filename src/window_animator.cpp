@@ -2378,10 +2378,7 @@ bool ForceActivateWindow(HWND target) {
     const DWORD targetTid = GetWindowThreadProcessId(target, &targetPid);
     AllowSetForegroundWindow(targetPid ? targetPid : ASFW_ANY);
 
-    RECT trc{};
-    const bool isTiny = !IsZoomed(target) && GetWindowRect(target, &trc) &&
-                        (trc.right - trc.left) <= 16 && (trc.bottom - trc.top) <= 16;
-    if (IsIconic(target) || isTiny) {
+    if (IsIconic(target)) {
         ShowWindowAsync(target, SW_RESTORE);
     }
 
@@ -2397,7 +2394,9 @@ bool ForceActivateWindow(HWND target) {
         const bool attTgt = (targetTid && targetTid != curTid && targetTid != fgTid) &&
                             AttachThreadInput(curTid, targetTid, TRUE);
         BringWindowToTop(target);
-        SetWindowPos(target, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        if ((GetWindowLongPtrW(target, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) {
+            SetWindowPos(target, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        }
         SetForegroundWindow(target);
         if (attTgt) AttachThreadInput(curTid, targetTid, FALSE);
         if (attFg) AttachThreadInput(curTid, fgTid, FALSE);
@@ -2409,7 +2408,9 @@ bool ForceActivateWindow(HWND target) {
     }
 
     if (GetForegroundWindow() == target) {
-        SetWindowPos(target, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        if ((GetWindowLongPtrW(target, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) {
+            SetWindowPos(target, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        }
         return true;
     }
     return false;
