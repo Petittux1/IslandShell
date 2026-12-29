@@ -3391,7 +3391,10 @@ void StandaloneDock::ResizeWindowEnvelope() {
     if (FAILED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dpi, &dy)) || dpi == 0) {
         dpi = GetDpiForWindow(m_hwnd);
     }
+    const float oldScale = m_dpiScale;
     m_dpiScale = dpi ? dpi / 96.0f : 1.0f;
+    // Without squircles, icons are extracted at the exact pixel size: get sharp ones when it grows.
+    if (m_gfx && m_dpiScale > oldScale && !m_cfg.squircleIcons) m_gfx->iconCache.clear();
 
     const float padX = 12.0f;
     const float padY = 8.0f;
@@ -4983,6 +4986,8 @@ LRESULT CALLBACK StandaloneDock::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
         case WM_DPICHANGED:
+            // Our own SetWindowPos onto another monitor already updated m_dpiScale; only a live scale change differs.
+            if (HIWORD(wParam) / 96.0f != self->m_dpiScale) self->OnDisplayChange();
             return 0;
         case WM_APP_DOCK_VSYNC:
             self->m_framePending.store(false, std::memory_order_release);

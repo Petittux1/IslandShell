@@ -477,52 +477,36 @@ std::wstring DesktopIcons::PositionsFilePath() const {
     return dir + L"\\desktop_icons.tsv";
 }
 
+int DesktopIcons::Dpi() const {
+    return static_cast<int>(std::lround(96.0f * m_dpiScale));
+}
+
 void DesktopIcons::LoadSavedPositions() {
     m_savedPos.clear();
     std::ifstream in(PositionsFilePath().c_str(), std::ios::binary);
     if (!in) return;
-    std::string line;
-    while (std::getline(in, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        size_t t1 = line.find('\t');
-        if (t1 == std::string::npos) continue;
-        size_t t2 = line.find('\t', t1 + 1);
-        if (t2 == std::string::npos) continue;
-        try {
-            int x = std::stoi(line.substr(0, t1));
-            int y = std::stoi(line.substr(t1 + 1, t2 - t1 - 1));
-            std::string utf8Key = line.substr(t2 + 1);
-            int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8Key.data(), static_cast<int>(utf8Key.size()), nullptr, 0);
-            if (wlen > 0) {
-                std::wstring key(wlen, L'\0');
-                MultiByteToWideChar(CP_UTF8, 0, utf8Key.data(), static_cast<int>(utf8Key.size()), key.data(), wlen);
-                m_savedPos[key] = POINT{x, y};
-            }
-        } catch (...) {
-        }
+    for (const auto& [utf8Key, pos] : desktoplayout::ReadSaved(in, Dpi())) {
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8Key.data(), static_cast<int>(utf8Key.size()), nullptr, 0);
+        if (wlen <= 0) continue;
+        std::wstring key(wlen, L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, utf8Key.data(), static_cast<int>(utf8Key.size()), key.data(), wlen);
+        m_savedPos[key] = pos;
     }
 }
 
 void DesktopIcons::SavePositions() const {
     if (!m_list || m_items.empty()) return;
-    std::unordered_map<std::wstring, POINT> merged = m_savedPos;
-    for (size_t i = 0; i < m_items.size(); i++) {
-        POINT pt{};
-        if (ListView_GetItemPosition(m_list, static_cast<int>(i), &pt)) {
-            std::wstring key = m_items[i].isRecycleBin ? L"::recycle_bin::" : ToLower(m_items[i].fullPath);
-            merged[key] = pt;
-        }
-    }
-
-    std::ofstream out(PositionsFilePath().c_str(), std::ios::binary | std::ios::trunc);
-    if (!out) return;
-    for (const auto& [k, pt] : merged) {
+    desktoplayout::SavedList list;
+    for (const auto& [k, pos] : m_savedPos) {
         int ulen = WideCharToMultiByte(CP_UTF8, 0, k.data(), static_cast<int>(k.size()), nullptr, 0, nullptr, nullptr);
         if (ulen <= 0) continue;
         std::string utf8(ulen, '\0');
         WideCharToMultiByte(CP_UTF8, 0, k.data(), static_cast<int>(k.size()), utf8.data(), ulen, nullptr, nullptr);
-        out << pt.x << '\t' << pt.y << '\t' << utf8 << '\n';
+        list.emplace_back(std::move(utf8), pos);
     }
+
+    std::ofstream out(PositionsFilePath().c_str(), std::ios::binary | std::ios::trunc);
+    if (out) desktoplayout::WriteSaved(out, list);
 }
 
 void DesktopIcons::ComputeWorkMargins(int* left, int* top, int* right, int* bottom) const {
@@ -661,6 +645,7 @@ bool DesktopIcons::Attach(HWND parentWallpaperWnd, float dpiScale) {
     }
 
     Refresh();
+    SavePositions();  // a file from v4.3.6 gets its scale before it can change
     if (!m_iconsHidden) {
         ShowWindow(m_list, SW_SHOWNA);
     }
@@ -826,116 +811,26 @@ void DesktopIcons::PlaceItemsOnGrid() {
     if (!m_list || m_items.empty()) return;
     RECT rc{};
     GetClientRect(m_list, &rc);
-    int listW = std::max(m_cellW, static_cast<int>(rc.right - rc.left));
-    int listH = std::max(m_cellH, static_cast<int>(rc.bottom - rc.top));
+    const auto grid = desktoplayout::MakeGrid(rc.right - rc.left, rc.bottom - rc.top, m_cellW, m_cellH, m_dpiScale);
 
-    int padX = static_cast<int>(std::lround(6.0f * m_dpiScale));
-    int padY = static_cast<int>(std::lround(4.0f * m_dpiScale));
-    int extraRight = static_cast<int>(std::lround(8.0f * m_dpiScale));
-    int extraBottom = static_cast<int>(std::lround(16.0f * m_dpiScale));
-    int usableW = std::max(m_cellW, listW - padX - extraRight);
-    int usableH = std::max(m_cellH, listH - padY - extraBottom);
-    int maxCols = std::max(1, usableW / m_cellW);
-    int rowsPerCol = std::max(1, usableH / m_cellH);
-    int maxX = std::max(padX, listW - m_cellW - extraRight);
-    int maxY = std::max(padY, listH - m_cellH - extraBottom);
-
-    std::vector<POINT> finalPos(m_items.size(), POINT{-1, -1});
-
-    if (!m_snapToGrid) {
-        std::vector<POINT> placed;
-        placed.reserve(m_items.size());
-        for (size_t i = 0; i < m_items.size(); i++) {
-            std::wstring key = m_items[i].isRecycleBin ? L"::recycle_bin::" : ToLower(m_items[i].fullPath);
-            auto it = m_savedPos.find(key);
-            if (it != m_savedPos.end()) {
-                POINT p{std::clamp<int>(it->second.x, padX, maxX),
-                        std::clamp<int>(it->second.y, padY, maxY)};
-                finalPos[i] = p;
-                placed.push_back(p);
-            }
-        }
-
-        auto overlapsPlaced = [&](POINT cand) {
-            int minDx = (m_cellW * 7) / 10;
-            int minDy = (m_cellH * 7) / 10;
-            for (const POINT& p : placed) {
-                if (std::abs(cand.x - p.x) < minDx && std::abs(cand.y - p.y) < minDy) {
-                    return true;
-                }
-            }
-            return false;
-        };
-
-        int col = 0, row = 0;
-        for (size_t i = 0; i < m_items.size(); i++) {
-            if (finalPos[i].x >= 0) continue;
-            POINT cand = CellToPixel(col, row);
-            while (overlapsPlaced(cand)) {
-                row++;
-                if (row >= rowsPerCol) {
-                    row = 0;
-                    col++;
-                }
-                cand = CellToPixel(col, row);
-            }
-            cand.x = std::clamp<int>(cand.x, padX, maxX);
-            cand.y = std::clamp<int>(cand.y, padY, maxY);
-            finalPos[i] = cand;
-            placed.push_back(cand);
-        }
-    } else {
-        std::set<std::pair<int, int>> occupied;
-        for (size_t i = 0; i < m_items.size(); i++) {
-            std::wstring key = m_items[i].isRecycleBin ? L"::recycle_bin::" : ToLower(m_items[i].fullPath);
-            auto it = m_savedPos.find(key);
-            if (it != m_savedPos.end()) {
-                auto cell = PixelToCell(it->second, maxCols, rowsPerCol);
-                if (occupied.find(cell) == occupied.end()) {
-                    occupied.insert(cell);
-                    finalPos[i] = CellToPixel(cell.first, cell.second);
-                }
-            }
-        }
-
-        int col = 0, row = 0;
-        for (size_t i = 0; i < m_items.size(); i++) {
-            if (finalPos[i].x >= 0) continue;
-            while (occupied.find({col, row}) != occupied.end()) {
-                row++;
-                if (row >= rowsPerCol) {
-                    row = 0;
-                    col++;
-                }
-            }
-            occupied.insert({col, row});
-            POINT p = CellToPixel(col, row);
-            p.x = std::clamp<int>(p.x, padX, maxX);
-            p.y = std::clamp<int>(p.y, padY, maxY);
-            finalPos[i] = p;
-        }
+    std::vector<std::wstring> keys;
+    std::vector<desktoplayout::SavedPos> saved;
+    for (const auto& item : m_items) {
+        keys.push_back(item.isRecycleBin ? L"::recycle_bin::" : ToLower(item.fullPath));
+        auto it = m_savedPos.find(keys.back());
+        saved.push_back(it != m_savedPos.end() ? it->second : desktoplayout::SavedPos{});
     }
-
+    const std::vector<POINT> pos = desktoplayout::PlaceIcons(grid, saved, Dpi(), m_snapToGrid);
     for (size_t i = 0; i < m_items.size(); i++) {
-        ListView_SetItemPosition32(m_list, static_cast<int>(i), finalPos[i].x, finalPos[i].y);
-        std::wstring key = m_items[i].isRecycleBin ? L"::recycle_bin::" : ToLower(m_items[i].fullPath);
-        m_savedPos[key] = finalPos[i];
+        ListView_SetItemPosition32(m_list, static_cast<int>(i), pos[i].x, pos[i].y);
+        // Only a new icon is recorded: an icon moved aside here keeps the position it was given.
+        if (saved[i].dpi <= 0) m_savedPos[keys[i]] = {pos[i], Dpi(), true};
     }
     ShowScrollBar(m_list, SB_BOTH, FALSE);
 }
 
 void DesktopIcons::Refresh() {
     if (!m_list) return;
-
-    if (!m_items.empty() && ListView_GetItemCount(m_list) == static_cast<int>(m_items.size())) {
-        for (size_t i = 0; i < m_items.size(); i++) {
-            POINT pt{};
-            if (ListView_GetItemPosition(m_list, static_cast<int>(i), &pt)) {
-                std::wstring key = m_items[i].isRecycleBin ? L"::recycle_bin::" : ToLower(m_items[i].fullPath);
-                m_savedPos[key] = pt;
-            }
-        }
-    }
 
     std::vector<DesktopItem> nextItems;
     DesktopItem bin;
@@ -1630,17 +1525,16 @@ void DesktopIcons::ToggleSnapToGrid() {
     m_snapToGrid = !m_snapToGrid;
     WhShim_SetSettingInt(L"desktop.snapToGrid", m_snapToGrid ? 1 : 0);
     if (m_snapToGrid) {
-        if (m_list && !m_items.empty() &&
-            ListView_GetItemCount(m_list) == static_cast<int>(m_items.size())) {
-            for (size_t i = 0; i < m_items.size(); i++) {
-                POINT pt{};
-                if (ListView_GetItemPosition(m_list, static_cast<int>(i), &pt)) {
-                    std::wstring key = m_items[i].isRecycleBin ? L"::recycle_bin::" : ToLower(m_items[i].fullPath);
-                    m_savedPos[key] = pt;
-                }
+        PlaceItemsOnGrid();
+        // Aligned on request: keep it, except for icons whose position belongs to another scale.
+        for (size_t i = 0; m_list && i < m_items.size(); i++) {
+            POINT pt{};
+            auto it = m_savedPos.find(m_items[i].isRecycleBin ? L"::recycle_bin::" : ToLower(m_items[i].fullPath));
+            if (it != m_savedPos.end() && it->second.dpi == Dpi() &&
+                ListView_GetItemPosition(m_list, static_cast<int>(i), &pt)) {
+                it->second.pt = pt;
             }
         }
-        PlaceItemsOnGrid();
         SavePositions();
         if (m_list) {
             RedrawWindow(m_list, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
@@ -1923,7 +1817,7 @@ void DesktopIcons::ApplyInternalDrop(POINT dropPt) {
             int ny = std::clamp<int>(orig.y + dy, padY, maxY);
             ListView_SetItemPosition32(m_list, i, nx, ny);
             std::wstring key = m_items[i].isRecycleBin ? L"::recycle_bin::" : ToLower(m_items[i].fullPath);
-            m_savedPos[key] = POINT{nx, ny};
+            m_savedPos[key] = {POINT{nx, ny}, Dpi()};
         }
     } else {
         int usableW = std::max(m_cellW, listW - padX - extraRight);
@@ -1976,7 +1870,7 @@ void DesktopIcons::ApplyInternalDrop(POINT dropPt) {
             destPx.y = std::clamp<int>(destPx.y, padY, maxY);
             ListView_SetItemPosition32(m_list, i, destPx.x, destPx.y);
             std::wstring key = m_items[i].isRecycleBin ? L"::recycle_bin::" : ToLower(m_items[i].fullPath);
-            m_savedPos[key] = destPx;
+            m_savedPos[key] = {destPx, Dpi()};
         }
     }
 
@@ -2222,7 +2116,7 @@ bool DesktopIcons::HandleExternalDrop(IDataObject* dataObj, POINT dropScreenPt, 
             std::wstring destKey = ToLower(m_userDesktop + L"\\" + fname);
             int nx = std::clamp<int>(dropPt.x - m_cellW / 2 + cascade * 20, padX, maxX);
             int ny = std::clamp<int>(dropPt.y - m_cellH / 2 + cascade * 20, padY, maxY);
-            m_savedPos[destKey] = POINT{nx, ny};
+            m_savedPos[destKey] = {POINT{nx, ny}, Dpi()};
             cascade++;
         }
     }
@@ -2745,9 +2639,9 @@ bool DesktopIcons::HandleParentMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARA
                     if (MoveFileW(item.fullPath.c_str(), newPath.c_str())) {
                         std::wstring oldKey = ToLower(item.fullPath);
                         if (auto it = m_savedPos.find(oldKey); it != m_savedPos.end()) {
-                            POINT pt = it->second;
+                            const auto pos = it->second;
                             m_savedPos.erase(it);
-                            m_savedPos[ToLower(newPath)] = pt;
+                            m_savedPos[ToLower(newPath)] = pos;
                         }
                         item.fullPath = newPath;
                         item.fileName = newFile;

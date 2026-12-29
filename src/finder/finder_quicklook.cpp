@@ -415,6 +415,7 @@ bool QuickLookWindow::EnsureCreated(HWND owner) {
         WS_CHILD | WS_VSCROLL | WS_HSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL,
         0, 0, 100, 100, m_hwnd, reinterpret_cast<HMENU>(2001), hInst, nullptr);
     if (m_textEdit) {
+        SetWindowTheme(m_textEdit, L"DarkMode_Explorer", nullptr);
         RebuildMonoFont();
         SendMessageW(m_textEdit, EM_SETLIMITTEXT, 0, 0);
         SetWindowSubclass(m_textEdit, TextEditSubclassProc, 0x514C4B31, reinterpret_cast<DWORD_PTR>(this));
@@ -733,6 +734,14 @@ void QuickLookWindow::LayoutChildren() {
         int w = std::max<int>(40, (rc.right - rc.left) - x * 2);
         int h = std::max<int>(40, (rc.bottom - rc.top) - y - macui::DipToPx(kPad, m_dpiScale));
         SetWindowPos(m_textEdit, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        // Scroll bars only when the text needs them (an edit control always keeps both).
+        ShowScrollBar(m_textEdit, SB_BOTH, TRUE);
+        for (int bar : {SB_VERT, SB_HORZ}) {
+            SCROLLINFO si{sizeof(si), SIF_RANGE | SIF_PAGE};
+            if (GetScrollInfo(m_textEdit, bar, &si) && si.nMax - si.nMin < static_cast<int>(si.nPage)) {
+                ShowScrollBar(m_textEdit, bar, FALSE);
+            }
+        }
     }
 }
 
@@ -950,6 +959,11 @@ LRESULT QuickLookWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             if (m_hyperGlass.IsAttached()) m_hyperGlass.UpdateBounds();
             break;
         case WM_NCCALCSIZE:
+            return 0;
+        case WM_NCACTIVATE:
+            // -1: no classic white frame painted over the window when the focus changes.
+            return DefWindowProcW(m_hwnd, msg, wParam, static_cast<LPARAM>(-1));
+        case WM_NCPAINT:
             return 0;
         case WM_NCHITTEST: {
             POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};

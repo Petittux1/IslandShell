@@ -1,4 +1,5 @@
 #include "finder_list_view.h"
+#include "finder_layout.h"
 #include "finder_tags.h"
 #include "../mac_i18n.h"
 #include "../mac_icon_pack.h"
@@ -310,22 +311,9 @@ void FinderListView::ClampScroll(float viewW, float viewH) {
 void FinderListView::ComputeColWidths(float viewW) {
     m_lastLayoutW = viewW;
     const float avail = std::max(120.0f, viewW - kSbStripDip - 4.0f);
-    float fixedOther = 0.0f;
-    for (int c = 1; c < 4; c++) {
-        m_colWidths[c] = std::max(48.0f, m_colBaseWidths[c]);
-        fixedOther += m_colWidths[c];
-    }
-    const float minCol0 = 160.0f;
-    if (fixedOther + minCol0 > avail) {
-        float budget = std::max(120.0f, avail - minCol0);
-        float scale = budget / std::max(1.0f, fixedOther);
-        fixedOther = 0.0f;
-        for (int c = 1; c < 4; c++) {
-            m_colWidths[c] = std::max(40.0f, m_colWidths[c] * scale);
-            fixedOther += m_colWidths[c];
-        }
-    }
-    m_colWidths[0] = std::max(80.0f, avail - fixedOther);
+    // The drives' free space (3) matters more than their type (1); elsewhere the type (2) goes first.
+    finderlayout::FitColumns(avail, m_colBaseWidths, m_detailsFontDip / 12.0f,
+                             m_schema == ColSchema::ThisPc ? 1 : 2, m_colWidths);
 
     float x = 2.0f;
     for (int c = 0; c < 4; c++) {
@@ -925,6 +913,11 @@ void FinderListView::EnsureD2D() {
         if (m_fontHdr) {
             m_fontHdr->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             m_fontHdr->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            DWRITE_TRIMMING tr{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+            ComPtr<IDWriteInlineObject> ell;
+            if (SUCCEEDED(m_dw->CreateEllipsisTrimmingSign(m_fontHdr.Get(), &ell))) {
+                m_fontHdr->SetTrimming(&tr, ell.Get());
+            }
         }
         m_dw->CreateTextFormat(macui::kFontUi, nullptr, DWRITE_FONT_WEIGHT_NORMAL,
                                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
@@ -1031,9 +1024,7 @@ void FinderListView::Paint(HDC targetDc) {
     const int pxH = std::max<int>(1, rc.bottom - rc.top);
     const float viewW = macui::PxToDip(pxW, m_dpiScale);
     const float viewH = macui::PxToDip(pxH, m_dpiScale);
-    if (std::fabs(viewW - m_lastLayoutW) > 0.5f) {
-        ComputeColWidths(viewW);
-    }
+    ComputeColWidths(viewW);  // also follows the zoom and the kind of folder
     ClampScroll(viewW, viewH);
 
     HDC hdc = targetDc ? targetDc : GetDC(m_hwnd);
@@ -1293,13 +1284,14 @@ void FinderListView::Paint(HDC targetDc) {
             for (int c = 0; c < 4; c++) {
                 float cl = m_colLefts[c];
                 float cr = cl + m_colWidths[c];
+                if (cr <= cl) continue;  // dropped (narrow window)
                 if (c == m_hoverCol) {
                     br->SetColor(hdrHotCol);
                     rt->FillRectangle(D2D1::RectF(cl, 0, cr, hdrH), br.Get());
                 }
                 const bool isSorted = (c == m_sortCol);
                 float tl = cl + kPadX;
-                float tr = cr - kPadX - (isSorted && m_colRightAlign[c] ? 14.0f : 0.0f);
+                float tr = cr - kPadX - (isSorted ? 14.0f : 0.0f);
                 m_fontHdr->SetTextAlignment(m_colRightAlign[c] ? DWRITE_TEXT_ALIGNMENT_TRAILING
                                                                : DWRITE_TEXT_ALIGNMENT_LEADING);
                 br->SetColor(isSorted ? macui::D2DColor(0xF2F5FC, 0.96f) : macui::D2DColor(0xB4BCCB, 0.88f));

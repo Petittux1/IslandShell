@@ -1,4 +1,5 @@
 #include "finder_window.h"
+#include "finder_layout.h"
 #include "../mac_glass_menu.h"
 #include "../mac_i18n.h"
 #include "../shell_context_actions.h"
@@ -1171,13 +1172,15 @@ void MacFinderWindow::ComputeGeometry(float winW, float winH) {
     const float tabsRightMax = std::max(tabsLeft + 80.0f, m_themeBtnRect.left - 8.0f - newTabW - wsBtnW - wsGap - 4.0f);
     const int nTabs = static_cast<int>(pane.tabs.size());
     float availW = tabsRightMax - tabsLeft;
-    float tabW = nTabs > 0 ? std::clamp((availW - (nTabs - 1) * 6.0f) / nTabs, 56.0f, 180.0f) : 140.0f;
+    float tabW = nTabs > 0 ? std::clamp((availW - (nTabs - 1) * 6.0f) / nTabs, 24.0f, 180.0f) : 140.0f;
 
     float curX = tabsLeft;
     auto& mutTabs = const_cast<std::vector<FinderTab>&>(pane.tabs);
     for (int i = 0; i < nTabs; i++) {
         mutTabs[i].tabRect = D2D1::RectF(curX, 6.0f, curX + tabW, 34.0f);
-        mutTabs[i].closeRect = D2D1::RectF(curX + tabW - 23.0f, 11.0f, curX + tabW - 5.0f, 29.0f);
+        // Many tabs: no close button on a tab too narrow to be clicked beside it.
+        mutTabs[i].closeRect = tabW < 56.0f ? D2D1::RectF(0, 0, 0, 0)
+                                            : D2D1::RectF(curX + tabW - 23.0f, 11.0f, curX + tabW - 5.0f, 29.0f);
         curX += tabW + 6.0f;
     }
     float newTabX = std::min(curX + 2.0f, m_themeBtnRect.left - 8.0f - newTabW - wsBtnW - wsGap);
@@ -1197,33 +1200,22 @@ void MacFinderWindow::ComputeGeometry(float winW, float winH) {
     m_fwdRect = D2D1::RectF(x + 28.0f, tbTop, x + 56.0f, tbBot);
     x += 62.0f;
     m_upRect = D2D1::RectF(x, tbTop, x + 28.0f, tbBot); x += 32.0f;
-    m_refreshRect = D2D1::RectF(x, tbTop, x + 28.0f, tbBot); x += 36.0f;
 
-    const float searchW = std::clamp(winW - kSidebarW - kFrameInset - 560.0f, 112.0f, 176.0f);
-    const float btnSq = 28.0f;
-    const float viewPillW = 88.0f;
-    float rightEdge = winW - kFrameInset - kCardRadius;
-
-    m_searchRect = D2D1::RectF(rightEdge - searchW, tbTop, rightEdge, tbBot);
+    const finderlayout::Toolbar tb = finderlayout::FitToolbar(x, winW - kFrameInset - kCardRadius);
+    auto tbRect = [&](finderlayout::Span s) {
+        return s.right > s.left ? D2D1::RectF(s.left, tbTop, s.right, tbBot) : D2D1::RectF(0, 0, 0, 0);
+    };
+    m_refreshRect = tbRect(tb.refresh);
+    m_searchRect = tbRect(tb.search);
     m_filterBtnRect = D2D1::RectF(m_searchRect.right - 24.0f, tbTop + 2.0f, m_searchRect.right - 2.0f, tbBot - 2.0f);
-    rightEdge -= (searchW + 8.0f);
-
-    m_previewBtnRect = D2D1::RectF(rightEdge - btnSq, tbTop, rightEdge, tbBot);
-    rightEdge -= (btnSq + 6.0f);
-
-    m_dualPaneBtnRect = D2D1::RectF(rightEdge - btnSq, tbTop, rightEdge, tbBot);
-    rightEdge -= (btnSq + 6.0f);
-
-    m_hiddenRect = D2D1::RectF(rightEdge - btnSq, tbTop, rightEdge, tbBot);
-    rightEdge -= (btnSq + 6.0f);
-
-    float third = viewPillW / 3.0f;
-    m_viewDetailsRect = D2D1::RectF(rightEdge - viewPillW, tbTop, rightEdge - viewPillW + third, tbBot);
-    m_viewGridRect = D2D1::RectF(rightEdge - viewPillW + third, tbTop, rightEdge - third, tbBot);
-    m_viewPhotosRect = D2D1::RectF(rightEdge - third, tbTop, rightEdge, tbBot);
-    rightEdge -= (viewPillW + 10.0f);
-
-    m_pathBarRect = D2D1::RectF(x, tbTop, std::max(x + 80.0f, rightEdge), tbBot);
+    m_previewBtnRect = tbRect(tb.preview);
+    m_dualPaneBtnRect = tbRect(tb.dual);
+    m_hiddenRect = tbRect(tb.hidden);
+    const float third = (tb.view.right - tb.view.left) / 3.0f;
+    m_viewDetailsRect = D2D1::RectF(tb.view.left, tbTop, tb.view.left + third, tbBot);
+    m_viewGridRect = D2D1::RectF(tb.view.left + third, tbTop, tb.view.right - third, tbBot);
+    m_viewPhotosRect = D2D1::RectF(tb.view.right - third, tbTop, tb.view.right, tbBot);
+    m_pathBarRect = tbRect(tb.path);
 
     m_breadcrumbs.clear();
     if (const auto* tab = ActiveTab()) {
@@ -1280,7 +1272,8 @@ void MacFinderWindow::ComputeGeometry(float winW, float winH) {
                 if (SUCCEEDED(m_dwFactory->CreateTextLayout(
                         m_breadcrumbs[i].label.c_str(),
                         static_cast<UINT32>(m_breadcrumbs[i].label.size()),
-                        m_fontUi12.Get(), 400.0f, 24.0f, &tl)) && tl) {
+                        (i + 1 == m_breadcrumbs.size() && m_fontUi12Semi ? m_fontUi12Semi : m_fontUi12).Get(),
+                        400.0f, 24.0f, &tl)) && tl) {
                     DWRITE_TEXT_METRICS tm{};
                     tl->GetMetrics(&tm);
                     segWidths[i] = tm.widthIncludingTrailingWhitespace + 12.0f;
@@ -1291,7 +1284,7 @@ void MacFinderWindow::ComputeGeometry(float winW, float winH) {
             size_t startIdx = 0;
             float totalW = 0.0f;
             for (float w : segWidths) totalW += w + 10.0f;
-            while (totalW > (maxRight - bx) && startIdx + 2 < m_breadcrumbs.size()) {
+            while (totalW > (maxRight - bx) && startIdx + 1 < m_breadcrumbs.size()) {
                 totalW -= (segWidths[startIdx] + 10.0f);
                 startIdx++;
             }
@@ -1300,8 +1293,8 @@ void MacFinderWindow::ComputeGeometry(float winW, float winH) {
                 segWidths.erase(segWidths.begin(), segWidths.begin() + startIdx);
             }
             for (size_t i = 0; i < m_breadcrumbs.size(); i++) {
-                float w = segWidths[i];
-                if (bx + w > maxRight) break;
+                float w = std::min(segWidths[i], maxRight - bx);
+                if (w < 24.0f) break;
                 m_breadcrumbs[i].rect = D2D1::RectF(bx, tbTop + 3.0f, bx + w, tbBot - 3.0f);
                 bx += w + 10.0f;
             }
@@ -1396,6 +1389,11 @@ void MacFinderWindow::EnsureD2D() {
         if (m_fontUi11) {
             m_fontUi11->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             m_fontUi11->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+            ComPtr<IDWriteInlineObject> ell;
+            if (SUCCEEDED(m_dwFactory->CreateEllipsisTrimmingSign(m_fontUi11.Get(), &ell))) {
+                m_fontUi11->SetTrimming(&trim, ell.Get());
+            }
         }
         m_dwFactory->CreateTextFormat(macui::kFontIcon, nullptr, DWRITE_FONT_WEIGHT_NORMAL,
                                       DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
@@ -1537,13 +1535,13 @@ void MacFinderWindow::RenderChrome(HDC targetDc) {
         }
 
         brush->SetColor(isActiveTab ? macui::kTextPrimaryD2D() : macui::kTextSecondaryD2D());
-        float titleRight = (pane.tabs.size() > 1) ? (t.closeRect.left - 4.0f) : (t.tabRect.right - 10.0f);
+        float titleRight = (pane.tabs.size() > 1 && t.closeRect.right > 0.0f) ? (t.closeRect.left - 4.0f) : (t.tabRect.right - 6.0f);
         D2D1_RECT_F titleRect = D2D1::RectF(t.tabRect.left + 12.0f, t.tabRect.top,
                                             std::max(t.tabRect.left + 20.0f, titleRight), t.tabRect.bottom);
         rt->DrawTextW(t.title.c_str(), static_cast<UINT32>(t.title.size()),
                       isActiveTab ? m_fontUi12Semi.Get() : m_fontUi12.Get(), titleRect, brush.Get());
 
-        if (pane.tabs.size() > 1 && (isActiveTab || isHovered)) {
+        if (pane.tabs.size() > 1 && t.closeRect.right > 0.0f && (isActiveTab || isHovered)) {
             const bool closeHover = (m_hoverHit.kind == ChromeHitKind::TabClose && m_hoverHit.index == i);
             if (closeHover) {
                 brush->SetColor(macui::D2DColor(0xFFFFFF, 0.14f));
@@ -1599,6 +1597,7 @@ void MacFinderWindow::RenderChrome(HDC targetDc) {
 
     macui::DrawLiquidGlassPill(rt, brush.Get(), m_navGroupRect, 7.0f, false, false);
     auto drawNavGlyph = [&](const D2D1_RECT_F& r, WCHAR glyph, bool enabled, ChromeHitKind hk, bool standalone) {
+        if (r.right <= r.left) return;  // no room (narrow window)
         if (enabled && m_hoverHit.kind == hk) {
             if (standalone) macui::DrawLiquidGlassPill(rt, brush.Get(), r, 7.0f, false, true);
             else {
@@ -1677,24 +1676,16 @@ void MacFinderWindow::RenderChrome(HDC targetDc) {
     // Hidden, Dual-Pane (F3), and Preview toggle pills
     {
         bool showHid = tab && tab->showHidden;
-        macui::DrawLiquidGlassPill(rt, brush.Get(), m_hiddenRect, 7.0f, showHid,
-                                   m_hoverHit.kind == ChromeHitKind::ToggleHidden, effAccentRgb);
-        brush->SetColor(showHid ? accentD2D : macui::kTextSecondaryD2D());
-        WCHAR eyeGlyph = showHid ? L'\uE7B3' : L'\uED1A';
-        rt->DrawTextW(&eyeGlyph, 1, m_fontGlyph14.Get(), m_hiddenRect, brush.Get());
-
-        macui::DrawLiquidGlassPill(rt, brush.Get(), m_dualPaneBtnRect, 7.0f, m_dualPane,
-                                   m_hoverHit.kind == ChromeHitKind::ToggleDualPane, effAccentRgb);
-        brush->SetColor(m_dualPane ? accentD2D : macui::kTextSecondaryD2D());
-        WCHAR splitGlyph = L'\uE8A9';
-        rt->DrawTextW(&splitGlyph, 1, m_fontGlyph14.Get(), m_dualPaneBtnRect, brush.Get());
-
         bool pvOpen = IsPreviewPaneVisible();
-        macui::DrawLiquidGlassPill(rt, brush.Get(), m_previewBtnRect, 7.0f, pvOpen,
-                                   m_hoverHit.kind == ChromeHitKind::TogglePreview, effAccentRgb);
-        brush->SetColor(pvOpen ? accentD2D : macui::kTextSecondaryD2D());
-        WCHAR pvGlyph = L'\uE8A0';
-        rt->DrawTextW(&pvGlyph, 1, m_fontGlyph14.Get(), m_previewBtnRect, brush.Get());
+        auto drawToggle = [&](const D2D1_RECT_F& r, WCHAR glyph, bool on, ChromeHitKind hk) {
+            if (r.right <= r.left) return;  // no room (narrow window)
+            macui::DrawLiquidGlassPill(rt, brush.Get(), r, 7.0f, on, m_hoverHit.kind == hk, effAccentRgb);
+            brush->SetColor(on ? accentD2D : macui::kTextSecondaryD2D());
+            rt->DrawTextW(&glyph, 1, m_fontGlyph14.Get(), r, brush.Get());
+        };
+        drawToggle(m_hiddenRect, showHid ? L'\uE7B3' : L'\uED1A', showHid, ChromeHitKind::ToggleHidden);
+        drawToggle(m_dualPaneBtnRect, L'\uE8A9', m_dualPane, ChromeHitKind::ToggleDualPane);
+        drawToggle(m_previewBtnRect, L'\uE8A0', pvOpen, ChromeHitKind::TogglePreview);
     }
 
     // Search box (matches m_editBgBrush pixel-for-pixel)
@@ -5121,6 +5112,9 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             break;
         }
+        case WM_GETMINMAXINFO:
+            macui::ApplyMinTrackDip(m_hwnd, lParam, finderlayout::kMinWindowW, finderlayout::kMinWindowH);
+            return 0;
         case WM_DPICHANGED: {
             m_dpiScale = static_cast<float>(HIWORD(wParam)) / 96.0f;
             DiscardD2D();

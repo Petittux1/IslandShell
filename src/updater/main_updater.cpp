@@ -525,6 +525,15 @@ private:
             }
             case WM_ERASEBKGND:
                 return 1;
+            case WM_DPICHANGED: {
+                self->m_dpiScale = HIWORD(wp) / 96.0f;
+                const auto* prc = reinterpret_cast<const RECT*>(lp);
+                SetWindowPos(hwnd, nullptr, prc->left, prc->top,
+                             prc->right - prc->left, prc->bottom - prc->top,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+                self->Render();
+                return 0;
+            }
             case WM_APP_CHECK_DONE: {
                 if (self->m_worker.joinable()) self->m_worker.join();
                 std::lock_guard<std::mutex> lock(self->m_mu);

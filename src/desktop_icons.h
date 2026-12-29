@@ -1,5 +1,7 @@
 #pragma once
 
+#include "desktop_icon_layout.h"
+
 #include <windows.h>
 #include <commctrl.h>
 #include <atomic>
@@ -49,6 +51,7 @@ class DesktopIcons {
     void ComputeWorkMargins(int* left, int* top, int* right, int* bottom) const;
     std::pair<int, int> PixelToCell(POINT pt, int maxCols, int maxRows) const;
     POINT CellToPixel(int col, int row) const;
+    int Dpi() const;
     void PlaceItemsOnGrid();
     void LoadSavedPositions();
     void SavePositions() const;
@@ -99,7 +102,7 @@ class DesktopIcons {
     bool m_snapToGrid = false;
 
     std::vector<DesktopItem> m_items;
-    std::unordered_map<std::wstring, POINT> m_savedPos;
+    std::unordered_map<std::wstring, desktoplayout::SavedPos> m_savedPos;
     std::wstring m_userDesktop;
     std::wstring m_publicDesktop;
 

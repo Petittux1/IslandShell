@@ -4,6 +4,7 @@
 
 #include <shlobj.h>
 #include <wincodec.h>
+#include <shellscalingapi.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -188,8 +189,10 @@ bool MacTerminalWindow::Create(const std::wstring& initialCwd, ShellKind initial
     HMONITOR mon = MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{sizeof(mi)};
     GetMonitorInfoW(mon, &mi);
-    int w = std::min<int>(mi.rcWork.right - mi.rcWork.left - 80, 960);
-    int h = std::min<int>(mi.rcWork.bottom - mi.rcWork.top - 80, 620);
+    UINT dpi = 96, dpiY = 96;
+    if (FAILED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dpi, &dpiY)) || dpi == 0) dpi = 96;
+    int w = std::min<int>(mi.rcWork.right - mi.rcWork.left - 80, macui::DipToPx(960.0f, dpi / 96.0f));
+    int h = std::min<int>(mi.rcWork.bottom - mi.rcWork.top - 80, macui::DipToPx(620.0f, dpi / 96.0f));
     int x = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - w) / 2;
     int y = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - h) / 2;
 
@@ -312,11 +315,12 @@ void MacTerminalWindow::ComputeLayout(float winW, float winH) {
     m_gearRect = D2D1::RectF(winW - 38.0f, 7.0f, winW - 10.0f, 33.0f);
     const float maxR = m_gearRect.left - 34.0f;
     const int n = static_cast<int>(m_tabs.size());
-    float tw = n > 0 ? std::clamp((maxR - tabsL - (n - 1) * 6.0f) / n, 60.0f, 180.0f) : 140.0f;
+    float tw = n > 0 ? std::clamp((maxR - tabsL - (n - 1) * 6.0f) / n, 24.0f, 180.0f) : 140.0f;
     float x = tabsL;
     for (int i = 0; i < n; i++) {
         m_tabs[i].tabRect = D2D1::RectF(x, 6.0f, x + tw, 34.0f);
-        m_tabs[i].closeRect = D2D1::RectF(x + tw - 22.0f, 10.0f, x + tw - 4.0f, 30.0f);
+        // Many tabs: no close button on a tab too narrow to be clicked beside it.
+        m_tabs[i].closeRect = tw < 60.0f ? D2D1::RectF(0, 0, 0, 0) : D2D1::RectF(x + tw - 22.0f, 10.0f, x + tw - 4.0f, 30.0f);
         x += tw + 6.0f;
     }
     m_newTabRect = D2D1::RectF(std::min(x + 2.0f, m_gearRect.left - 30.0f), 8.0f, std::min(x + 26.0f, m_gearRect.left - 6.0f), 32.0f);
@@ -649,15 +653,17 @@ void MacTerminalWindow::Render(HDC targetDc) {
         // Tabs
         for (size_t i = 0; i < m_tabs.size(); i++) {
             const bool act = (static_cast<int>(i) == m_activeTab);
+            const bool hasClose = m_tabs[i].closeRect.right > 0.0f;
             const bool hov = (m_hoverKind == 6 || m_hoverKind == 7) && m_hoverIdx == static_cast<int>(i);
             macui::DrawLiquidGlassPill(rt, br.Get(), m_tabs[i].tabRect, 7.0f, act, hov, effAccent);
             br->SetColor(act ? macui::kTextPrimaryD2D() : macui::kTextSecondaryD2D());
             rt->DrawTextW(m_tabs[i].title.c_str(), static_cast<UINT32>(m_tabs[i].title.size()),
                           m_fontUi.Get(),
-                          D2D1::RectF(m_tabs[i].tabRect.left + 10.0f, m_tabs[i].tabRect.top,
-                                      m_tabs[i].closeRect.left - 2.0f, m_tabs[i].tabRect.bottom),
+                          D2D1::RectF(m_tabs[i].tabRect.left + (hasClose ? 10.0f : 6.0f), m_tabs[i].tabRect.top,
+                                      hasClose ? m_tabs[i].closeRect.left - 2.0f : m_tabs[i].tabRect.right - 2.0f,
+                                      m_tabs[i].tabRect.bottom),
                           br.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            if (act || hov) {
+            if (hasClose && (act || hov)) {
                 br->SetColor(macui::kTextMutedD2D());
                 rt->DrawTextW(L"\u00d7", 1, m_fontUi.Get(), m_tabs[i].closeRect, br.Get());
             }
@@ -837,6 +843,12 @@ LRESULT MacTerminalWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_NCLBUTTONDBLCLK:
             if (wp == HTCAPTION) { ShowWindow(m_hwnd, IsZoomed(m_hwnd) ? SW_RESTORE : SW_MAXIMIZE); return 0; }
             break;
+        case WM_NCACTIVATE:
+            if (IsIconic(m_hwnd)) break;
+            // -1: no classic white frame painted over the window when the focus changes.
+            return DefWindowProcW(m_hwnd, msg, wp, static_cast<LPARAM>(-1));
+        case WM_NCPAINT:
+            return 0;
         case WM_ACTIVATE:
             m_active = (LOWORD(wp) != WA_INACTIVE);
             if (m_active) {
@@ -866,6 +878,9 @@ LRESULT MacTerminalWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
             }
             break;
         }
+        case WM_GETMINMAXINFO:
+            macui::ApplyMinTrackDip(m_hwnd, lp, 420.0f, 240.0f);
+            return 0;
         case WM_DPICHANGED: {
             m_dpiScale = static_cast<float>(HIWORD(wp)) / 96.0f;
             const auto* prc = reinterpret_cast<const RECT*>(lp);

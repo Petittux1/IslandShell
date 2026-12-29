@@ -582,6 +582,9 @@ void MacMonitorWindow::EnsureD2D() {
             if (dst) {
                 dst->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                 dst->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+                ComPtr<IDWriteInlineObject> ell;
+                if (SUCCEEDED(m_dwFactory->CreateEllipsisTrimmingSign(dst.Get(), &ell))) dst->SetTrimming(&trim, ell.Get());
             }
         };
         mkFmt(11.0f, DWRITE_FONT_WEIGHT_NORMAL, macui::kFontUi, m_fontUi11);
@@ -1073,7 +1076,9 @@ void MacMonitorWindow::RenderPerformanceView(float winW, float winH, ID2D1SolidC
                 sink->EndFigure(D2D1_FIGURE_END_OPEN);
                 sink->Close();
                 brush->SetColor(accent);
+                m_rt->PushAxisAlignedClip(spR, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);  // miter joins overshoot on spikes
                 m_rt->DrawGeometry(geo.Get(), brush, 1.5f);
+                m_rt->PopAxisAlignedClip();
             }
         }
 
@@ -1893,6 +1898,9 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             break;
         }
+        case WM_GETMINMAXINFO:
+            macui::ApplyMinTrackDip(m_hwnd, lParam, 640.0f, 560.0f);
+            return 0;
         case WM_DPICHANGED: {
             m_dpiScale = static_cast<float>(HIWORD(wParam)) / 96.0f;
             DiscardD2D();

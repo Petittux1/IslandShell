@@ -801,6 +801,11 @@ LRESULT CALLBACK ThemePickerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
     switch (msg) {
         case WM_NCCALCSIZE:
             return 0;
+        case WM_NCACTIVATE:
+            // -1: no classic white frame painted over the window when the focus changes.
+            return DefWindowProcW(hwnd, msg, wParam, static_cast<LPARAM>(-1));
+        case WM_NCPAINT:
+            return 0;
         case WM_NCHITTEST: {
             POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             ScreenToClient(hwnd, &pt);

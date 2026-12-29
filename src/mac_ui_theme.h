@@ -368,6 +368,18 @@ inline float GetWindowDpiScale(HWND hwnd) {
     return static_cast<float>(dpi) / 96.0f;
 }
 
+// WM_GETMINMAXINFO: smallest window size in DIPs, never larger than the monitor's work area.
+inline void ApplyMinTrackDip(HWND hwnd, LPARAM lp, float minW, float minH) {
+    auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
+    const float scale = GetWindowDpiScale(hwnd);
+    mmi->ptMinTrackSize = {std::lround(minW * scale), std::lround(minH * scale)};
+    MONITORINFO mi{sizeof(mi)};
+    if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+        mmi->ptMinTrackSize.x = std::min(mmi->ptMinTrackSize.x, mi.rcWork.right - mi.rcWork.left);
+        mmi->ptMinTrackSize.y = std::min(mmi->ptMinTrackSize.y, mi.rcWork.bottom - mi.rcWork.top);
+    }
+}
+
 inline UINT GetMonitorRefreshHz(HWND hwnd) {
     HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
     MONITORINFOEXW mi{};

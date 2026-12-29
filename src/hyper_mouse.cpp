@@ -340,6 +340,7 @@ struct HmState {
         // Pause over exclusive & borderless fullscreen games (checked immediately on wake or every 350 ms)
         if (prevFrameSec == 0.0 || nowSec - lastFsCheckSec >= 0.35) {
             lastFsCheckSec = nowSec;
+            cachedMon = nullptr;  // re-read the DPI: scaling can change on the same monitor
             pausedFullscreen = IsFullscreenGameActive();
         }
         if (pausedFullscreen) {

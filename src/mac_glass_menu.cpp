@@ -500,6 +500,11 @@ LRESULT CALLBACK GlassMenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
     switch (msg) {
         case WM_NCCALCSIZE:
             return 0;
+        case WM_NCACTIVATE:
+            // -1: no classic white frame painted over the window when the focus changes.
+            return DefWindowProcW(hwnd, msg, wParam, static_cast<LPARAM>(-1));
+        case WM_NCPAINT:
+            return 0;
 
         case WM_NCHITTEST:
             return HTCLIENT;
