@@ -19,13 +19,15 @@ import re
 import shutil
 import subprocess
 import tempfile
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO_GH = "Petittux1/IslandShell"
-GITCODE_RAW_BASE = "https://raw.gitcode.com/Petittux/IslandShell/raw/releases"
+GITCODE_API_MANIFEST = "https://api.gitcode.com/api/v5/repos/Petittux/IslandShell/contents/latest.json?ref=releases"
+GITCODE_BLOB_BASE = "https://raw.gitcode.com/Petittux/IslandShell/blobs"
 
 BINARIES = [
     "MacIslandDock.exe",
@@ -62,6 +64,11 @@ def sha256_upper(path: Path) -> str:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest().upper()
+
+
+def git_blob_sha1(path: Path) -> str:
+    raw = path.read_bytes()
+    return hashlib.sha1(f"blob {len(raw)}\0".encode("ascii") + raw).hexdigest()
 
 
 def get_github_token() -> str:
@@ -134,26 +141,50 @@ def build_zip_and_sha(version: str, out_dir: Path) -> tuple[Path, Path, str, int
 def publish_github(version: str, title: str, notes: str, zip_path: Path, sha_path: Path) -> None:
     token = get_github_token()
     tag = f"v{version}"
-    req = urllib.request.Request(
-        f"https://api.github.com/repos/{REPO_GH}/releases",
-        data=json.dumps({
-            "tag_name": tag,
-            "name": title,
-            "body": notes,
-            "draft": False,
-            "prerelease": False,
-        }).encode("utf-8"),
-        method="POST",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "IslandShell-Release-Publisher",
-            "Content-Type": "application/json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        rel = json.loads(resp.read().decode("utf-8"))
+    base_headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "IslandShell-Release-Publisher",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    rel = None
+    try:
+        greq = urllib.request.Request(
+            f"https://api.github.com/repos/{REPO_GH}/releases/tags/{tag}",
+            method="GET",
+            headers=base_headers,
+        )
+        with urllib.request.urlopen(greq, timeout=30) as resp:
+            rel = json.loads(resp.read().decode("utf-8"))
+        # Delete matching existing assets so re-publishing updates cleanly.
+        target_names = {zip_path.name, sha_path.name}
+        for asset in rel.get("assets", []):
+            if asset.get("name") in target_names and asset.get("id"):
+                dreq = urllib.request.Request(
+                    f"https://api.github.com/repos/{REPO_GH}/releases/assets/{asset['id']}",
+                    method="DELETE",
+                    headers=base_headers,
+                )
+                with urllib.request.urlopen(dreq, timeout=30):
+                    pass
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+    if rel is None:
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{REPO_GH}/releases",
+            data=json.dumps({
+                "tag_name": tag,
+                "name": title,
+                "body": notes,
+                "draft": False,
+                "prerelease": False,
+            }).encode("utf-8"),
+            method="POST",
+            headers={**base_headers, "Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            rel = json.loads(resp.read().decode("utf-8"))
     upload_base = rel["upload_url"].split("{", 1)[0]
     for fp, ctype in [(zip_path, "application/zip"), (sha_path, "text/plain; charset=utf-8")]:
         raw = fp.read_bytes()
@@ -162,9 +193,7 @@ def publish_github(version: str, title: str, notes: str, zip_path: Path, sha_pat
             data=raw,
             method="POST",
             headers={
-                "Authorization": f"Bearer {token}",
-                "Accept": "application/vnd.github+json",
-                "User-Agent": "IslandShell-Release-Publisher",
+                **base_headers,
                 "Content-Type": ctype,
                 "Content-Length": str(len(raw)),
             },
@@ -182,6 +211,7 @@ def publish_gitcode_branch(version: str, title: str, notes: str, zip_path: Path,
             "  git remote add gitcode https://gitcode.com/Petittux/IslandShell.git"
         )
     remote_url = remote_check.stdout.strip()
+    zip_blob_sha = git_blob_sha1(zip_path)
     mirror_dir = Path(tempfile.mkdtemp(prefix="islandshell_gitcode_rel_"))
     try:
         shutil.copy2(zip_path, mirror_dir / "IslandShell-latest-win64.zip")
@@ -190,7 +220,7 @@ def publish_gitcode_branch(version: str, title: str, notes: str, zip_path: Path,
             "version": version,
             "name": title,
             "notes": notes,
-            "zip_url": f"{GITCODE_RAW_BASE}/IslandShell-latest-win64.zip",
+            "zip_url": f"{GITCODE_BLOB_BASE}/{zip_blob_sha}/IslandShell-latest-win64.zip",
             "zip_size": zip_size,
             "sha256": zip_sha,
         }
@@ -201,7 +231,7 @@ def publish_gitcode_branch(version: str, title: str, notes: str, zip_path: Path,
         subprocess.run(["git", "add", "latest.json", "IslandShell-latest-win64.zip"], cwd=mirror_dir, check=True)
         subprocess.run(["git", "-c", f"user.name={git_name}", "-c", f"user.email={git_email}", "commit", "-m", f"release: v{version}"], cwd=mirror_dir, check=True)
         subprocess.run(["git", "push", "--force", remote_url, "releases:releases"], cwd=mirror_dir, check=True)
-        print(f"Published GitCode mirror branch: {GITCODE_RAW_BASE}/latest.json")
+        print(f"Published GitCode mirror branch: {GITCODE_API_MANIFEST}")
     finally:
         shutil.rmtree(mirror_dir, ignore_errors=True)
 

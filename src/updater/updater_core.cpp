@@ -30,8 +30,35 @@ namespace macupdater {
 namespace {
 
 constexpr PCWSTR kGitHubLatestUrl = L"https://api.github.com/repos/Petittux1/IslandShell/releases/latest";
-constexpr PCWSTR kGitCodeLatestJsonUrl = L"https://raw.gitcode.com/Petittux/IslandShell/raw/releases/latest.json";
-constexpr PCWSTR kGitCodeDefaultZipUrl = L"https://raw.gitcode.com/Petittux/IslandShell/raw/releases/IslandShell-latest-win64.zip";
+constexpr PCWSTR kGitCodeLatestJsonUrl = L"https://api.gitcode.com/api/v5/repos/Petittux/IslandShell/contents/latest.json?ref=releases";
+
+std::string Base64Decode(const std::string& in) {
+    auto val = [](unsigned char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        return -1;
+    };
+    std::string out;
+    out.reserve((in.size() * 3) / 4);
+    int acc = 0;
+    int bits = -8;
+    for (unsigned char c : in) {
+        if (c == '=' || c == '\0') break;
+        if (c == '\r' || c == '\n' || c == ' ' || c == '\t') continue;
+        int d = val(c);
+        if (d < 0) return "";
+        acc = (acc << 6) | d;
+        bits += 6;
+        if (bits >= 0) {
+            out.push_back(static_cast<char>((acc >> bits) & 0xFF));
+            bits -= 8;
+        }
+    }
+    return out;
+}
 
 std::wstring Utf8ToWide(const std::string& s) {
     if (s.empty()) return L"";
@@ -578,29 +605,56 @@ ReleaseInfo FetchGitCodeRelease(int connectTimeoutMs) {
         return info;
     }
 
-    JsonVal root{};
+    JsonVal outer{};
     JsonParser parser(body);
-    if (!parser.Parse(root) || root.kind != JsonVal::Kind::Object) {
+    if (!parser.Parse(outer) || outer.kind != JsonVal::Kind::Object) {
         info.error = L"GitCode: invalid JSON";
         return info;
     }
 
-    std::string tag = root.Str("tag");
-    if (tag.empty()) tag = root.Str("tag_name");
-    std::string ver = root.Str("version");
+    JsonVal manifest{};
+    const JsonVal* root = &outer;
+    if (outer.Str("encoding") == "base64" && !outer.Str("content").empty()) {
+        std::string decoded = Base64Decode(outer.Str("content"));
+        JsonParser mparser(decoded);
+        if (!decoded.empty() && mparser.Parse(manifest) && manifest.kind == JsonVal::Kind::Object) {
+            root = &manifest;
+        } else {
+            const std::string dlUrl = outer.Str("download_url");
+            std::string rawManifest;
+            DWORD mStatus = 0;
+            std::wstring mErr;
+            if (!dlUrl.empty() &&
+                HttpGetString(Utf8ToWide(dlUrl), L"application/json, application/octet-stream, */*",
+                              connectTimeoutMs, 8000, rawManifest, mStatus, mErr) &&
+                mStatus == 200) {
+                JsonParser dlParser(rawManifest);
+                if (dlParser.Parse(manifest) && manifest.kind == JsonVal::Kind::Object) {
+                    root = &manifest;
+                }
+            }
+        }
+    } else if (!outer.Get("tag") && !outer.Get("version")) {
+        info.error = L"GitCode: invalid manifest response";
+        return info;
+    }
+
+    std::string tag = root->Str("tag");
+    if (tag.empty()) tag = root->Str("tag_name");
+    std::string ver = root->Str("version");
     if (ver.empty()) ver = tag;
     info.tag = Utf8ToWide(tag.empty() ? ("v" + ver) : tag);
     info.version = NormalizeVersionStr(Utf8ToWide(ver));
-    info.title = Utf8ToWide(root.Str("name"));
-    std::string notes = root.Str("notes");
-    if (notes.empty()) notes = root.Str("body");
+    info.title = Utf8ToWide(root->Str("name"));
+    std::string notes = root->Str("notes");
+    if (notes.empty()) notes = root->Str("body");
     info.notes = Utf8ToWide(notes);
-    info.zipSize = root.U64("zip_size");
+    info.zipSize = root->U64("zip_size");
 
-    std::string zipUrl = root.Str("zip_url");
-    info.zipUrl = zipUrl.empty() ? std::wstring(kGitCodeDefaultZipUrl) : Utf8ToWide(zipUrl);
+    std::string zipUrl = root->Str("zip_url");
+    info.zipUrl = Utf8ToWide(zipUrl);
 
-    std::string sha = root.Str("sha256");
+    std::string sha = root->Str("sha256");
     for (auto& ch : sha) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
     if (sha.size() == 64) {
         info.expectedSha256 = Utf8ToWide(sha);
