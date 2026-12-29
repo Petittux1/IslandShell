@@ -206,3 +206,4 @@ class WindowAnimator {
 };
 
 WindowAnimator& GlobalWindowAnimator();
+bool ForceActivateWindow(HWND target);

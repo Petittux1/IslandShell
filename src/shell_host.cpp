@@ -220,6 +220,7 @@ void KeepDialogInsideMonitor(HWND hWnd) {
     if (GetAncestor(hWnd, GA_ROOT) != hWnd) return;
     LONG_PTR ex = GetWindowLongPtrW(hWnd, GWL_EXSTYLE);
     if (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) return;
+    if ((GetWindowLongPtrW(hWnd, GWL_STYLE) & WS_CAPTION) != WS_CAPTION) return;
 
     WCHAR cls[64]{};
     GetClassNameW(hWnd, cls, ARRAYSIZE(cls));

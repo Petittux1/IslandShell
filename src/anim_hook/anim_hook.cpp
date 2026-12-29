@@ -159,6 +159,7 @@ bool IsExcludedClass(HWND hwnd) {
         L"MacFinder_QuickLook",
         L"MacFinder_NewShortcutDlg",
         L"MacFinder_BulkRenameDlg",
+        L"RiotWindowClass",
     };
     for (PCWSTR b : kBlocked) {
         if (_wcsicmp(cls, b) == 0) return true;

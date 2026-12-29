@@ -886,6 +886,7 @@ bool IsExcludedWindowClass(HWND hWnd) {
         L"MacFinder_QuickLook",
         L"MacFinder_NewShortcutDlg",
         L"MacFinder_BulkRenameDlg",
+        L"RiotWindowClass",
     };
     for (PCWSTR b : kBlocked) {
         if (_wcsicmp(cls, b) == 0) return true;
@@ -2022,6 +2023,7 @@ bool WindowAnimator::IsEligibleWindow(HWND hWnd, bool allowIconic) const {
     const LONG_PTR exStyle = GetWindowLongPtrW(hWnd, GWL_EXSTYLE);
     if (style & WS_CHILD) return false;
     if (exStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) return false;
+    if ((style & (WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) == 0) return false;
     if (!allowIconic && IsIconic(hWnd)) return false;
     if (IsExcludedWindowClass(hWnd)) return false;
 
@@ -2037,6 +2039,11 @@ bool WindowAnimator::IsEligibleWindow(HWND hWnd, bool allowIconic) const {
         const int h = rc.bottom - rc.top;
         if (w < 160 || h < 120) return false;
         if (IsFullscreenWindow(hWnd, rc)) return false;
+    } else {
+        WINDOWPLACEMENT wp{sizeof(wp)};
+        if (GetWindowPlacement(hWnd, &wp) && IsFullscreenWindow(hWnd, wp.rcNormalPosition)) {
+            return false;
+        }
     }
     return true;
 }
@@ -2364,21 +2371,62 @@ void WindowAnimator::NotifyClose(HWND hWnd) {
     }
 }
 
+bool ForceActivateWindow(HWND target) {
+    if (!target || !IsWindow(target)) return false;
+    DWORD targetPid = 0;
+    const DWORD targetTid = GetWindowThreadProcessId(target, &targetPid);
+    AllowSetForegroundWindow(targetPid ? targetPid : ASFW_ANY);
+
+    RECT trc{};
+    const bool isTiny = !IsZoomed(target) && GetWindowRect(target, &trc) &&
+                        (trc.right - trc.left) <= 16 && (trc.bottom - trc.top) <= 16;
+    if (IsIconic(target) || isTiny) {
+        ShowWindowAsync(target, SW_RESTORE);
+    }
+
+    // Fast path when caller already owns the foreground lock (e.g. Alt+Tab Commit before SW_HIDE).
+    BringWindowToTop(target);
+    SetForegroundWindow(target);
+
+    if (GetForegroundWindow() != target) {
+        const DWORD curTid = GetCurrentThreadId();
+        const HWND fg = GetForegroundWindow();
+        const DWORD fgTid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+        const bool attFg = (fgTid && fgTid != curTid) && AttachThreadInput(curTid, fgTid, TRUE);
+        const bool attTgt = (targetTid && targetTid != curTid && targetTid != fgTid) &&
+                            AttachThreadInput(curTid, targetTid, TRUE);
+        BringWindowToTop(target);
+        SetWindowPos(target, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetForegroundWindow(target);
+        if (attTgt) AttachThreadInput(curTid, targetTid, FALSE);
+        if (attFg) AttachThreadInput(curTid, fgTid, FALSE);
+    }
+
+    if (GetForegroundWindow() != target) {
+        SwitchToThisWindow(target, TRUE);
+        SetForegroundWindow(target);
+    }
+
+    if (GetForegroundWindow() == target) {
+        SetWindowPos(target, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        return true;
+    }
+    return false;
+}
+
 void WindowAnimator::NotifySwitch(HWND hWnd) {
     if (!hWnd || !IsWindow(hWnd)) return;
     if (!m_enabled.load(std::memory_order_acquire) ||
         !m_switchAnim.load(std::memory_order_acquire) ||
         !IsEligibleWindow(hWnd, false) ||
         hWnd == GetForegroundWindow()) {
-        SwitchToThisWindow(hWnd, TRUE);
-        SetForegroundWindow(hWnd);
+        ForceActivateWindow(hWnd);
         return;
     }
 
     SetWindowTransitionsDisabled(hWnd, TRUE);
     const bool hidden = HideWindowForAnim(hWnd);
-    SwitchToThisWindow(hWnd, TRUE);
-    SetForegroundWindow(hWnd);
+    ForceActivateWindow(hWnd);
     if (!hidden) return;
 
     RECT rc{};
@@ -2459,8 +2507,7 @@ void WindowAnimator::NotifyDockRestore(HWND hWnd) {
         style == MinAnimStyle::Off ||
         !IsEligibleWindow(hWnd, true)) {
         ShowWindowAsync(hWnd, SW_RESTORE);
-        SwitchToThisWindow(hWnd, TRUE);
-        SetForegroundWindow(hWnd);
+        ForceActivateWindow(hWnd);
         return;
     }
     WINDOWPLACEMENT wp{sizeof(wp)};
@@ -2472,8 +2519,7 @@ void WindowAnimator::NotifyDockRestore(HWND hWnd) {
     SetWindowTransitionsDisabled(hWnd, TRUE);
     const bool hidden = HideWindowForAnim(hWnd);
     ShowWindowAsync(hWnd, SW_RESTORE);
-    SwitchToThisWindow(hWnd, TRUE);
-    SetForegroundWindow(hWnd);
+    ForceActivateWindow(hWnd);
     if (!hidden) return;
 
     const int minDur = MinDurationMs();

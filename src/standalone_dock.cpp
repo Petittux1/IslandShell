@@ -3798,8 +3798,7 @@ void StandaloneDock::ActivateDockWindow(HWND target) {
         GlobalWindowAnimator().NotifyDockRestore(target);
         return;
     }
-    SwitchToThisWindow(target, TRUE);
-    SetForegroundWindow(target);
+    ForceActivateWindow(target);
 }
 
 void StandaloneDock::HideWinPreview() {
@@ -4561,7 +4560,10 @@ void StandaloneDock::OnClick(int x, int y, bool middleButton) {
     if (item.windows.size() == 1) {
         HideWinPreview();
         HWND target = item.windows[0];
-        if (GetForegroundWindow() == target && !IsIconic(target)) {
+        RECT trc{};
+        const bool tiny = GetWindowRect(target, &trc) &&
+                          (trc.right - trc.left) <= 16 && (trc.bottom - trc.top) <= 16;
+        if (GetForegroundWindow() == target && !IsIconic(target) && !tiny) {
             GlobalWindowAnimator().NotifyDockMinimize(target);
         } else {
             ActivateDockWindow(target);

@@ -446,7 +446,7 @@ void AltTabSwitcher::LayoutAndRegister() {
         macui::RefreshSystemBackdropAfterUncloak(m_hwnd);  // Acrylic only; no-op for HyperGlass
         return;  // Step() takes the focus once the glass is up too
     }
-    SetForegroundWindow(m_hwnd);
+    ForceActivateWindow(m_hwnd);
     ClipCursor(nullptr);
 }
 
@@ -525,7 +525,7 @@ void AltTabSwitcher::Step(bool backwards) {
         } else {
             m_hyperGlass.Detach();
         }
-        SetForegroundWindow(m_hwnd);
+        ForceActivateWindow(m_hwnd);
         ClipCursor(nullptr);
         SetTimer(m_hwnd, kAltTabClipTimerId, 25, nullptr);
     } else if (!m_entries.empty()) {
@@ -545,16 +545,9 @@ void AltTabSwitcher::Commit(bool cancel) {
 
     if (m_hwnd) {
         KillTimer(m_hwnd, kAltTabClipTimerId);
-        ShowWindow(m_hwnd, SW_HIDE);
-        LONG_PTR ex = GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE);
-        SetWindowLongPtrW(m_hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE);
     }
-    m_slidingActive = false;
-    m_slidePacer.Stop();
-    m_hyperGlass.SetCare(hyperglass::GlassCare::Hidden);
-    m_surface.Release();
-    ClearEntries();
 
+    // Activate target BEFORE hiding m_hwnd so we hand off our Win32 foreground lock cleanly.
     if (target && IsWindow(target)) {
         DWORD pid = 0;
         GetWindowThreadProcessId(target, &pid);
@@ -565,6 +558,17 @@ void AltTabSwitcher::Commit(bool cancel) {
             GlobalWindowAnimator().NotifySwitch(target);
         }
     }
+
+    if (m_hwnd) {
+        ShowWindow(m_hwnd, SW_HIDE);
+        LONG_PTR ex = GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(m_hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE);
+    }
+    m_slidingActive = false;
+    m_slidePacer.Stop();
+    m_hyperGlass.SetCare(hyperglass::GlassCare::Hidden);
+    m_surface.Release();
+    ClearEntries();
 }
 
 void AltTabSwitcher::CloseCardAt(size_t idx) {
