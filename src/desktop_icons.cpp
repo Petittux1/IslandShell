@@ -1043,6 +1043,7 @@ void LaunchFinderOrExplorer(HWND, PCWSTR args) {
 }
 
 void DesktopIcons::OpenItem(const DesktopItem& item) {
+    AllowSetForegroundWindow(ASFW_ANY);
     if (item.isRecycleBin) {
         LaunchFinderOrExplorer(m_parent, L"shell:RecycleBinFolder");
         return;
@@ -2598,6 +2599,7 @@ bool DesktopIcons::HandleParentMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARA
                 case NM_CLICK: {
                     SetActiveWindow(m_parent);
                     SetFocus(m_list);
+                    AllowSetForegroundWindow(ASFW_ANY);
                     auto* act = reinterpret_cast<NMITEMACTIVATE*>(lParam);
                     if (!act || act->iItem < 0) {
                         ListView_SetItemState(m_list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
@@ -2657,6 +2659,7 @@ bool DesktopIcons::HandleParentMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARA
                 case NM_RCLICK: {
                     SetActiveWindow(m_parent);
                     SetFocus(m_list);
+                    AllowSetForegroundWindow(ASFW_ANY);
                     if (m_contextMenuOpen) {
                         if (outResult) *outResult = 1;
                         return true;

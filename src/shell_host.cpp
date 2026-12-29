@@ -43,6 +43,7 @@ constexpr UINT_PTR kWallpaperReloadTimerId = 2;
 constexpr UINT_PTR kWallpaperFollowupTimerId = 3;
 constexpr UINT_PTR kDisplaySyncTimerId = 4;
 constexpr UINT_PTR kDisplaySyncFollowupTimerId = 5;
+constexpr UINT_PTR kGameLaunchFocusTimerId = 6;
 constexpr UINT WM_APP_OPEN_START = WM_APP + 211;
 constexpr UINT WM_APP_ALTTAB_STEP = WM_APP + 212;
 constexpr UINT WM_APP_ALTTAB_DONE = WM_APP + 213;
@@ -60,6 +61,7 @@ constexpr UINT WM_APP_RELOAD_WALLPAPER = WM_APP + 224;
 constexpr UINT WM_APP_PREPARE_CLOSE_ANIM = WM_APP + 225;
 constexpr UINT WM_APP_WIN_SNAP = WM_APP + 226;
 constexpr UINT WM_APP_MINIMIZE_ALL = WM_APP + 227;
+constexpr UINT WM_APP_GAME_LAUNCH_FOCUS = WM_APP + 228;
 
 bool IsWallpaperSettingChange(WPARAM wParam, LPARAM lParam) {
     if (wParam == SPI_SETDESKWALLPAPER) return true;
@@ -247,6 +249,47 @@ void KeepDialogInsideMonitor(HWND hWnd) {
     if (nx != r.left || ny != r.top) {
         SetWindowPos(hWnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
+}
+
+bool IsNewlyLaunchedFullscreenGame(HWND hWnd) {
+    if (!hWnd || !IsWindow(hWnd) || !IsWindowVisible(hWnd) || IsIconic(hWnd)) return false;
+    if (GetAncestor(hWnd, GA_ROOT) != hWnd) return false;
+    if (GetWindow(hWnd, GW_OWNER) != nullptr) return false;
+    const LONG_PTR ex = GetWindowLongPtrW(hWnd, GWL_EXSTYLE);
+    if (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)) return false;
+
+    WCHAR cls[64]{};
+    if (!GetClassNameW(hWnd, cls, ARRAYSIZE(cls))) return false;
+    if (_wcsicmp(cls, L"Progman") == 0 ||
+        _wcsicmp(cls, L"WorkerW") == 0 ||
+        _wcsicmp(cls, L"Shell_TrayWnd") == 0 ||
+        _wcsicmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
+        _wcsicmp(cls, L"Windows.UI.Core.CoreWindow") == 0 ||
+        _wcsicmp(cls, L"IslandWindow") == 0 ||
+        wcsncmp(cls, L"MacIslandDock", 13) == 0 ||
+        wcsncmp(cls, L"WindhawkMacIslandDock", 21) == 0) {
+        return false;
+    }
+
+    if (_wcsicmp(cls, L"RiotWindowClass") == 0) return true;
+
+    const LONG_PTR style = GetWindowLongPtrW(hWnd, GWL_STYLE);
+    if ((style & WS_POPUP) == 0 || (style & WS_CAPTION) == WS_CAPTION) return false;
+
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(hWnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0) {
+        return false;
+    }
+
+    RECT rc{};
+    if (!GetWindowRect(hWnd, &rc)) return false;
+    HMONITOR mon = MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof(mi)};
+    if (!mon || !GetMonitorInfoW(mon, &mi)) return false;
+    return rc.left <= mi.rcMonitor.left + 2 &&
+           rc.top <= mi.rcMonitor.top + 2 &&
+           rc.right >= mi.rcMonitor.right - 2 &&
+           rc.bottom >= mi.rcMonitor.bottom - 2;
 }
 
 bool IsStartupEntryDisabled(HKEY root, PCWSTR approvedSubkey, DWORD samFlags, PCWSTR valueName) {
@@ -460,6 +503,7 @@ void ShellHost::Stop() {
     }
     if (m_trayWnd) {
         KillTimer(m_trayWnd, kTrayBroadcastTimerId);
+        KillTimer(m_trayWnd, kGameLaunchFocusTimerId);
     }
     if (m_shellMode) {
         UnregisterVolumeInput();
@@ -1177,6 +1221,13 @@ void CALLBACK ShellHost::StrayWindowProc(HWINEVENTHOOK, DWORD, HWND hwnd,
                                          LONG idObject, LONG idChild, DWORD, DWORD) {
     if (idObject == OBJID_WINDOW && idChild == CHILDID_SELF && hwnd) {
         KeepDialogInsideMonitor(hwnd);
+        if (g_shellHost && g_shellHost->m_trayWnd && IsNewlyLaunchedFullscreenGame(hwnd)) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(hwnd, &pid);
+            AllowSetForegroundWindow(pid ? pid : ASFW_ANY);
+            PostMessageW(g_shellHost->m_trayWnd, WM_APP_GAME_LAUNCH_FOCUS,
+                         reinterpret_cast<WPARAM>(hwnd), 0);
+        }
     }
 }
 
@@ -1949,6 +2000,26 @@ LRESULT CALLBACK ShellHost::TrayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
         case WM_APP_RELOAD_WALLPAPER:
             self->ScheduleWallpaperReload();
             return 0;
+        case WM_APP_GAME_LAUNCH_FOCUS: {
+            HWND target = reinterpret_cast<HWND>(wParam);
+            if (!target || !IsWindow(target) || target == self->m_lastPromotedGameHwnd) {
+                return 0;
+            }
+            self->m_lastPromotedGameHwnd = target;
+            if (g_altTabSwitching.load(std::memory_order_acquire)) {
+                return 0;
+            }
+            ForceActivateWindow(target);
+            RECT rc{};
+            const bool expanded = GetWindowRect(target, &rc) &&
+                                  (rc.right - rc.left) > 16 && (rc.bottom - rc.top) > 16;
+            if (GetForegroundWindow() != target || !expanded) {
+                self->m_pendingGameHwnd = target;
+                self->m_pendingGameRetries = 6;
+                SetTimer(hWnd, kGameLaunchFocusTimerId, 450, nullptr);
+            }
+            return 0;
+        }
         case WM_DISPLAYCHANGE:
         case WM_DPICHANGED:
             self->ScheduleDisplayLayoutSync(true);
@@ -1979,6 +2050,37 @@ LRESULT CALLBACK ShellHost::TrayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
             if (wParam == kDisplaySyncFollowupTimerId) {
                 KillTimer(hWnd, kDisplaySyncFollowupTimerId);
                 self->SyncWallpaperWindows(true);
+                return 0;
+            }
+            if (wParam == kGameLaunchFocusTimerId) {
+                HWND target = self->m_pendingGameHwnd;
+                if (!target || !IsWindow(target) || !IsWindowVisible(target) ||
+                    self->m_pendingGameRetries <= 0 ||
+                    g_altTabSwitching.load(std::memory_order_acquire)) {
+                    KillTimer(hWnd, kGameLaunchFocusTimerId);
+                    self->m_pendingGameHwnd = nullptr;
+                    self->m_pendingGameRetries = 0;
+                    return 0;
+                }
+                self->m_pendingGameRetries--;
+                RECT rc{};
+                const bool expanded = GetWindowRect(target, &rc) &&
+                                      (rc.right - rc.left) > 16 && (rc.bottom - rc.top) > 16;
+                if (GetForegroundWindow() == target && expanded) {
+                    KillTimer(hWnd, kGameLaunchFocusTimerId);
+                    self->m_pendingGameHwnd = nullptr;
+                    self->m_pendingGameRetries = 0;
+                    return 0;
+                }
+                ForceActivateWindow(target);
+                const bool nowExpanded = GetWindowRect(target, &rc) &&
+                                         (rc.right - rc.left) > 16 && (rc.bottom - rc.top) > 16;
+                if ((GetForegroundWindow() == target && nowExpanded) ||
+                    self->m_pendingGameRetries <= 0) {
+                    KillTimer(hWnd, kGameLaunchFocusTimerId);
+                    self->m_pendingGameHwnd = nullptr;
+                    self->m_pendingGameRetries = 0;
+                }
                 return 0;
             }
             break;
@@ -2070,6 +2172,7 @@ LRESULT CALLBACK ShellHost::WallpaperWndProc(HWND hWnd, UINT msg, WPARAM wParam,
             return (hWnd == self->m_primaryWallpaperWnd) ? MA_ACTIVATE : MA_NOACTIVATE;
         case WM_ACTIVATE:
             if (hWnd == self->m_primaryWallpaperWnd && LOWORD(wParam) != WA_INACTIVE) {
+                AllowSetForegroundWindow(ASFW_ANY);
                 self->m_desktopIcons.FocusList();
             }
             return 0;

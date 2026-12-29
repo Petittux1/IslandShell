@@ -4466,6 +4466,7 @@ void StandaloneDock::CancelDrag(bool restoreLayout) {
 
 void StandaloneDock::LaunchTarget(const std::wstring& target, const std::wstring& args, int itemIdx, bool asAdmin) {
     if (target.empty()) return;
+    AllowSetForegroundWindow(ASFW_ANY);
     if (m_cfg.bounceOnLaunch && itemIdx >= 0 && itemIdx < static_cast<int>(m_items.size())) {
         m_items[itemIdx].bounceStart = QpcSeconds();
         StartAnimTimer();

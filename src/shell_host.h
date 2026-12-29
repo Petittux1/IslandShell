@@ -118,4 +118,7 @@ class ShellHost {
     ULONGLONG m_lastVolTick = 0;
     int m_lastVolAction = -1;
     int m_lastVolSource = 0;
+    HWND m_lastPromotedGameHwnd = nullptr;
+    HWND m_pendingGameHwnd = nullptr;
+    int m_pendingGameRetries = 0;
 };

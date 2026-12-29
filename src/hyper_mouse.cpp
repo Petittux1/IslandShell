@@ -200,6 +200,46 @@ UINT QueryPointDpi(POINT pt) {
     return 96;
 }
 
+bool IsFullscreenGameActive() {
+    QUERY_USER_NOTIFICATION_STATE qns = QUNS_ACCEPTS_NOTIFICATIONS;
+    if (SUCCEEDED(SHQueryUserNotificationState(&qns)) &&
+        (qns == QUNS_RUNNING_D3D_FULL_SCREEN || qns == QUNS_BUSY)) {
+        return true;
+    }
+
+    HWND fg = GetForegroundWindow();
+    if (!fg || !IsWindowVisible(fg) || IsIconic(fg)) return false;
+
+    WCHAR cls[64]{};
+    if (!GetClassNameW(fg, cls, ARRAYSIZE(cls))) return false;
+    if (_wcsicmp(cls, L"Progman") == 0 ||
+        _wcsicmp(cls, L"WorkerW") == 0 ||
+        _wcsicmp(cls, L"Shell_TrayWnd") == 0 ||
+        _wcsicmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
+        _wcsicmp(cls, L"Windows.UI.Core.CoreWindow") == 0 ||
+        _wcsicmp(cls, L"IslandWindow") == 0 ||
+        wcsncmp(cls, L"MacIslandDock", 13) == 0 ||
+        wcsncmp(cls, L"WindhawkMacIslandDock", 21) == 0) {
+        return false;
+    }
+    if (_wcsicmp(cls, L"RiotWindowClass") == 0) return true;
+
+    const LONG_PTR style = GetWindowLongPtrW(fg, GWL_STYLE);
+    const bool hasCaption = (style & WS_CAPTION) == WS_CAPTION;
+    const bool isBorderless = !hasCaption || (style & WS_POPUP) != 0;
+    if (!isBorderless || (hasCaption && IsZoomed(fg))) return false;
+
+    HMONITOR mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof(mi)};
+    if (!mon || !GetMonitorInfoW(mon, &mi)) return false;
+    RECT wr{};
+    if (!GetWindowRect(fg, &wr)) return false;
+    return wr.left <= mi.rcMonitor.left + 2 &&
+           wr.top <= mi.rcMonitor.top + 2 &&
+           wr.right >= mi.rcMonitor.right - 2 &&
+           wr.bottom >= mi.rcMonitor.bottom - 2;
+}
+
 struct HmState {
     HmConfig cfg;
     UINT reloadMsg = 0;
@@ -297,17 +337,15 @@ struct HmState {
             return;
         }
 
-        // Pause over fullscreen games / presentation mode (checked at most every 500 ms)
-        if (nowSec - lastFsCheckSec >= 0.5) {
+        // Pause over exclusive & borderless fullscreen games (checked immediately on wake or every 350 ms)
+        if (prevFrameSec == 0.0 || nowSec - lastFsCheckSec >= 0.35) {
             lastFsCheckSec = nowSec;
-            QUERY_USER_NOTIFICATION_STATE qns = QUNS_ACCEPTS_NOTIFICATIONS;
-            pausedFullscreen = SUCCEEDED(SHQueryUserNotificationState(&qns)) &&
-                               (qns == QUNS_RUNNING_D3D_FULL_SCREEN || qns == QUNS_BUSY);
+            pausedFullscreen = IsFullscreenGameActive();
         }
         if (pausedFullscreen) {
             HideOverlay();
             ResetTrail();
-            woken = false;  // re-checked (>=500 ms) on the next wake-up
+            woken = false;
             return;
         }
 
@@ -574,6 +612,27 @@ int RunHyperMouseProcess() {
 
     bool running = true;
     while (running) {
+        if (state.pausedFullscreen) {
+            if (hInput && rawOn) {
+                if (setRaw(false)) rawOn = false;
+            }
+            state.woken = false;
+            DWORD wr = MsgWaitForMultipleObjects(1, &hStop, FALSE, 500, QS_ALLINPUT);
+            if (wr == WAIT_OBJECT_0) {
+                break;
+            }
+            MSG msg{};
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) { running = false; break; }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if (!running) break;
+            state.pausedFullscreen = IsFullscreenGameActive();
+            state.lastFsCheckSec = QpcSec();
+            continue;
+        }
+
         // Invariant: raw input is on whenever we are about to block (woken == false),
         // so every path that clears `woken` re-registers here. If (re)registering
         // fails, keep polling (woken = true) rather than block forever.
