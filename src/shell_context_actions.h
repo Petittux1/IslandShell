@@ -11,6 +11,7 @@ bool CanPasteShortcutFromClipboard(HWND owner);
 bool CreateShortcutsInDirectory(const std::vector<std::wstring>& srcPaths, const std::wstring& destDir);
 bool PasteShortcutsFromClipboard(HWND owner, const std::wstring& destDir);
 
+bool IsContextMenuXiaomiShareEnabled();
 bool IsXiaomiShareAvailable();
 bool InvokeXiaomiShareAsync(const std::vector<std::wstring>& paths);
 

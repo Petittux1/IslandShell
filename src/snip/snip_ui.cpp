@@ -1,5 +1,6 @@
 #include "snip_ui.h"
 #include "snip_trimmer.h"
+#include "../mac_glass_menu.h"
 #include "../mac_i18n.h"
 #include "../mac_ui_theme.h"
 
@@ -45,6 +46,8 @@ constexpr int kBtnFps60 = 12;
 constexpr int kBtnFps120 = 13;
 constexpr int kBtnAudio = 20;
 constexpr int kBtnCursor = 21;
+constexpr int kBtnMic = 22;
+constexpr int kBtnMicDevice = 23;
 constexpr int kBtnClose = 30;
 
 constexpr int kConfirmStart = 40;
@@ -370,7 +373,7 @@ bool SnipController::CreateToolbarWindow() {
 void SnipController::PositionToolbar(bool keepCustomPos) {
     if (!m_toolbarHwnd) return;
     const bool video = (m_settings.mode == CaptureMode::Video);
-    const float wDip = video ? 526.0f : 262.0f;
+    const float wDip = video ? 586.0f : 262.0f;
     const float hDip = 48.0f;
     const int wPx = ScalePx(wDip, m_uiDpiScale);
     const int hPx = ScalePx(hDip, m_uiDpiScale);
@@ -446,6 +449,76 @@ void SnipController::ToggleAudio() {
     m_settings.audioEnabled = !m_settings.audioEnabled;
     SaveSnipSettings(m_settings);
     RenderToolbar();
+}
+
+void SnipController::ToggleMic() {
+    m_settings.micEnabled = !m_settings.micEnabled;
+    SaveSnipSettings(m_settings);
+    RenderToolbar();
+}
+
+void SnipController::ShowMicDeviceMenu() {
+    if (!m_toolbarHwnd) return;
+    macui::SetGlassMenuAccentColor(macui::GetEffectiveAccentRgb(m_theme));
+    const auto devices = EnumAudioInputDevices();
+    const maci18n::UiLang lang = maci18n::GetUiLang();
+
+    std::vector<macui::GlassMenuItem> items;
+    macui::GlassMenuItem defItem{};
+    defItem.id = 1;
+    defItem.label = maci18n::Pick(lang, L"Default microphone", L"Micro par d\u00e9faut", L"\u9ed8\u8ba4\u9ea6\u514b\u98ce");
+    defItem.iconGlyph = 0xE720;
+    defItem.checked = m_settings.micDeviceId.empty();
+    items.push_back(std::move(defItem));
+
+    if (!devices.empty()) {
+        macui::GlassMenuItem sep{};
+        sep.isSeparator = true;
+        items.push_back(std::move(sep));
+        for (size_t i = 0; i < devices.size(); i++) {
+            macui::GlassMenuItem it{};
+            it.id = 100 + static_cast<int>(i);
+            it.label = devices[i].name;
+            if (devices[i].isDefault) {
+                it.label += maci18n::Pick(lang, L" (Default)", L" (D\u00e9faut)", L" (\u9ed8\u8ba4)");
+            }
+            it.iconGlyph = 0xE720;
+            it.checked = (!m_settings.micDeviceId.empty() &&
+                          _wcsicmp(m_settings.micDeviceId.c_str(), devices[i].id.c_str()) == 0);
+            items.push_back(std::move(it));
+        }
+    } else {
+        macui::GlassMenuItem sep{};
+        sep.isSeparator = true;
+        items.push_back(std::move(sep));
+        macui::GlassMenuItem none{};
+        none.id = 0;
+        none.label = maci18n::Pick(lang, L"No microphone found", L"Aucun micro d\u00e9tect\u00e9", L"\u672a\u68c0\u6d4b\u5230\u9ea6\u514b\u98ce");
+        none.enabled = false;
+        items.push_back(std::move(none));
+    }
+
+    POINT anchor{ScalePx(420.0f, m_uiDpiScale), ScalePx(52.0f, m_uiDpiScale)};
+    for (const auto& b : m_toolbarBtns) {
+        if (b.id == kBtnMic) {
+            anchor.x = ScalePx(b.rc.left, m_uiDpiScale);
+            anchor.y = ScalePx(b.rc.bottom + 6.0f, m_uiDpiScale);
+            break;
+        }
+    }
+    ClientToScreen(m_toolbarHwnd, &anchor);
+    const int chosen = macui::ShowMacGlassMenu(m_toolbarHwnd, anchor, items);
+    if (chosen == 1) {
+        m_settings.micDeviceId.clear();
+        m_settings.micEnabled = true;
+        SaveSnipSettings(m_settings);
+        RenderToolbar();
+    } else if (chosen >= 100 && chosen < 100 + static_cast<int>(devices.size())) {
+        m_settings.micDeviceId = devices[static_cast<size_t>(chosen - 100)].id;
+        m_settings.micEnabled = true;
+        SaveSnipSettings(m_settings);
+        RenderToolbar();
+    }
 }
 
 void SnipController::ToggleCursor() {
@@ -627,6 +700,8 @@ void SnipController::BeginVideoRecording() {
     cfg.targetMonitor = m_selMonitor ? m_selMonitor : m_activeMonitor;
     cfg.fps = m_settings.fps;
     cfg.audioEnabled = m_settings.audioEnabled;
+    cfg.micEnabled = m_settings.micEnabled;
+    cfg.micDeviceId = m_settings.micDeviceId;
     cfg.showCursor = m_settings.showCursor;
     cfg.outputPath = MakeDefaultVideoPath();
 
@@ -1141,6 +1216,19 @@ void SnipController::RenderToolbar() {
         }
         drawDivider();
         drawIconBtn(kBtnAudio, m_settings.audioEnabled ? 0xE767 : 0xE74F, m_settings.audioEnabled);
+        drawIconBtn(kBtnMic, m_settings.micEnabled ? 0xE720 : 0xEC54, m_settings.micEnabled);
+        {
+            x -= 2.0f;
+            const float bw = 22.0f;
+            D2D1_RECT_F rc{x, btnTop, x + bw, btnTop + btnH};
+            m_toolbarBtns.push_back({kBtnMicDevice, rc});
+            if (m_toolbarHoverBtn == kBtnMicDevice) {
+                rt->FillRoundedRectangle(D2D1::RoundedRect(rc, 7.0f, 7.0f), hoverBr.Get());
+            }
+            DrawLabelText(rt, m_fmtSmall.Get(), L"\u25BE", rc,
+                          m_settings.micEnabled ? textBr.Get() : mutedBr.Get());
+            x += bw + 3.0f;
+        }
         drawIconBtn(kBtnCursor, 0xE8B0, m_settings.showCursor);
     }
 
@@ -1686,12 +1774,23 @@ LRESULT CALLBACK SnipController::ToolbarWndProc(HWND hwnd, UINT msg, WPARAM wp, 
                 case kBtnFps60:       self->SetFps(60); break;
                 case kBtnFps120:      self->SetFps(120); break;
                 case kBtnAudio:       self->ToggleAudio(); break;
+                case kBtnMic:         self->ToggleMic(); break;
+                case kBtnMicDevice:   self->ShowMicDeviceMenu(); break;
                 case kBtnCursor:      self->ToggleCursor(); break;
                 case kBtnClose:
                     self->CloseSelectionWindows();
                     self->QuitCleanly(0);
                     break;
                 default: break;
+            }
+            return 0;
+        }
+        case WM_RBUTTONUP: {
+            const float dx = ToDip(GET_X_LPARAM(lp), self->m_uiDpiScale);
+            const float dy = ToDip(GET_Y_LPARAM(lp), self->m_uiDpiScale);
+            const int id = self->HitTestButtons(self->m_toolbarBtns, dx, dy);
+            if (id == kBtnMic || id == kBtnMicDevice) {
+                self->ShowMicDeviceMenu();
             }
             return 0;
         }

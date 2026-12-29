@@ -1459,7 +1459,7 @@ void DesktopIcons::ShowItemContextMenu(const std::vector<int>& indices, POINT sc
     items.push_back(makeIconItem(kCmdCopy, maci18n::Pick(lang, L"Copy", L"Copier", L"\u590d\u5236"), L'\uE8C8', L"Ctrl+C"));
     items.push_back(makeIconItem(kCmdCopyPath, maci18n::Pick(
         lang, L"Copy as path", L"Copier en tant que chemin", L"\u590d\u5236\u6587\u4ef6\u8def\u5f84"), L'\uE71B'));
-    const bool hasXiaomi = !selectedPaths.empty() && shellact::IsXiaomiShareAvailable();
+    const bool hasXiaomi = !selectedPaths.empty() && shellact::IsContextMenuXiaomiShareEnabled() && shellact::IsXiaomiShareAvailable();
     const bool hasDefender = !selectedPaths.empty() && shellact::IsMicrosoftDefenderScanAvailable();
     if (hasXiaomi || hasDefender) {
         items.push_back({0, L"", L"", true});

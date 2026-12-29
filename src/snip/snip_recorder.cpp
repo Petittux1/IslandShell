@@ -12,6 +12,8 @@
 #include <mfreadwrite.h>
 #include <mmdeviceapi.h>
 #include <mmsystem.h>
+#include <propsys.h>
+#include <propvarutil.h>
 #include <windows.graphics.capture.interop.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.Capture.h>
@@ -24,6 +26,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <vector>
 
@@ -49,6 +52,8 @@ constexpr GUID kCodecApiGopSize = {
     0x95f31b26, 0x95a4, 0x41aa, {0x93, 0x03, 0x24, 0x6a, 0x7f, 0xc6, 0xee, 0xf1}};
 constexpr GUID kSampleSlotTokenGuid = {
     0x7E4B2F91, 0x3C6A, 0x4D82, {0xA1, 0x55, 0x0C, 0x8F, 0x62, 0x93, 0xB4, 0x2E}};
+constexpr PROPERTYKEY kPkeyDeviceFriendlyName = {
+    {0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 14};
 
 constexpr int kNv12PoolSize = 8;
 
@@ -350,6 +355,50 @@ bool InitWasapiLoopback(AudioCaptureCtx& ctx) {
     // 200 ms shared loopback buffer
     const REFERENCE_TIME bufDur = 2000000;
     if (FAILED(ctx.client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
+                                      bufDur, 0, ctx.mixFmt, nullptr))) {
+        ctx.Release();
+        return false;
+    }
+    if (FAILED(ctx.client->GetService(__uuidof(IAudioCaptureClient),
+                                      reinterpret_cast<void**>(ctx.capture.GetAddressOf()))) || !ctx.capture) {
+        ctx.Release();
+        return false;
+    }
+    return true;
+}
+
+bool InitWasapiMic(AudioCaptureCtx& ctx, const std::wstring& deviceId) {
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                IID_PPV_ARGS(&enumerator))) || !enumerator) {
+        return false;
+    }
+    if (!deviceId.empty()) {
+        ComPtr<IMMDevice> dev;
+        if (SUCCEEDED(enumerator->GetDevice(deviceId.c_str(), &dev)) && dev) {
+            DWORD st = 0;
+            if (SUCCEEDED(dev->GetState(&st)) && st == DEVICE_STATE_ACTIVE) {
+                ctx.device = dev;
+            }
+        }
+    }
+    if (!ctx.device) {
+        if (FAILED(enumerator->GetDefaultAudioEndpoint(eCapture, eConsole, &ctx.device)) || !ctx.device) {
+            return false;
+        }
+    }
+    if (FAILED(ctx.device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                                    reinterpret_cast<void**>(ctx.client.GetAddressOf()))) || !ctx.client) {
+        ctx.Release();
+        return false;
+    }
+    if (FAILED(ctx.client->GetMixFormat(&ctx.mixFmt)) || !ctx.mixFmt) {
+        ctx.Release();
+        return false;
+    }
+    // 200 ms shared capture buffer
+    const REFERENCE_TIME bufDur = 2000000;
+    if (FAILED(ctx.client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0,
                                       bufDur, 0, ctx.mixFmt, nullptr))) {
         ctx.Release();
         return false;
@@ -795,21 +844,32 @@ void SnipRecorder::WorkerMain(RecordingConfig cfg) {
         }
     }
 
-    // 6. Optional WASAPI system audio loopback -> AAC stream
-    AudioCaptureCtx audioCtx{};
+    // 6. Optional WASAPI system audio loopback and/or microphone -> unified AAC stream
+    AudioCaptureCtx sysCtx{};
+    AudioCaptureCtx micCtx{};
+    DWORD audioStreamIdx = 0;
+    bool hasAudioStream = false;
     if (cfg.audioEnabled) {
-        if (InitWasapiLoopback(audioCtx)) {
-            if (AddAacAudioStream(sinkWriter.Get(), audioCtx.streamIndex)) {
-                audioCtx.active = true;
-            } else {
-                audioCtx.Release();
-            }
+        InitWasapiLoopback(sysCtx);
+    }
+    if (cfg.micEnabled) {
+        InitWasapiMic(micCtx, cfg.micDeviceId);
+    }
+    if (sysCtx.client || micCtx.client) {
+        if (AddAacAudioStream(sinkWriter.Get(), audioStreamIdx)) {
+            hasAudioStream = true;
+            sysCtx.active = (sysCtx.client != nullptr);
+            micCtx.active = (micCtx.client != nullptr);
+        } else {
+            sysCtx.Release();
+            micCtx.Release();
         }
     }
 
     HRESULT beginHr = sinkWriter->BeginWriting();
     if (FAILED(beginHr)) {
-        audioCtx.Release();
+        sysCtx.Release();
+        micCtx.Release();
         signalInit(false, FormatHrError(L"SinkWriter BeginWriting", beginHr));
         return;
     }
@@ -834,11 +894,13 @@ void SnipRecorder::WorkerMain(RecordingConfig cfg) {
         try { session.MinUpdateInterval(std::chrono::milliseconds(0)); } catch (...) {}
         session.StartCapture();
     } catch (const winrt::hresult_error& e) {
-        audioCtx.Release();
+        sysCtx.Release();
+        micCtx.Release();
         signalInit(false, FormatHrError(L"WGC StartCapture", static_cast<HRESULT>(e.code())));
         return;
     } catch (...) {
-        audioCtx.Release();
+        sysCtx.Release();
+        micCtx.Release();
         signalInit(false, L"WGC StartCapture failed.");
         return;
     }
@@ -919,7 +981,8 @@ void SnipRecorder::WorkerMain(RecordingConfig cfg) {
     {
         std::lock_guard<std::mutex> lock(m_statsMu);
         m_stats.hwAccelerated = useGpuNv12;
-        m_stats.audioActive = audioCtx.active;
+        m_stats.audioActive = sysCtx.active || micCtx.active;
+        m_stats.micActive = micCtx.active;
         m_stats.outWidth = outW;
         m_stats.outHeight = outH;
         m_stats.wgcFramesReceived = wgcFramesReceived;
@@ -936,18 +999,34 @@ void SnipRecorder::WorkerMain(RecordingConfig cfg) {
     std::mutex writerMu;
     std::atomic<bool> audioStop{false};
 
-    // Start WASAPI loopback thread with strictly monotonic timestamps & continuous silence fill.
-    // Windows WASAPI loopback emits 0 packets during silence, which stalls MF's MP4 muxer at ~2s
-    // while waiting for audio samples on an active audio stream; emitting 20 ms silent PCM frames
-    // keeps the muxer tightly interleaved and preserves seamless audio when playback starts/stops.
+    // Start unified WASAPI system + mic mixer thread with strictly monotonic 20 ms chunks.
+    // Windows WASAPI loopback emits 0 packets during silence, which stalls MF's MP4 muxer at ~2s;
+    // emitting continuous 20 ms mixed PCM frames keeps audio tightly interleaved with zero drift.
     std::thread audioThread;
-    if (audioCtx.active) {
-        if (SUCCEEDED(audioCtx.client->Start())) {
+    if (hasAudioStream) {
+        if (sysCtx.active && FAILED(sysCtx.client->Start())) {
+            sysCtx.Release();
+        }
+        if (micCtx.active && FAILED(micCtx.client->Start())) {
+            micCtx.Release();
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_statsMu);
+            m_stats.audioActive = sysCtx.active || micCtx.active;
+            m_stats.micActive = micCtx.active;
+        }
+        if (sysCtx.active || micCtx.active) {
             audioThread = std::thread([&]() {
+                constexpr size_t kChunkFrames = 960u;                // 20 ms @ 48 kHz
+                constexpr size_t kChunkSamples = kChunkFrames * 2u;  // stereo int16
+                constexpr LONGLONG kChunkDur100ns = 200000LL;        // 20 ms
+                constexpr size_t kMaxQueueSamples = 15360u;          // 160 ms latency cap
+
+                std::deque<int16_t> sysQ;
+                std::deque<int16_t> micQ;
                 std::vector<int16_t> pcm;
-                const std::vector<int16_t> silence20ms(960u * 2u, 0);  // 20 ms @ 48 kHz stereo int16
-                constexpr LONGLONG kSilenceDur100ns = 200000LL;         // 20 ms
-                LONGLONG nextAudioTime100ns = -1;
+                std::vector<int16_t> mixChunk(kChunkSamples, 0);
+                LONGLONG nextAudioTime100ns = 0;
 
                 auto writeAudioPcm = [&](const int16_t* samples, size_t sampleCount,
                                          LONGLONG sampleTime, LONGLONG sampleDur) {
@@ -965,7 +1044,7 @@ void SnipRecorder::WorkerMain(RecordingConfig cfg) {
                                 sample->SetSampleTime(sampleTime);
                                 sample->SetSampleDuration(sampleDur);
                                 std::lock_guard<std::mutex> wlock(writerMu);
-                                HRESULT wrHr = sinkWriter->WriteSample(audioCtx.streamIndex, sample.Get());
+                                HRESULT wrHr = sinkWriter->WriteSample(audioStreamIdx, sample.Get());
                                 if (FAILED(wrHr)) {
                                     writeErrors++;
                                 } else {
@@ -976,64 +1055,42 @@ void SnipRecorder::WorkerMain(RecordingConfig cfg) {
                     }
                 };
 
+                auto drainCapture = [&](AudioCaptureCtx& c, std::deque<int16_t>& q, bool discardSamples) {
+                    if (!c.active || !c.capture) return;
+                    for (int iter = 0; iter < 16; iter++) {
+                        UINT32 pktFrames = 0;
+                        if (FAILED(c.capture->GetNextPacketSize(&pktFrames)) || pktFrames == 0) break;
+                        BYTE* data = nullptr;
+                        UINT32 framesRead = 0;
+                        DWORD flags = 0;
+                        if (FAILED(c.capture->GetBuffer(&data, &framesRead, &flags, nullptr, nullptr))) break;
+                        if (!discardSamples && framesRead > 0) {
+                            const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
+                            ConvertToStereo48kPcm16(data, framesRead, c.mixFmt, silent, pcm);
+                            for (int16_t s : pcm) q.push_back(s);
+                            if (q.size() > kMaxQueueSamples) {
+                                const size_t drop = q.size() - kMaxQueueSamples;
+                                q.erase(q.begin(), q.begin() + static_cast<ptrdiff_t>(drop));
+                            }
+                        }
+                        c.capture->ReleaseBuffer(framesRead);
+                    }
+                };
+
                 while (!audioStop.load(std::memory_order_acquire)) {
                     const bool isPaused = m_paused.load(std::memory_order_acquire);
                     if (isPaused) {
-                        nextAudioTime100ns = -1;
-                        // Drain queued loopback buffers while paused
-                        UINT32 pf = 0;
-                        if (SUCCEEDED(audioCtx.capture->GetNextPacketSize(&pf)) && pf > 0) {
-                            BYTE* d = nullptr;
-                            UINT32 fr = 0;
-                            DWORD fl = 0;
-                            if (SUCCEEDED(audioCtx.capture->GetBuffer(&d, &fr, &fl, nullptr, nullptr))) {
-                                audioCtx.capture->ReleaseBuffer(fr);
-                            }
-                        }
+                        drainCapture(sysCtx, sysQ, true);
+                        drainCapture(micCtx, micQ, true);
+                        sysQ.clear();
+                        micQ.clear();
                         Sleep(10);
                         continue;
                     }
 
-                    UINT32 pktFrames = 0;
-                    HRESULT npHr = audioCtx.capture->GetNextPacketSize(&pktFrames);
-                    if (SUCCEEDED(npHr) && pktFrames > 0) {
-                        BYTE* data = nullptr;
-                        UINT32 framesRead = 0;
-                        DWORD flags = 0;
-                        if (SUCCEEDED(audioCtx.capture->GetBuffer(&data, &framesRead, &flags, nullptr, nullptr))) {
-                            if (framesRead > 0) {
-                                const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
-                                ConvertToStereo48kPcm16(data, framesRead, audioCtx.mixFmt, silent, pcm);
-                                if (!pcm.empty()) {
-                                    LARGE_INTEGER nowQpc{};
-                                    QueryPerformanceCounter(&nowQpc);
-                                    const int64_t activeTicks =
-                                        std::max<int64_t>(0, (nowQpc.QuadPart - qpcStart.QuadPart) -
-                                                                 pausedTicksTotal.load(std::memory_order_relaxed));
-                                    const LONGLONG sampleDur =
-                                        static_cast<LONGLONG>((pcm.size() / 2u) * 10000000ULL / 48000ULL);
-                                    const LONGLONG now100ns =
-                                        static_cast<LONGLONG>(static_cast<double>(activeTicks) * 10000000.0 /
-                                                              static_cast<double>(qpcFreq.QuadPart));
-                                    const LONGLONG wallTime = std::max<LONGLONG>(0, now100ns - sampleDur);
-                                    LONGLONG sampleTime = wallTime;
-                                    if (nextAudioTime100ns >= 0) {
-                                        if (wallTime > nextAudioTime100ns + 500000LL) {
-                                            sampleTime = wallTime;
-                                        } else {
-                                            sampleTime = nextAudioTime100ns;
-                                        }
-                                    }
-                                    nextAudioTime100ns = sampleTime + sampleDur;
-                                    writeAudioPcm(pcm.data(), pcm.size(), sampleTime, sampleDur);
-                                }
-                            }
-                            audioCtx.capture->ReleaseBuffer(framesRead);
-                        }
-                        continue;
-                    }
+                    drainCapture(sysCtx, sysQ, false);
+                    drainCapture(micCtx, micQ, false);
 
-                    // No WASAPI packet waiting: emit 20 ms silent frames whenever audio clock falls behind
                     LARGE_INTEGER nowQpc{};
                     QueryPerformanceCounter(&nowQpc);
                     const int64_t activeTicks =
@@ -1042,21 +1099,28 @@ void SnipRecorder::WorkerMain(RecordingConfig cfg) {
                     const LONGLONG now100ns =
                         static_cast<LONGLONG>(static_cast<double>(activeTicks) * 10000000.0 /
                                               static_cast<double>(qpcFreq.QuadPart));
-                    if (nextAudioTime100ns < 0) nextAudioTime100ns = 0;
                     int emitted = 0;
-                    while (now100ns - nextAudioTime100ns >= kSilenceDur100ns && emitted < 4) {
-                        writeAudioPcm(silence20ms.data(), silence20ms.size(),
-                                      nextAudioTime100ns, kSilenceDur100ns);
-                        nextAudioTime100ns += kSilenceDur100ns;
+                    while (now100ns - nextAudioTime100ns >= kChunkDur100ns && emitted < 4) {
+                        for (size_t i = 0; i < kChunkSamples; i++) {
+                            int32_t s = 0;
+                            if (!sysQ.empty()) {
+                                s += sysQ.front();
+                                sysQ.pop_front();
+                            }
+                            if (!micQ.empty()) {
+                                s += micQ.front();
+                                micQ.pop_front();
+                            }
+                            mixChunk[i] = static_cast<int16_t>(std::clamp<int32_t>(s, -32768, 32767));
+                        }
+                        writeAudioPcm(mixChunk.data(), mixChunk.size(),
+                                      nextAudioTime100ns, kChunkDur100ns);
+                        nextAudioTime100ns += kChunkDur100ns;
                         emitted++;
                     }
                     Sleep(4);
                 }
             });
-        } else {
-            audioCtx.Release();
-            std::lock_guard<std::mutex> lock(m_statsMu);
-            m_stats.audioActive = false;
         }
     }
 
@@ -1241,7 +1305,8 @@ void SnipRecorder::WorkerMain(RecordingConfig cfg) {
     // 9. Clean teardown in strict reverse order
     audioStop.store(true, std::memory_order_release);
     if (audioThread.joinable()) audioThread.join();
-    audioCtx.Release();
+    sysCtx.Release();
+    micCtx.Release();
 
     try {
         if (session) session.Close();
@@ -1288,6 +1353,56 @@ void SnipRecorder::WorkerMain(RecordingConfig cfg) {
         m_stats.paused = false;
     }
     m_active.store(false, std::memory_order_release);
+}
+
+std::vector<AudioInputDevice> EnumAudioInputDevices() {
+    std::vector<AudioInputDevice> out;
+    const HRESULT coHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    {
+        ComPtr<IMMDeviceEnumerator> enumerator;
+        if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                       IID_PPV_ARGS(&enumerator))) && enumerator) {
+            std::wstring defaultId;
+            ComPtr<IMMDevice> defDev;
+            if (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eCapture, eConsole, &defDev)) && defDev) {
+                LPWSTR idPtr = nullptr;
+                if (SUCCEEDED(defDev->GetId(&idPtr)) && idPtr) {
+                    defaultId = idPtr;
+                    CoTaskMemFree(idPtr);
+                }
+            }
+            ComPtr<IMMDeviceCollection> coll;
+            if (SUCCEEDED(enumerator->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &coll)) && coll) {
+                UINT count = 0;
+                if (SUCCEEDED(coll->GetCount(&count))) {
+                    for (UINT i = 0; i < count; i++) {
+                        ComPtr<IMMDevice> dev;
+                        if (FAILED(coll->Item(i, &dev)) || !dev) continue;
+                        LPWSTR idPtr = nullptr;
+                        if (FAILED(dev->GetId(&idPtr)) || !idPtr) continue;
+                        AudioInputDevice entry{};
+                        entry.id = idPtr;
+                        CoTaskMemFree(idPtr);
+                        entry.isDefault = (!defaultId.empty() && _wcsicmp(entry.id.c_str(), defaultId.c_str()) == 0);
+                        entry.name = entry.id;
+                        ComPtr<IPropertyStore> store;
+                        if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &store)) && store) {
+                            PROPVARIANT pv{};
+                            PropVariantInit(&pv);
+                            if (SUCCEEDED(store->GetValue(kPkeyDeviceFriendlyName, &pv)) &&
+                                pv.vt == VT_LPWSTR && pv.pwszVal && pv.pwszVal[0]) {
+                                entry.name = pv.pwszVal;
+                            }
+                            PropVariantClear(&pv);
+                        }
+                        out.push_back(std::move(entry));
+                    }
+                }
+            }
+        }
+    }
+    if (SUCCEEDED(coHr)) CoUninitialize();
+    return out;
 }
 
 }  // namespace macsnip

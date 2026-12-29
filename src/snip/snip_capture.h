@@ -24,6 +24,8 @@ struct SnipSettings {
     CaptureShape shape = CaptureShape::Region;
     int fps = 60;  // strictly one of {30, 50, 60, 120}
     bool audioEnabled = true;
+    bool micEnabled = false;
+    std::wstring micDeviceId;  // empty = system default microphone
     bool showCursor = true;
 };
 

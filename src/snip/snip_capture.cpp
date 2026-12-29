@@ -33,6 +33,35 @@ void WriteRegDword(PCWSTR name, DWORD val) {
     }
 }
 
+bool ReadRegString(PCWSTR name, std::wstring& out) {
+    DWORD szBytes = 0;
+    DWORD type = 0;
+    if (RegGetValueW(HKEY_CURRENT_USER, kSnipRegKey, name,
+                     RRF_RT_REG_SZ, &type, nullptr, &szBytes) != ERROR_SUCCESS ||
+        szBytes < sizeof(WCHAR)) {
+        return false;
+    }
+    std::wstring buf(szBytes / sizeof(WCHAR), L'\0');
+    if (RegGetValueW(HKEY_CURRENT_USER, kSnipRegKey, name,
+                     RRF_RT_REG_SZ, &type, buf.data(), &szBytes) != ERROR_SUCCESS) {
+        return false;
+    }
+    buf.resize(wcsnlen(buf.c_str(), buf.size()));
+    out = std::move(buf);
+    return true;
+}
+
+void WriteRegString(PCWSTR name, const std::wstring& val) {
+    HKEY hk = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kSnipRegKey, 0, nullptr,
+                        REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr, &hk, nullptr) == ERROR_SUCCESS) {
+        const DWORD bytes = static_cast<DWORD>((val.size() + 1) * sizeof(WCHAR));
+        RegSetValueExW(hk, name, 0, REG_SZ,
+                       reinterpret_cast<const BYTE*>(val.c_str()), bytes);
+        RegCloseKey(hk);
+    }
+}
+
 bool EncodePngToStream(const CapturedBitmap& bmp, IStream* stream) {
     if (!stream || bmp.width <= 0 || bmp.height <= 0 ||
         bmp.bgra.size() < static_cast<size_t>(bmp.width) * static_cast<size_t>(bmp.height) * 4u) {
@@ -195,6 +224,10 @@ SnipSettings LoadSnipSettings() {
     if (ReadRegDword(L"AudioEnabled", v)) {
         s.audioEnabled = (v != 0);
     }
+    if (ReadRegDword(L"MicEnabled", v)) {
+        s.micEnabled = (v != 0);
+    }
+    ReadRegString(L"MicDeviceId", s.micDeviceId);
     if (ReadRegDword(L"ShowCursor", v)) {
         s.showCursor = (v != 0);
     }
@@ -206,6 +239,8 @@ void SaveSnipSettings(const SnipSettings& s) {
     WriteRegDword(L"Shape", static_cast<DWORD>(s.shape));
     WriteRegDword(L"Fps", static_cast<DWORD>(NormalizeSnipFps(s.fps)));
     WriteRegDword(L"AudioEnabled", s.audioEnabled ? 1u : 0u);
+    WriteRegDword(L"MicEnabled", s.micEnabled ? 1u : 0u);
+    WriteRegString(L"MicDeviceId", s.micDeviceId);
     WriteRegDword(L"ShowCursor", s.showCursor ? 1u : 0u);
 }
 

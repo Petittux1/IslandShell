@@ -825,9 +825,11 @@ void MacFinderWindow::ToggleSettingsPage(bool open) {
         CancelAddressEdit();
         EnsureSettingsView();
         if (m_settingsView) {
+            m_prefs = LoadFinderPrefs();
             const FinderTab* tab = ActiveTab();
             int vm = tab ? (tab->viewMode == ViewMode::Photos ? 2 : (tab->viewMode == ViewMode::Grid ? 1 : 0)) : 0;
             m_settingsView->SyncFinderState(tab && tab->showHidden, IsDefaultFileManagerRegistered(), vm);
+            m_settingsView->SyncPrefs(m_prefs);
             m_settingsView->SetTheme(m_theme);
         }
     }
@@ -4326,7 +4328,7 @@ void MacFinderWindow::ShowItemMenuAt(int paneIdx, const std::vector<FinderItem>&
     for (const auto& it : sel) {
         if (!it.fullPath.empty()) paths.push_back(it.fullPath);
     }
-    const bool hasXiaomi = !isArch && !paths.empty() && shellact::IsXiaomiShareAvailable();
+    const bool hasXiaomi = m_prefs.ctxShowXiaomiShare && !isArch && !paths.empty() && shellact::IsXiaomiShareAvailable();
     const bool hasDefender = !isArch && !paths.empty() && shellact::IsMicrosoftDefenderScanAvailable();
     const bool canPrint = !isArch && !isBin && !isThisPc && !paths.empty() && CanPrintSelection(paths);
     const auto convertOpts = (!isArch && !isBin && !isThisPc)

@@ -329,7 +329,12 @@ void FinderSettingsView::ComputeLayout(float viewW) {
         m_viewSegRects[i] = D2D1::RectF(segX + i * oneSeg, y + 223.0f, segX + (i + 1) * oneSeg, y + 249.0f);
     }
 
-    m_contentH = m_cardGenRect.bottom + 20.0f;
+    // Card 4: Context Menu (extensible optional right-click items)
+    y = m_cardGenRect.bottom + 12.0f;
+    m_cardCtxMenuRect = D2D1::RectF(left, y, right, y + 110.0f);
+    m_ctxXiaomiToggleRect = D2D1::RectF(right - 66.0f, y + 74.0f, right - 18.0f, y + 96.0f);
+
+    m_contentH = m_cardCtxMenuRect.bottom + 20.0f;
     if (m_hwnd) {
         RECT rc{};
         GetClientRect(m_hwnd, &rc);
@@ -904,6 +909,38 @@ void FinderSettingsView::Paint(HDC targetDc) {
             m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         }
 
+        // Card 4: Context Menu (extensible optional right-click items)
+        drawCard(m_cardCtxMenuRect);
+        br->SetColor(macui::kTextPrimaryD2D());
+        PCWSTR ctxTitle = maci18n::Pick(lang, L"Context Menu", L"Menu contextuel", L"\u53f3\u952e\u83dc\u5355");
+        rt->DrawTextW(ctxTitle, static_cast<UINT32>(wcslen(ctxTitle)), m_fontCardTitle.Get(),
+                      D2D1::RectF(m_cardCtxMenuRect.left + 18.0f, m_cardCtxMenuRect.top + 12.0f,
+                                  m_cardCtxMenuRect.right - 18.0f, m_cardCtxMenuRect.top + 38.0f), br.Get());
+        br->SetColor(macui::kTextSecondaryD2D());
+        PCWSTR ctxSub = maci18n::Pick(
+            lang,
+            L"Show or hide optional items in right-click menus",
+            L"Afficher ou masquer les options du menu clic droit",
+            L"\u663e\u793a\u6216\u9690\u85cf\u53f3\u952e\u83dc\u5355\u4e2d\u7684\u53ef\u9009\u9879");
+        rt->DrawTextW(ctxSub, static_cast<UINT32>(wcslen(ctxSub)), m_fontSmall.Get(),
+                      D2D1::RectF(m_cardCtxMenuRect.left + 18.0f, m_cardCtxMenuRect.top + 36.0f,
+                                  m_cardCtxMenuRect.right - 18.0f, m_cardCtxMenuRect.top + 56.0f), br.Get());
+
+        br->SetColor(macui::D2DColor(0xFFFFFF, 0.08f));
+        rt->DrawLine(D2D1::Point2F(m_cardCtxMenuRect.left + 18.0f, m_cardCtxMenuRect.top + 62.0f),
+                     D2D1::Point2F(m_cardCtxMenuRect.right - 18.0f, m_cardCtxMenuRect.top + 62.0f), br.Get(), 1.0f);
+
+        br->SetColor(macui::kTextPrimaryD2D());
+        PCWSTR xmLbl = maci18n::Pick(
+            lang,
+            L"Send with Xiaomi Share",
+            L"Envoyer avec Xiaomi Share",
+            L"\u4f7f\u7528\u5c0f\u7c73\u4e92\u4f20\u53d1\u9001");
+        rt->DrawTextW(xmLbl, static_cast<UINT32>(wcslen(xmLbl)), m_fontLabel.Get(),
+                      D2D1::RectF(m_cardCtxMenuRect.left + 18.0f, m_cardCtxMenuRect.top + 70.0f,
+                                  m_ctxXiaomiToggleRect.left - 12.0f, m_cardCtxMenuRect.top + 100.0f), br.Get());
+        drawToggle(m_ctxXiaomiToggleRect, m_prefs.ctxShowXiaomiShare);
+
         rt->SetTransform(D2D1::Matrix3x2F::Identity());
 
         // Subtle scrollbar thumb when content exceeds viewport height
@@ -949,6 +986,7 @@ int FinderSettingsView::HitId(float x, float y) const {
     if (PtIn(m_shelfToggleRect, x, y)) return 52;
     if (PtIn(m_workspacesToggleRect, x, y)) return 53;
     if (PtIn(m_cloudBadgesToggleRect, x, y)) return 54;
+    if (PtIn(m_ctxXiaomiToggleRect, x, y)) return 55;
     for (int i = 0; i < 3; i++) if (PtIn(m_viewSegRects[i], x, y)) return 60 + i;
     if (PtIn(m_iconFinderToggleRect, x, y)) return 70;
     if (PtIn(m_iconDesktopToggleRect, x, y)) return 71;
@@ -1325,6 +1363,11 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 InvalidateRect(m_hwnd, nullptr, FALSE);
             } else if (id == 54) {
                 m_prefs.cloudBadgesEnabled = !m_prefs.cloudBadgesEnabled;
+                SaveFinderPrefs(m_prefs);
+                if (m_cb.onPrefsChanged) m_cb.onPrefsChanged(m_prefs);
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            } else if (id == 55) {
+                m_prefs.ctxShowXiaomiShare = !m_prefs.ctxShowXiaomiShare;
                 SaveFinderPrefs(m_prefs);
                 if (m_cb.onPrefsChanged) m_cb.onPrefsChanged(m_prefs);
                 InvalidateRect(m_hwnd, nullptr, FALSE);

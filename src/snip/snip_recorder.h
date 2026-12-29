@@ -10,6 +10,14 @@
 
 namespace macsnip {
 
+struct AudioInputDevice {
+    std::wstring id;
+    std::wstring name;
+    bool isDefault = false;
+};
+
+std::vector<AudioInputDevice> EnumAudioInputDevices();
+
 struct RecordingConfig {
     CaptureShape shape = CaptureShape::Region;
     RECT regionScreenRect{};
@@ -17,6 +25,8 @@ struct RecordingConfig {
     HMONITOR targetMonitor = nullptr;
     int fps = 60;  // 30, 50, 60, or 120
     bool audioEnabled = true;
+    bool micEnabled = false;
+    std::wstring micDeviceId;
     bool showCursor = true;
     bool forceCpuPath = false;
     std::wstring outputPath;
@@ -27,6 +37,7 @@ struct RecordingStats {
     bool paused = false;
     bool hwAccelerated = false;
     bool audioActive = false;
+    bool micActive = false;
     uint64_t elapsedMs = 0;
     uint64_t encodedFrames = 0;
     uint64_t wgcFramesReceived = 0;

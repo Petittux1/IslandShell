@@ -598,6 +598,16 @@ bool PasteShortcutsFromClipboard(HWND owner, const std::wstring& destDir) {
     return CreateShortcutsInDirectory(paths, destDir);
 }
 
+bool IsContextMenuXiaomiShareEnabled() {
+    PWSTR appData = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &appData)) || !appData) {
+        return true;
+    }
+    std::wstring ini = std::wstring(appData) + L"\\MacIslandDock\\finder_prefs.ini";
+    CoTaskMemFree(appData);
+    return GetPrivateProfileIntW(L"ContextMenu", L"xiaomiShare", 1, ini.c_str()) != 0;
+}
+
 bool IsXiaomiShareAvailable() {
     CLSID clsid{};
     return ResolveXiaomiShareClsid(clsid, nullptr);

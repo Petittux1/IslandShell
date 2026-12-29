@@ -45,6 +45,7 @@ int RunCliTest(int argc, LPWSTR* argv) {
     std::wstring logPath;
     bool testPause = false;
     bool noAudio = false;
+    bool enableMic = false;
     bool forceCpu = false;
     for (int i = 1; i < argc; i++) {
         if (wcscmp(argv[i], L"--log") == 0 && i + 1 < argc) {
@@ -53,12 +54,27 @@ int RunCliTest(int argc, LPWSTR* argv) {
             testPause = true;
         } else if (wcscmp(argv[i], L"--no-audio") == 0) {
             noAudio = true;
+        } else if (wcscmp(argv[i], L"--mic") == 0) {
+            enableMic = true;
         } else if (wcscmp(argv[i], L"--cpu") == 0) {
             forceCpu = true;
         }
     }
 
     for (int i = 1; i < argc; i++) {
+        if (wcscmp(argv[i], L"--list-mics") == 0) {
+            const auto mics = macsnip::EnumAudioInputDevices();
+            std::string rep = "OK mics count=" + std::to_string(mics.size());
+            for (const auto& d : mics) {
+                char n8[256]{};
+                WideCharToMultiByte(CP_UTF8, 0, d.name.c_str(), -1, n8, sizeof(n8) - 1, nullptr, nullptr);
+                rep += d.isDefault ? " [DEFAULT:" : " [";
+                rep += n8;
+                rep += "]";
+            }
+            WriteTestLog(logPath, rep);
+            return 0;
+        }
         if (wcscmp(argv[i], L"--test-screenshot") == 0 && i + 1 < argc) {
             const std::wstring path = argv[i + 1];
             macsnip::CapturedBitmap bmp{};
@@ -100,6 +116,7 @@ int RunCliTest(int argc, LPWSTR* argv) {
             cfg.targetMonitor = mon;
             cfg.fps = fps;
             cfg.audioEnabled = !noAudio;
+            cfg.micEnabled = enableMic;
             cfg.showCursor = true;
             cfg.forceCpuPath = forceCpu;
             cfg.outputPath = path;
@@ -130,7 +147,7 @@ int RunCliTest(int argc, LPWSTR* argv) {
                                       : 0.0;
             char buf[512]{};
             std::snprintf(buf, sizeof(buf),
-                          "OK record target=%dfps actual=%.1ffps frames=%llu wgc=%llu bgraChg=%u bltErr=%llu wrErr=%llu audPkt=%llu devRem=0x%08X elapsed=%llums size=%dx%d hw=%d audio=%d bytes=%llu",
+                          "OK record target=%dfps actual=%.1ffps frames=%llu wgc=%llu bgraChg=%u bltErr=%llu wrErr=%llu audPkt=%llu devRem=0x%08X elapsed=%llums size=%dx%d hw=%d audio=%d mic=%d bytes=%llu",
                           fps, effFps,
                           static_cast<unsigned long long>(st.encodedFrames),
                           static_cast<unsigned long long>(st.wgcFramesReceived),
@@ -143,6 +160,7 @@ int RunCliTest(int argc, LPWSTR* argv) {
                           st.outWidth, st.outHeight,
                           st.hwAccelerated ? 1 : 0,
                           st.audioActive ? 1 : 0,
+                          st.micActive ? 1 : 0,
                           static_cast<unsigned long long>(bytes));
             WriteTestLog(logPath, buf);
             return (bytes > 4096 && st.encodedFrames > 0) ? 0 : 21;

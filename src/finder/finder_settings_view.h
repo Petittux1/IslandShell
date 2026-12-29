@@ -123,6 +123,8 @@ private:
     D2D1_RECT_F m_workspacesToggleRect{};
     D2D1_RECT_F m_cloudBadgesToggleRect{};
     D2D1_RECT_F m_viewSegRects[3]{};
+    D2D1_RECT_F m_cardCtxMenuRect{};
+    D2D1_RECT_F m_ctxXiaomiToggleRect{};
 
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2d;
     uint64_t m_lastRtGen = 0;

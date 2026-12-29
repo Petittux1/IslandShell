@@ -13,6 +13,7 @@ struct FinderPrefs {
     bool shelfEnabled = true;
     bool workspacesEnabled = true;
     bool cloudBadgesEnabled = true;
+    bool ctxShowXiaomiShare = true;
 };
 
 struct SavedWorkspace {
@@ -41,6 +42,7 @@ inline FinderPrefs LoadFinderPrefs() {
     p.shelfEnabled = GetPrivateProfileIntW(L"Finder", L"shelfEnabled", 1, ini.c_str()) != 0;
     p.workspacesEnabled = GetPrivateProfileIntW(L"Finder", L"workspacesEnabled", 1, ini.c_str()) != 0;
     p.cloudBadgesEnabled = GetPrivateProfileIntW(L"Finder", L"cloudBadgesEnabled", 1, ini.c_str()) != 0;
+    p.ctxShowXiaomiShare = GetPrivateProfileIntW(L"ContextMenu", L"xiaomiShare", 1, ini.c_str()) != 0;
     return p;
 }
 
@@ -51,6 +53,7 @@ inline void SaveFinderPrefs(const FinderPrefs& p) {
     WritePrivateProfileStringW(L"Finder", L"shelfEnabled", p.shelfEnabled ? L"1" : L"0", ini.c_str());
     WritePrivateProfileStringW(L"Finder", L"workspacesEnabled", p.workspacesEnabled ? L"1" : L"0", ini.c_str());
     WritePrivateProfileStringW(L"Finder", L"cloudBadgesEnabled", p.cloudBadgesEnabled ? L"1" : L"0", ini.c_str());
+    WritePrivateProfileStringW(L"ContextMenu", L"xiaomiShare", p.ctxShowXiaomiShare ? L"1" : L"0", ini.c_str());
 }
 
 inline std::vector<std::wstring> LoadShelfPaths() {

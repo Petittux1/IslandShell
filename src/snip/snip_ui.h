@@ -86,6 +86,8 @@ private:
     void SetShape(CaptureShape shape);
     void SetFps(int fps);
     void ToggleAudio();
+    void ToggleMic();
+    void ShowMicDeviceMenu();
     void ToggleCursor();
     void HandleCaptureSelection(const RECT& screenRect, HWND winHwnd, HMONITOR mon);
     void CommitScreenshot(const RECT& screenRect);
