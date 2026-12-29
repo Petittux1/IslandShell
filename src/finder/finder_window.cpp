@@ -5094,6 +5094,29 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             if (m_previewWing) m_previewWing->SetOwnerActive(m_active);
             RenderChrome();
             return 0;
+        case WM_SETTINGCHANGE:
+        case WM_POWERBROADCAST: {
+            const bool isSettingRefresh = (msg == WM_SETTINGCHANGE) &&
+                (lParam == 0 ||
+                 _wcsicmp(reinterpret_cast<PCWSTR>(lParam), L"ImmersiveColorSet") == 0 ||
+                 wParam == SPI_SETHIGHCONTRAST);
+            const bool isPowerRefresh = (msg == WM_POWERBROADCAST) && (wParam == PBT_APMPOWERSTATUSCHANGE);
+            if (isSettingRefresh || isPowerRefresh) {
+                if (m_theme.backdropMode == 1) {
+                    MARGINS glassMargins{
+                        macui::DipToPx(kSidebarW + kCardRadius, m_dpiScale),
+                        macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale),
+                        macui::DipToPx(kTitlebarH + kCardRadius, m_dpiScale),
+                        macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale)
+                    };
+                    m_lastAcrylicEnabled = m_theme.transparency > 0.005f;
+                    macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, m_lastAcrylicEnabled, true, false);
+                    RenderChrome();
+                }
+                if (m_settingsView) m_settingsView->RefreshSystemTransparencyStatus();
+            }
+            break;
+        }
         case WM_DPICHANGED: {
             m_dpiScale = static_cast<float>(HIWORD(wParam)) / 96.0f;
             DiscardD2D();

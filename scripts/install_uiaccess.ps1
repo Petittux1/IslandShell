@@ -292,6 +292,43 @@ if (-not (Test-Path $winlogonKey)) {
 Set-ItemProperty -Path $winlogonKey -Name 'Shell' -Type String -Value "`"$destLauncher`" --shell"
 Write-Host "Updated HKCU\...\Winlogon\Shell = `"$destLauncher`" --shell"
 
+# 7b. Check Windows Transparency Effects (EnableTransparency=0 forces flat opaque gray for Acrylic & Island Liquid Glass)
+try {
+    $persKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+    $etProp = Get-ItemProperty -Path $persKey -Name 'EnableTransparency' -ErrorAction SilentlyContinue
+    if ($null -ne $etProp -and [int]$etProp.EnableTransparency -eq 0) {
+        Write-Host ""
+        Write-Host "WARNING: Windows Transparency Effects are currently OFF (EnableTransparency = 0)." -ForegroundColor Yellow
+        Write-Host "         Acrylic and Dynamic Island Liquid Glass will appear as flat opaque gray until enabled." -ForegroundColor Yellow
+        if ($Interactive) {
+            $ansTr = Read-Host "Enable Windows Transparency Effects now so Acrylic & Island Liquid Glass work? [Y/n]"
+            if ([string]::IsNullOrWhiteSpace($ansTr) -or $ansTr -match '^(y|yes|o|oui)$') {
+                Set-ItemProperty -Path $persKey -Name 'EnableTransparency' -Type DWord -Value 1 -Force
+                if (-not ('IslandShellThemeBroadcast' -as [type])) {
+                    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class IslandShellThemeBroadcast {
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr SendMessageTimeout(
+        IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam,
+        uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
+    public static void Notify() {
+        UIntPtr res;
+        SendMessageTimeout(new IntPtr(0xffff), 0x001A, UIntPtr.Zero, "ImmersiveColorSet", 2, 500, out res);
+    }
+}
+'@
+                }
+                [IslandShellThemeBroadcast]::Notify()
+                Write-Host "Enabled Windows Transparency Effects." -ForegroundColor Green
+            }
+        } else {
+            Write-Host "         Tip: open Finder Settings -> Glass & Backdrop -> 'Enable now', or Windows Settings -> Personalization -> Colors -> Transparency effects." -ForegroundColor Yellow
+        }
+    }
+} catch {}
+
 Write-Host ""
 Write-Host "Installation complete!"
 if ($Interactive) {

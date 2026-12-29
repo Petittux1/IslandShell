@@ -3,6 +3,7 @@
 #include "../mac_icon_pack.h"
 #include "../version.h"
 
+#include <shellapi.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -56,6 +57,7 @@ bool FinderSettingsView::Create(HWND parent, const FinderSettingsCallbacks& cb) 
     m_dpiScale = macui::GetWindowDpiScale(parent);
     m_theme = macui::LoadGradientTheme();
     m_updSettings = macupdater::LoadUpdaterSettings();
+    m_sysTransp = macui::QuerySystemTransparencyStatus();
 
     HINSTANCE hInst = GetModuleHandleW(nullptr);
     static bool s_reg = false;
@@ -96,7 +98,8 @@ void FinderSettingsView::SetVisible(bool visible) {
     ShowWindow(m_hwnd, visible ? SW_SHOW : SW_HIDE);
     if (visible) {
         m_theme = macui::LoadGradientTheme();
-    m_updSettings = macupdater::LoadUpdaterSettings();
+        m_updSettings = macupdater::LoadUpdaterSettings();
+        m_sysTransp = macui::QuerySystemTransparencyStatus();
         m_scrollY = 0.0f;
         InvalidateRect(m_hwnd, nullptr, FALSE);
     }
@@ -129,6 +132,16 @@ void FinderSettingsView::SyncPrefs(const FinderPrefs& prefs) {
     m_prefs = prefs;
     m_updSettings = macupdater::LoadUpdaterSettings();
     if (m_hwnd && IsWindow(m_hwnd)) InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void FinderSettingsView::RefreshSystemTransparencyStatus() {
+    m_sysTransp = macui::QuerySystemTransparencyStatus();
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        RECT rc{};
+        GetClientRect(m_hwnd, &rc);
+        ComputeLayout(macui::PxToDip(rc.right - rc.left, m_dpiScale));
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+    }
 }
 
 void FinderSettingsView::EnsureD2D() {
@@ -252,7 +265,8 @@ void FinderSettingsView::ComputeLayout(float viewW) {
     // Card 2.5: Glass & Backdrop (Opaque | Acrylic | HyperGlass)
     y = m_cardAccentRect.bottom + 12.0f;
     const bool isHg = (m_theme.backdropMode == 2);
-    m_cardTranspRect = D2D1::RectF(left, y, right, y + (isHg ? 214.0f : 112.0f));
+    const bool showSysWarn = m_sysTransp.HasBlocker();
+    m_cardTranspRect = D2D1::RectF(left, y, right, y + (isHg ? 214.0f : 112.0f) + (showSysWarn ? 48.0f : 0.0f));
     m_transpToggleRect = D2D1::RectF(0, 0, 0, 0);
     {
         float bSegW = 246.0f;
@@ -275,6 +289,14 @@ void FinderSettingsView::ComputeLayout(float viewW) {
     } else {
         m_sldHgFrostRect = m_sldHgRefractRect = m_sldHgTintRect = m_sldHgSatRect = D2D1::RectF(0, 0, 0, 0);
         m_hgFreezeToggleRect = D2D1::RectF(0, 0, 0, 0);
+    }
+    if (showSysWarn) {
+        m_sysTranspBannerRect = D2D1::RectF(left + 16.0f, m_cardTranspRect.bottom - 44.0f, right - 16.0f, m_cardTranspRect.bottom - 10.0f);
+        m_sysTranspBtnRect = D2D1::RectF(m_sysTranspBannerRect.right - 118.0f, m_sysTranspBannerRect.top + 4.0f,
+                                         m_sysTranspBannerRect.right - 6.0f, m_sysTranspBannerRect.bottom - 4.0f);
+    } else {
+        m_sysTranspBannerRect = D2D1::RectF(0, 0, 0, 0);
+        m_sysTranspBtnRect = D2D1::RectF(0, 0, 0, 0);
     }
 
     // Card 2.8: macOS Icon Pack
@@ -678,6 +700,70 @@ void FinderSettingsView::Paint(HDC targetDc) {
                        trValStr);
         }
 
+        if (m_sysTransp.HasBlocker()) {
+            D2D1_ROUNDED_RECT bRr = D2D1::RoundedRect(m_sysTranspBannerRect, 8.0f, 8.0f);
+            br->SetColor(macui::D2DColor(0xFFB830, 0.12f));
+            rt->FillRoundedRectangle(bRr, br.Get());
+            br->SetColor(macui::D2DColor(0xFFB830, 0.34f));
+            rt->DrawRoundedRectangle(bRr, br.Get(), 1.0f);
+
+            WCHAR warnGlyph = L'\uE7BA';
+            br->SetColor(macui::D2DColor(0xFFCA52, 0.96f));
+            if (m_fontGlyph) {
+                rt->DrawTextW(&warnGlyph, 1, m_fontGlyph.Get(),
+                              D2D1::RectF(m_sysTranspBannerRect.left + 8.0f, m_sysTranspBannerRect.top,
+                                          m_sysTranspBannerRect.left + 28.0f, m_sysTranspBannerRect.bottom),
+                              br.Get());
+            }
+
+            PCWSTR warnMsg = nullptr;
+            PCWSTR warnBtn = nullptr;
+            if (!m_sysTransp.windowsTransparencyEnabled) {
+                warnMsg = maci18n::Pick(
+                    lang,
+                    L"Windows Transparency Effects are OFF (blocks Acrylic & Island Glass)",
+                    L"Transparence Windows d\u00e9sactiv\u00e9e (bloque Acrylique et Island)",
+                    L"Windows \u900f\u660e\u6548\u679c\u5df2\u5173\u95ed\uff08\u4e9a\u514b\u529b\u4e0e\u7075\u52a8\u5c9b\u73bb\u7483\u4e0d\u53ef\u7528\uff09");
+                warnBtn = maci18n::Pick(lang, L"Enable now", L"Activer", L"\u7acb\u5373\u5f00\u542f");
+            } else if (m_sysTransp.energySaverOn) {
+                warnMsg = maci18n::Pick(
+                    lang,
+                    L"Windows Energy Saver is ON (disables Acrylic & Island Glass)",
+                    L"\u00c9conomiseur d'\u00e9nergie actif (d\u00e9sactive Acrylique et Island)",
+                    L"Windows \u8282\u80fd\u6a21\u5f0f\u5df2\u5f00\u542f\uff08\u7cfb\u7edf\u7981\u7528\u4e9a\u514b\u529b\u4e0e\u73bb\u7483\uff09");
+                warnBtn = maci18n::Pick(lang, L"Power Settings", L"Alimentation", L"\u7535\u6e90\u8bbe\u7f6e");
+            } else {
+                warnMsg = maci18n::Pick(
+                    lang,
+                    L"Windows High Contrast is ON (disables system glass)",
+                    L"Contraste \u00e9lev\u00e9 Windows actif (d\u00e9sactive le verre)",
+                    L"Windows \u9ad8\u5bf9\u6bd4\u5ea6\u5df2\u5f00\u542f\uff08\u7981\u7528\u7cfb\u7edf\u73bb\u7483\uff09");
+                warnBtn = maci18n::Pick(lang, L"Settings", L"Param\u00e8tres", L"\u6253\u5f00\u8bbe\u7f6e");
+            }
+
+            br->SetColor(macui::D2DColor(0xFFE3A1, 0.96f));
+            ComPtr<IDWriteInlineObject> ellipsis;
+            m_dw->CreateEllipsisTrimmingSign(m_fontSmall.Get(), &ellipsis);
+            DWRITE_TRIMMING prevTrim{};
+            ComPtr<IDWriteInlineObject> prevSign;
+            m_fontSmall->GetTrimming(&prevTrim, &prevSign);
+            if (ellipsis) {
+                DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+                m_fontSmall->SetTrimming(&trim, ellipsis.Get());
+            }
+            rt->DrawTextW(warnMsg, static_cast<UINT32>(wcslen(warnMsg)), m_fontSmall.Get(),
+                          D2D1::RectF(m_sysTranspBannerRect.left + 32.0f, m_sysTranspBannerRect.top,
+                                      m_sysTranspBtnRect.left - 8.0f, m_sysTranspBannerRect.bottom),
+                          br.Get());
+            m_fontSmall->SetTrimming(&prevTrim, prevSign.Get());
+
+            macui::DrawLiquidGlassPill(rt, br.Get(), m_sysTranspBtnRect, 6.0f, false, m_hoverId == 97, effAccentRgb);
+            br->SetColor(macui::kTextPrimaryD2D());
+            m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            rt->DrawTextW(warnBtn, static_cast<UINT32>(wcslen(warnBtn)), m_fontSmall.Get(), m_sysTranspBtnRect, br.Get());
+            m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        }
+
         // Card 2.8: macOS Icon Pack
         drawCard(m_cardIconPackRect);
         br->SetColor(macui::kTextPrimaryD2D());
@@ -1045,6 +1131,7 @@ int FinderSettingsView::HitId(float x, float y) const {
     if (PtIn(m_gradToggleRect, x, y)) return 98;
     for (int i = 0; i < 3; i++) if (PtIn(m_backdropSegRects[i], x, y)) return 92 + i;
     if (m_theme.backdropMode == 2 && PtIn(m_hgFreezeToggleRect, x, y)) return 95;
+    if (m_sysTransp.HasBlocker() && PtIn(m_sysTranspBtnRect, x, y)) return 97;
     if (PtIn(m_transpToggleRect, x, y)) return 96;
     if (PtIn(m_btnAddRect, x, y)) return 1;
     if (PtIn(m_btnRemRect, x, y)) return 2;
@@ -1357,6 +1444,22 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 m_theme.transparencyEnabled = !m_theme.transparencyEnabled;
                 m_theme.backdropMode = m_theme.transparencyEnabled ? 1 : 0;
                 NotifyTheme(true);
+            } else if (id == 97) {
+                if (!m_sysTransp.windowsTransparencyEnabled) {
+                    macui::EnableWindowsTransparencyEffects();
+                    m_sysTransp = macui::QuerySystemTransparencyStatus();
+                    RECT rc{};
+                    GetClientRect(m_hwnd, &rc);
+                    ComputeLayout(macui::PxToDip(rc.right - rc.left, m_dpiScale));
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                    if (m_parent && IsWindow(m_parent)) {
+                        PostMessageW(m_parent, WM_SETTINGCHANGE, 0, 0);
+                    }
+                } else if (m_sysTransp.energySaverOn) {
+                    ShellExecuteW(m_hwnd, L"open", L"ms-settings:powersleep", nullptr, nullptr, SW_SHOWNORMAL);
+                } else {
+                    ShellExecuteW(m_hwnd, L"open", L"ms-settings:easeofaccess-highcontrast", nullptr, nullptr, SW_SHOWNORMAL);
+                }
             } else if (id == 1 && m_theme.colorCount < 3) {
                 int idx = m_theme.colorCount++;
                 m_theme.dotX[idx] = std::fmod(m_theme.dotX[0] + 0.33f * idx, 1.0f);

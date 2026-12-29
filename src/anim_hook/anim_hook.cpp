@@ -72,9 +72,10 @@ bool CloakSelf(HWND hwnd, bool allowAlphaBackup = false) {
             // toggling WS_EX_LAYERED destroys DWMWA_SYSTEMBACKDROP_TYPE composition (turns flat gray).
             DWORD backdropType = 0;
             const bool hasSystemBackdrop =
-                SUCCEEDED(DwmGetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38),
-                                                &backdropType, sizeof(backdropType))) &&
-                backdropType >= 2;
+                (SUCCEEDED(DwmGetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38),
+                                                 &backdropType, sizeof(backdropType))) &&
+                 backdropType >= 2) ||
+                GetPropW(hwnd, L"MacAcrylicFallback") != nullptr;
             const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             if (!hasSystemBackdrop && (ex & (WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP)) == 0) {
                 SetPropW(hwnd, kAlphaCloakedProp, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(1)));
@@ -102,6 +103,9 @@ void RefreshSystemBackdropAfterUncloak(HWND hwnd) {
         DWORD none = 1u;
         DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38), &none, sizeof(none));
         DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38), &curBackdrop, sizeof(curBackdrop));
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    } else if (GetPropW(hwnd, L"MacAcrylicFallback") != nullptr) {
         SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }

@@ -1880,6 +1880,19 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             macui::RepaintOnMonitorChange(m_hwnd, m_paintMonitor);
             if (m_hyperGlass.IsAttached()) m_hyperGlass.UpdateBounds();
             break;
+        case WM_SETTINGCHANGE:
+        case WM_POWERBROADCAST: {
+            const bool isSettingRefresh = (msg == WM_SETTINGCHANGE) &&
+                (lParam == 0 ||
+                 _wcsicmp(reinterpret_cast<PCWSTR>(lParam), L"ImmersiveColorSet") == 0 ||
+                 wParam == SPI_SETHIGHCONTRAST);
+            const bool isPowerRefresh = (msg == WM_POWERBROADCAST) && (wParam == PBT_APMPOWERSTATUSCHANGE);
+            if ((isSettingRefresh || isPowerRefresh) && m_theme.backdropMode == 1) {
+                UpdateLiquidGlassMargins(true);
+                Render();
+            }
+            break;
+        }
         case WM_DPICHANGED: {
             m_dpiScale = static_cast<float>(HIWORD(wParam)) / 96.0f;
             DiscardD2D();

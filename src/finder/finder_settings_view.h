@@ -40,6 +40,7 @@ public:
     void SetDpiScale(float dpiScale);
     void SyncFinderState(bool showHidden, bool isDefaultFm, int currentViewMode);
     void SyncPrefs(const FinderPrefs& prefs);
+    void RefreshSystemTransparencyStatus();
 
 private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -65,6 +66,7 @@ private:
     int m_viewMode = 0;
     FinderPrefs m_prefs;
     macupdater::UpdaterSettings m_updSettings{};
+    macui::SystemTransparencyStatus m_sysTransp{};
 
     float m_scrollY = 0.0f;
     float m_contentH = 660.0f;
@@ -107,6 +109,8 @@ private:
     D2D1_RECT_F m_sldHgTintRect{};
     D2D1_RECT_F m_sldHgSatRect{};
     D2D1_RECT_F m_hgFreezeToggleRect{};
+    D2D1_RECT_F m_sysTranspBannerRect{};
+    D2D1_RECT_F m_sysTranspBtnRect{};
     D2D1_RECT_F m_cardIconPackRect{};
     D2D1_RECT_F m_iconFinderToggleRect{};
     D2D1_RECT_F m_iconDesktopToggleRect{};

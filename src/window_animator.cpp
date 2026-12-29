@@ -1373,9 +1373,10 @@ bool WindowAnimator::HideWindowForAnim(HWND hWnd) {
     if (!st.wasLayered) {
         DWORD backdropType = 0;
         const bool hasSystemBackdrop =
-            SUCCEEDED(DwmGetWindowAttribute(hWnd, static_cast<DWMWINDOWATTRIBUTE>(38),
-                                            &backdropType, sizeof(backdropType))) &&
-            backdropType >= 2;
+            (SUCCEEDED(DwmGetWindowAttribute(hWnd, static_cast<DWMWINDOWATTRIBUTE>(38),
+                                             &backdropType, sizeof(backdropType))) &&
+             backdropType >= 2) ||
+            GetPropW(hWnd, L"MacAcrylicFallback") != nullptr;
         if (hasSystemBackdrop) {
             std::lock_guard<std::mutex> lock(m_hiddenMutex);
             m_hiddenWindows.erase(hWnd);

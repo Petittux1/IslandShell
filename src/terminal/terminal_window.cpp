@@ -852,6 +852,20 @@ LRESULT MacTerminalWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
             }
             Render();
             return 0;
+        case WM_SETTINGCHANGE:
+        case WM_POWERBROADCAST: {
+            const bool isSettingRefresh = (msg == WM_SETTINGCHANGE) &&
+                (lp == 0 ||
+                 _wcsicmp(reinterpret_cast<PCWSTR>(lp), L"ImmersiveColorSet") == 0 ||
+                 wp == SPI_SETHIGHCONTRAST);
+            const bool isPowerRefresh = (msg == WM_POWERBROADCAST) && (wp == PBT_APMPOWERSTATUSCHANGE);
+            if ((isSettingRefresh || isPowerRefresh) && m_theme.backdropMode == 1) {
+                MARGINS m{-1, -1, -1, -1};
+                macui::ApplyMacLiquidGlassBackdrop(m_hwnd, m, true, true, false);
+                Render();
+            }
+            break;
+        }
         case WM_DPICHANGED: {
             m_dpiScale = static_cast<float>(HIWORD(wp)) / 96.0f;
             const auto* prc = reinterpret_cast<const RECT*>(lp);

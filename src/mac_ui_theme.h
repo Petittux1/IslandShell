@@ -108,6 +108,84 @@ inline void EnableMacDarkModeForApp() {
     }
 }
 
+struct SystemTransparencyStatus {
+    bool windowsTransparencyEnabled = true;
+    bool energySaverOn = false;
+    bool highContrastOn = false;
+    bool HasBlocker() const { return !windowsTransparencyEnabled || energySaverOn || highContrastOn; }
+};
+
+inline SystemTransparencyStatus QuerySystemTransparencyStatus() {
+    SystemTransparencyStatus st{};
+    DWORD val = 1;
+    DWORD sz = sizeof(val);
+    if (RegGetValueW(HKEY_CURRENT_USER,
+                     L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                     L"EnableTransparency", RRF_RT_REG_DWORD, nullptr, &val, &sz) == ERROR_SUCCESS) {
+        st.windowsTransparencyEnabled = (val != 0);
+    }
+    SYSTEM_POWER_STATUS sps{};
+    if (GetSystemPowerStatus(&sps)) {
+        st.energySaverOn = (sps.SystemStatusFlag != 0);
+    }
+    HIGHCONTRASTW hc{};
+    hc.cbSize = sizeof(hc);
+    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0)) {
+        st.highContrastOn = (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+    }
+    return st;
+}
+
+inline bool EnableWindowsTransparencyEffects() {
+    DWORD one = 1;
+    LSTATUS st = RegSetKeyValueW(
+        HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"EnableTransparency", REG_DWORD, &one, sizeof(one));
+    if (st != ERROR_SUCCESS) return false;
+    // Broadcast asynchronously so UI thread never stalls on a hung top-level window.
+    // Dynamic Island listens for WM_SETTINGCHANGE("ImmersiveColorSet") and calls RenewAllGlass().
+    HANDLE th = CreateThread(nullptr, 0, [](LPVOID) -> DWORD {
+        DWORD_PTR res = 0;
+        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0,
+                            reinterpret_cast<LPARAM>(L"ImmersiveColorSet"),
+                            SMTO_ABORTIFHUNG, 500, &res);
+        return 0;
+    }, nullptr, 0, nullptr);
+    if (th) CloseHandle(th);
+    return true;
+}
+
+inline bool ApplyWin10AcrylicFallback(HWND hwnd, bool enable) {
+    if (!hwnd) return false;
+    struct AccentPolicy {
+        int state;
+        int flags;
+        DWORD color;
+        int animationId;
+    };
+    struct WinCompAttrData {
+        int attrib;
+        void* pvData;
+        SIZE_T cbData;
+    };
+    using SetWca_t = BOOL(WINAPI*)(HWND, WinCompAttrData*);
+    static const auto fn = reinterpret_cast<SetWca_t>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetWindowCompositionAttribute"));
+    if (!fn) return false;
+    // State 4 = ACCENT_ENABLE_ACRYLICBLURBEHIND, 0 = ACCENT_DISABLED.
+    // Non-zero low alpha (0x01) activates DWM blur on Win10/21H2 while letting our D2D layer control tint.
+    AccentPolicy policy{enable ? 4 : 0, 0, enable ? 0x0112141Cu : 0u, 0};
+    WinCompAttrData data{19 /* WCA_ACCENT_POLICY */, &policy, sizeof(policy)};
+    BOOL ok = fn(hwnd, &data);
+    if (enable && ok) {
+        SetPropW(hwnd, L"MacAcrylicFallback", reinterpret_cast<HANDLE>(1));
+    } else {
+        RemovePropW(hwnd, L"MacAcrylicFallback");
+    }
+    return ok != FALSE;
+}
+
 inline void ApplyMacLiquidGlassBackdrop(HWND hwnd, const MARGINS& glassMargins,
                                         bool enableAcrylic = true, bool forceRefresh = false,
                                         bool enableTransparentGlass = false) {
@@ -129,6 +207,9 @@ inline void ApplyMacLiquidGlassBackdrop(HWND hwnd, const MARGINS& glassMargins,
     // pass through a clean "opaque" state first (verified by pixel readback).
     if (!enableTransparentGlass && GetPropW(hwnd, L"MacHgTransparent")) {
         RemovePropW(hwnd, L"MacHgTransparent");
+        if (GetPropW(hwnd, L"MacAcrylicFallback")) {
+            ApplyWin10AcrylicFallback(hwnd, false);
+        }
         DWORD none = 1u;
         DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38), &none, sizeof(none));
         DwmExtendFrameIntoClientArea(hwnd, &glassMargins);
@@ -148,8 +229,14 @@ inline void ApplyMacLiquidGlassBackdrop(HWND hwnd, const MARGINS& glassMargins,
         DWORD none = 1u;  // DWMSBT_NONE — forces DWM to rebuild Acrylic after DWMWA_CLOAK
         DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38), &none, sizeof(none));
     }
-    DWORD backdrop = enableAcrylic ? 3u : 1u;  // 3 = DWMSBT_TRANSIENTWINDOW (Win11 Acrylic), 1 = DWMSBT_NONE
-    DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38), &backdrop, sizeof(backdrop));
+    DWORD backdrop = enableAcrylic ? 3u : 1u;  // 3 = DWMSBT_TRANSIENTWINDOW (Win11 22H2+ Acrylic), 1 = DWMSBT_NONE
+    const HRESULT hrSb = DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38), &backdrop, sizeof(backdrop));
+    if (enableAcrylic && FAILED(hrSb)) {
+        // Windows 10 & Windows 11 21H2 (build < 22621) do not implement DWMWA_SYSTEMBACKDROP_TYPE (38).
+        ApplyWin10AcrylicFallback(hwnd, true);
+    } else if (GetPropW(hwnd, L"MacAcrylicFallback")) {
+        ApplyWin10AcrylicFallback(hwnd, false);
+    }
     DwmExtendFrameIntoClientArea(hwnd, &glassMargins);
     if (enableTransparentGlass) {
         // On Win11, DWMSBT_NONE + ExtendFrame renders an opaque black sheet unless
@@ -195,6 +282,11 @@ inline void RefreshSystemBackdropAfterUncloak(HWND hwnd) {
         DWORD none = 1u;
         DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38), &none, sizeof(none));
         DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38), &curBackdrop, sizeof(curBackdrop));
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    } else if (GetPropW(hwnd, L"MacAcrylicFallback") != nullptr) {
+        ApplyWin10AcrylicFallback(hwnd, false);
+        ApplyWin10AcrylicFallback(hwnd, true);
         SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
