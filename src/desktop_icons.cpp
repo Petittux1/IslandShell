@@ -413,6 +413,30 @@ std::wstring PeekFirstDropPath(IDataObject* dataObj) {
     return res;
 }
 
+constexpr UINT_PTR kDesktopListSubclassId = 0x5103;
+
+LRESULT CALLBACK DesktopListSubclassProc(
+    HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR uIdSubclass, DWORD_PTR) {
+    switch (msg) {
+        case WM_NCCALCSIZE: {
+            LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            if (style & (WS_VSCROLL | WS_HSCROLL)) {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, style & ~(WS_VSCROLL | WS_HSCROLL));
+            }
+            break;
+        }
+        case WM_VSCROLL:
+        case WM_HSCROLL:
+        case WM_MOUSEWHEEL:
+        case WM_MOUSEHWHEEL:
+            return 0;
+        case WM_NCDESTROY:
+            RemoveWindowSubclass(hwnd, DesktopListSubclassProc, uIdSubclass);
+            break;
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
 }  // namespace
 
 class DesktopDropTarget final : public IDropTarget {
@@ -573,7 +597,7 @@ bool DesktopIcons::Attach(HWND parentWallpaperWnd, float dpiScale) {
     int w = std::max(100, static_cast<int>(rc.right - rc.left) - ml - mr);
     int h = std::max(100, static_cast<int>(rc.bottom - rc.top) - mt - mb);
 
-    DWORD style = WS_CHILD | WS_CLIPSIBLINGS | LVS_ICON | LVS_ALIGNLEFT | LVS_EDITLABELS;
+    DWORD style = WS_CHILD | WS_CLIPSIBLINGS | LVS_ICON | LVS_ALIGNLEFT | LVS_EDITLABELS | LVS_NOSCROLL;
     m_list = CreateWindowExW(
         0, WC_LISTVIEWW, L"", style,
         ml, mt, w, h,
@@ -599,6 +623,8 @@ bool DesktopIcons::Attach(HWND parentWallpaperWnd, float dpiScale) {
         ListView_SetImageList(m_list, m_imageList, LVSIL_NORMAL);
     }
     ListView_SetIconSpacing(m_list, m_cellW, m_cellH);
+    SetWindowSubclass(m_list, DesktopListSubclassProc, kDesktopListSubclassId, 0);
+    ShowScrollBar(m_list, SB_BOTH, FALSE);
 
     // Allow Medium-integrity apps to drop files onto the UIAccess desktop.
     constexpr UINT kWmCopyGlobalData = 0x0049;
@@ -676,6 +702,7 @@ void DesktopIcons::Detach() {
     }
     if (m_list) {
         SavePositions();
+        RemoveWindowSubclass(m_list, DesktopListSubclassProc, kDesktopListSubclassId);
         DestroyWindow(m_list);
         m_list = nullptr;
     }
@@ -802,12 +829,16 @@ void DesktopIcons::PlaceItemsOnGrid() {
     int listW = std::max(m_cellW, static_cast<int>(rc.right - rc.left));
     int listH = std::max(m_cellH, static_cast<int>(rc.bottom - rc.top));
 
-    int maxCols = std::max(1, listW / m_cellW);
-    int rowsPerCol = std::max(1, listH / m_cellH);
     int padX = static_cast<int>(std::lround(6.0f * m_dpiScale));
     int padY = static_cast<int>(std::lround(4.0f * m_dpiScale));
-    int maxX = std::max(padX, listW - m_cellW);
-    int maxY = std::max(padY, listH - m_cellH);
+    int extraRight = static_cast<int>(std::lround(8.0f * m_dpiScale));
+    int extraBottom = static_cast<int>(std::lround(16.0f * m_dpiScale));
+    int usableW = std::max(m_cellW, listW - padX - extraRight);
+    int usableH = std::max(m_cellH, listH - padY - extraBottom);
+    int maxCols = std::max(1, usableW / m_cellW);
+    int rowsPerCol = std::max(1, usableH / m_cellH);
+    int maxX = std::max(padX, listW - m_cellW - extraRight);
+    int maxY = std::max(padY, listH - m_cellH - extraBottom);
 
     std::vector<POINT> finalPos(m_items.size(), POINT{-1, -1});
 
@@ -878,7 +909,10 @@ void DesktopIcons::PlaceItemsOnGrid() {
                 }
             }
             occupied.insert({col, row});
-            finalPos[i] = CellToPixel(col, row);
+            POINT p = CellToPixel(col, row);
+            p.x = std::clamp<int>(p.x, padX, maxX);
+            p.y = std::clamp<int>(p.y, padY, maxY);
+            finalPos[i] = p;
         }
     }
 
@@ -887,6 +921,7 @@ void DesktopIcons::PlaceItemsOnGrid() {
         std::wstring key = m_items[i].isRecycleBin ? L"::recycle_bin::" : ToLower(m_items[i].fullPath);
         m_savedPos[key] = finalPos[i];
     }
+    ShowScrollBar(m_list, SB_BOTH, FALSE);
 }
 
 void DesktopIcons::Refresh() {
@@ -1870,8 +1905,10 @@ void DesktopIcons::ApplyInternalDrop(POINT dropPt) {
     int listH = std::max(m_cellH, static_cast<int>(rc.bottom - rc.top));
     int padX = static_cast<int>(std::lround(6.0f * m_dpiScale));
     int padY = static_cast<int>(std::lround(4.0f * m_dpiScale));
-    int maxX = std::max(padX, listW - m_cellW);
-    int maxY = std::max(padY, listH - m_cellH);
+    int extraRight = static_cast<int>(std::lround(8.0f * m_dpiScale));
+    int extraBottom = static_cast<int>(std::lround(16.0f * m_dpiScale));
+    int maxX = std::max(padX, listW - m_cellW - extraRight);
+    int maxY = std::max(padY, listH - m_cellH - extraBottom);
 
     int dx = dropPt.x - m_dragStartClient.x;
     int dy = dropPt.y - m_dragStartClient.y;
@@ -1888,8 +1925,10 @@ void DesktopIcons::ApplyInternalDrop(POINT dropPt) {
             m_savedPos[key] = POINT{nx, ny};
         }
     } else {
-        int maxCols = std::max(1, listW / m_cellW);
-        int maxRows = std::max(1, listH / m_cellH);
+        int usableW = std::max(m_cellW, listW - padX - extraRight);
+        int usableH = std::max(m_cellH, listH - padY - extraBottom);
+        int maxCols = std::max(1, usableW / m_cellW);
+        int maxRows = std::max(1, usableH / m_cellH);
 
         std::set<int> dragSet(m_dragIndices.begin(), m_dragIndices.end());
         std::set<std::pair<int, int>> occupied;
@@ -1932,6 +1971,8 @@ void DesktopIcons::ApplyInternalDrop(POINT dropPt) {
             }
             occupied.insert(chosen);
             POINT destPx = CellToPixel(chosen.first, chosen.second);
+            destPx.x = std::clamp<int>(destPx.x, padX, maxX);
+            destPx.y = std::clamp<int>(destPx.y, padY, maxY);
             ListView_SetItemPosition32(m_list, i, destPx.x, destPx.y);
             std::wstring key = m_items[i].isRecycleBin ? L"::recycle_bin::" : ToLower(m_items[i].fullPath);
             m_savedPos[key] = destPx;
@@ -2168,8 +2209,10 @@ bool DesktopIcons::HandleExternalDrop(IDataObject* dataObj, POINT dropScreenPt, 
     int listH = std::max(m_cellH, static_cast<int>(rc.bottom - rc.top));
     int padX = static_cast<int>(std::lround(6.0f * m_dpiScale));
     int padY = static_cast<int>(std::lround(4.0f * m_dpiScale));
-    int maxX = std::max(padX, listW - m_cellW);
-    int maxY = std::max(padY, listH - m_cellH);
+    int extraRight = static_cast<int>(std::lround(8.0f * m_dpiScale));
+    int extraBottom = static_cast<int>(std::lround(16.0f * m_dpiScale));
+    int maxX = std::max(padX, listW - m_cellW - extraRight);
+    int maxY = std::max(padY, listH - m_cellH - extraBottom);
 
     int cascade = 0;
     for (const auto& p : filtered) {
