@@ -7,6 +7,7 @@
 
 [![Release](https://img.shields.io/github/v/release/Petittux1/IslandShell?style=flat-square&color=0A84FF&label=%E7%89%88%E6%9C%AC)](https://github.com/Petittux1/IslandShell/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Petittux1/IslandShell/total?style=flat-square&color=30D158&label=%E4%B8%8B%E8%BD%BD%E9%87%8F)](https://github.com/Petittux1/IslandShell/releases)
+[![GitCode Mirror](https://img.shields.io/badge/%E5%9B%BD%E5%86%85%E9%95%9C%E5%83%8F-GitCode-FF4D4F?style=flat-square)](https://gitcode.com/Petittux/IslandShell)
 [![Stars](https://img.shields.io/github/stars/Petittux1/IslandShell?style=flat-square&color=FFD60A&label=Stars)](https://github.com/Petittux1/IslandShell/stargazers)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011%20x64-0A84FF?style=flat-square&logo=windows11&logoColor=white)](https://github.com/Petittux1/IslandShell/releases)
 [![RAM](https://img.shields.io/badge/WS--60%25_vs_Win11-30D158?style=flat-square)](#与原生-windows-11-的实测对比)
@@ -53,6 +54,18 @@
       <br><sub><b>MacFinder — 原生打印预览与设置</b></sub>
     </td>
   </tr>
+  <tr>
+    <td align="center" width="48%">
+      <img src="docs/screenshots/updater.png" alt="MacUpdater — 应用内更新（支持 GitHub 与 GitCode 国内镜像）" width="100%">
+      <br><sub><b>MacUpdater — 应用内更新（GitHub 与 GitCode 国内镜像）</b></sub>
+    </td>
+    <td align="center" width="52%">
+      <img src="docs/screenshots/snip_toolbar.jpg" alt="MacSnip 录屏工具条：30/50/60/120 FPS、系统声音与麦克风开关" width="100%">
+      <br>
+      <img src="docs/screenshots/snip_trimmer.jpg" alt="MacSnip 内置视频剪辑器，支持音画同步回放" width="100%">
+      <br><sub><b>MacSnip — 30/50/60/120 FPS 录屏（系统+麦克风）与视频剪辑器</b></sub>
+    </td>
+  </tr>
 </table>
 
 </div>
@@ -63,7 +76,7 @@
 
 既可与原生 Windows 共存运行（`--hide-taskbar`），也可完全替代 `explorer.exe` 作为 `Winlogon\Shell`（`--shell`），**运行时无需依赖 Windhawk**。在提供统一暗色**液态玻璃 / HyperGlass** 桌面、定制访达、活动监视器、ConPTY 终端、GPU 窗口动画与全盘秒搜的同时，即便同时开启程序坞 HyperGlass、HyperMouse、双屏实时灵动岛、桌宠、窗口动画与 macOS 图标包，**总工作集内存（WS）仍降低 60%、提交内存降低 59%、独立显存降低 38%、内核句柄减少 70%**。
 
-> **全局多语言实时联动：** 在**灵动岛设置**中切换语言（**简体中文 / English / Français**），灵动岛、程序坞、桌面、启动台、`MacFinder`、`MacActivityMonitor`、`MacTerminal`、音量 HUD 与 `Win+R` 运行框将全部实时同步更新。
+> **全局多语言实时联动：** 在**灵动岛设置**中切换语言（**简体中文 / English / Français**），灵动岛、程序坞、桌面、启动台、`MacFinder`、`MacActivityMonitor`、`MacTerminal`、`MacSnip`、`MacUpdater`、音量 HUD 与 `Win+R` 运行框将全部实时同步更新。
 
 **适合谁？** 希望在 Windows 11 上获得仿 macOS 桌面美化、液态玻璃灵动岛、程序坞与更轻量的 `explorer.exe` 资源管理器替代方案的用户——纯原生 **C++23 / Win32 / Direct2D** 实现，拒绝 Electron/WebView2 臃肿占用，运行时无需 Windhawk，随时一键回退原生桌面。
 
@@ -72,7 +85,7 @@
 ## 核心亮点
 
 - **🏝️ 灵动岛与启动台（`v4.0.0` 核心）**
-  灵动岛胶囊、置顶横幅及全部 56 个面板升级为 **DirectComposition GPU 渲染**（`WS_EX_NOREDIRECTIONBITMAP`，最高 **180 Hz**，零液态玻璃闪烁、开闭内容快照、面板关闭后 **5 秒防抖显存回收**）；**双屏独立动画帧率**（屏幕 / 144 / 120 / 90 / 60 / 30 FPS）；统一多线程 Direct2D GPU 管线、1 Hz 定时器合并与 5 秒低频探测节流；启动台**中文 IME 候选栏居中显示**；**实时歌词**、**分应用音量混音**、低占用独立窗口**灵动岛桌宠**、天气、通知、OBS / 麦克风 / 虚拟桌面控制、可拖拽系统托盘浮窗、支持**双屏/多屏亮度调节**（内屏 + DDC/CI 外接显示器）的控制中心、全盘文件与 **`MacTerminal` 搜索**，以及支持**加星标收藏**的 Windows 系统设置检索。
+  灵动岛胶囊、置顶横幅及全部 56 个面板升级为 **DirectComposition GPU 渲染**（`WS_EX_NOREDIRECTIONBITMAP`，最高 **180 Hz**，零液态玻璃闪烁、开闭内容快照、面板关闭后 **5 秒防抖显存回收**）；**双屏独立动画帧率**（屏幕 / 144 / 120 / 90 / 60 / 30 FPS）；统一多线程 Direct2D GPU 管线、1 Hz 定时器合并与 5 秒低频探测节流；启动台**中文 IME 候选栏居中显示**；**实时歌词**、**分应用音量混音**、低占用独立窗口**灵动岛桌宠**、天气、通知、OBS / 麦克风 / 虚拟桌面控制、可拖拽系统托盘浮窗、支持**双屏/多屏亮度调节**（内屏 + DDC/CI 外接显示器）的控制中心、全盘文件与 **`MacTerminal` 搜索**、启动台**以管理员身份运行**（`Ctrl+Shift+Enter` 或盾牌按钮，支持 `MacTerminal`、`MacSnip` 与系统工具），以及支持**加星标收藏**的 Windows 系统设置检索。
 
 - **🚀 独立 macOS 程序坞（Dock）**
   悬浮液态玻璃或 **HyperGlass 真实玻璃程序坞**（0 ms 异步非阻塞挂载 + 隐藏 45 秒后两阶段释放 GPU/显存，空闲占用与液态玻璃持平），可选 **macOS 图标包（浅色与深色模式）**，同步覆盖 Dock、Finder 与桌面（内置自定义深色图标，并支持 `%APPDATA%\MacIslandDock\icons\` 覆盖）；**多窗口指示点**（最多 4 点：白 = 打开，蓝 = 最小化）与**空闲零开销的液态玻璃悬停窗口选择器**（`DwmRegisterThumbnail`、本地化「已最小化」徽章、一键还原/关闭）；零延迟呼出与悬停、**全屏防遮挡与最大化窗口之上呼出**、自动修复更新/UWP 应用图标、**多分辨率屏幕独立图标尺寸**、自由拖拽排序系统图标（访达、活动监视器、终端、回收站），所有液态玻璃右键菜单配备 **Segoe Fluent 图标**。
@@ -86,7 +99,7 @@
   - 搭配可选签名的 15 KB `MacAnimHook.dll`（关闭时**完全不加载**）以及持久化 DXBC 着色器缓存（`anim_shaders.bin`）。其 D3D11 着色器设备**与 Direct2D 完全隔离，并在空闲 5 秒时回收显存、45 秒后完全释放 GPU 与线程**（空闲零线程、零显存、零图标干扰）。
 
 - **📁 MacFinder（`MacFinder.exe`）**
-  **100% Direct2D 虚拟化视图**，原生 **60–240 Hz 丝滑滚动**并支持**鼠标中键自动滚屏**。**仿 Arke/Arc 现代界面与内置设置页**：可自定义 **Zen/Arc 多色渐变背景**、**强调色**、**不透明 / 亚克力 / HyperGlass** 背景（实时滑块）、可选 **macOS 文件夹/文件/桌面图标包**，以及**可自定义窗口控制按钮**（macOS 液态玻璃圆点或无边框 Windows 矢量图标 + 径向柔光悬停效果，支持任意顺序排列）。新增**磁盘右键菜单**（**此电脑**与**左侧边栏**均支持：安全**弹出** U 盘/外置硬盘/SD 卡/光驱/ISO 并自动释放句柄、**重命名驱动器…** `F2` 支持 UAC 提权、原生 Windows **格式化…** 系统盘保护）、**原生打印预览与设置对话框**（`右键 → 打印…` 或 `Ctrl+P`，实时纸张预览、驱动**首选项…**、页码范围、份数与逐份打印、纸张大小、方向、缩放、页边距、彩色/黑白、双面打印；原生 GDI 打印图片/多选照片/高清 PDF/文本代码，以及 Office/关联文档）、**暂存架（Shelf）**、**可视化筛选面板**、**标签工作区**、**标签拖拽分屏**、**照片视图（Photos View）**（渐进式高清缩略图升级）、**外挂悬浮预览侧翼**（最大化时自动转为覆盖模式）、**Quick Look（`Space`）**（支持 **PDF 翻页**）、**批量重命名**、**撤销/重做**、**计算文件夹大小**、**云盘同步角标**、递归子文件夹搜索（`ext:`、`size:`、`date:`、`type:`）、跨进程共享内存映射 `v2` USN 全盘索引、**彩色标签**、**右键媒体转换器**、**「新建 ▸」子菜单**（文件夹、文本、快捷方式等）、**粘贴截图/文本为文件**、**Microsoft Defender 扫描**、**双栏分屏（`F3`）**、多标签页、命令地址栏（`wt`、`cmd`、`code .`、`%appdata%`）、自动识别云盘（OneDrive、Google Drive、WPS 云盘）、**ZIP64/7-Zip/RAR 压缩引擎**与统一 `压缩为 ▸` 子菜单、可靠的 OLE 拖拽与 `Ctrl+V`、**「打开方式 → 始终使用」**默认关联、浏览器「在文件夹中显示」高亮定位，以及 Fluent 图标液态玻璃右键菜单。
+  **100% Direct2D 虚拟化视图**，原生 **60–240 Hz 丝滑滚动**并支持**鼠标中键自动滚屏**。**仿 Arke/Arc 现代界面与内置设置页**：可自定义 **Zen/Arc 多色渐变背景**、**强调色**、**不透明 / 亚克力 / HyperGlass** 背景（实时滑块、当 `EnableTransparency = 0` / 节能模式 / 高对比度阻断亚克力与灵动岛玻璃时显示**一键开启 Windows 透明效果诊断横幅**、监听 `WM_SETTINGCHANGE`/`WM_POWERBROADCAST` 实时刷新，并为 **Windows 10 / Win11 21H2** 自动回退 `SetWindowCompositionAttribute` 亚克力 — Win11 22H2+ 永不触发）、可选 **macOS 文件夹/文件/桌面图标包**、**右键菜单项开关**（可按需显示/隐藏小米互传等可选项，默认关闭）、**更新卡片**，以及**可自定义窗口控制按钮**（macOS 液态玻璃圆点或无边框 Windows 矢量图标 + 径向柔光悬停效果，支持任意顺序排列）。新增**磁盘右键菜单**（**此电脑**与**左侧边栏**均支持：安全**弹出** U 盘/外置硬盘/SD 卡/光驱/ISO 并自动释放句柄、**重命名驱动器…** `F2` 支持 UAC 提权、原生 Windows **格式化…** 系统盘保护）、**原生打印预览与设置对话框**（`右键 → 打印…` 或 `Ctrl+P`，实时纸张预览、驱动**首选项…**、页码范围、份数与逐份打印、纸张大小、方向、缩放、页边距、彩色/黑白、双面打印；原生 GDI 打印图片/多选照片/高清 PDF/文本代码，以及 Office/关联文档）、**暂存架（Shelf）**、**可视化筛选面板**、**标签工作区**、**标签拖拽分屏**、**照片视图（Photos View）**（渐进式高清缩略图升级）、**外挂悬浮预览侧翼**（最大化时自动转为覆盖模式，**完整支持 HyperGlass**）、**Quick Look（`Space`）**（支持 **HyperGlass** 与 **PDF 翻页**）、**批量重命名**、**撤销/重做**、**计算文件夹大小**、**云盘同步角标**、递归子文件夹搜索（`ext:`、`size:`、`date:`、`type:`）、跨进程共享内存映射 `v2` USN 全盘索引、**彩色标签**、**右键媒体转换器**、**「新建 ▸」子菜单**（文件夹、文本、快捷方式等）、**粘贴截图/文本为文件**、**Microsoft Defender 扫描**、**双栏分屏（`F3`）**、多标签页、命令地址栏（`wt`、`cmd`、`code .`、`%appdata%`）、自动识别云盘（OneDrive、Google Drive、WPS 云盘）、**ZIP64/7-Zip/RAR 压缩引擎**与统一 `压缩为 ▸` 子菜单、可靠的 OLE 拖拽与 `Ctrl+V`、**「打开方式 → 始终使用」**默认关联、浏览器「在文件夹中显示」高亮定位，以及 Fluent 图标液态玻璃右键菜单。
 
 - **📊 MacActivityMonitor（`MacActivityMonitor.exe`）**
   **100% Direct2D 虚拟化进程表**，支持 60–240 Hz 滚动与**中键自动滚屏**，实时 60 秒 CPU（总体 + 分核）/ 内存 / 双显卡（DXGI + PDH）/ 磁盘与网络曲线、**效率模式（EcoQoS）**、**静默后台**（仅在活动监视器打开时对勾选应用降频）、**CPU 相关性**与大小核识别、**运行新任务**、一键管理开机启动项、原生 `Taskmgr.exe` 回退入口，并与 MacFinder **实时同步渐变背景、强调色、不透明 / 亚克力 / HyperGlass 背景及窗口控制按钮**。
@@ -95,7 +108,10 @@
   原生 ConPTY GPU 终端（PowerShell、PowerShell 7、CMD），支持标签页、分屏、不透明 / 亚克力 / HyperGlass 背景、启动台搜索，菜单支持中、英、法文。
 
 - **✂️ MacSnip（`MacSnip.exe`）**
-  原生 C++23 截图与 **30 / 50 / 60 / 120 FPS** GPU H.264 录屏工具（WGC + NV12 + 连续 WASAPI AAC 系统音频，**空闲零占用**）。支持**区域 / 窗口 / 全屏**三种模式、永不遮挡的确认条、与访达主题同步的液态玻璃工具栏与录制条（`WDA_EXCLUDEFROMCAPTURE`）、内置**迷你视频剪辑器**（缩略图胶片条、首尾裁剪手柄、实时预览、替换原文件/另存为）、**`Win+Shift+S`**、**`Print Screen`**、启动台搜索，以及访达与桌面右键 **`编辑视频…`**。
+  原生 C++23 截图与 **30 / 50 / 60 / 120 FPS** GPU H.264 录屏工具（WGC + NV12 + 连续 WASAPI AAC 系统音频 + **可选麦克风开关与 WASAPI 输入设备选择器**实时混音为 AAC，**空闲零占用**）。支持**区域 / 窗口 / 全屏**三种模式、永不遮挡的确认条、与访达主题同步的液态玻璃工具栏与录制条（`WDA_EXCLUDEFROMCAPTURE`）、内置**迷你视频剪辑器**（缩略图胶片条、首尾裁剪手柄、实时预览、**WASAPI 音画同步回放**、**静音（`M`）**、**帧级精准定位**、替换原文件/另存为）、**`Win+Shift+S`**、**`Print Screen`**、启动台搜索，以及访达与桌面右键 **`编辑视频…`**。
+
+- **🔄 MacUpdater（`MacUpdater.exe`）**
+  原生 C++23 **应用内更新器**，**空闲 0% CPU/内存/显存占用**，支持可选每日静默检查。支持 **自动（GitHub → GitCode）**、**GitHub Releases** 与 **GitCode 国内镜像**（匿名直连，无需 VPN），内置 `bcrypt` **SHA-256 校验**、`tar.exe` 解压，以及适配 Program Files UIAccess 与便携模式的分离式自动替换安装。可从**程序坞右键菜单**、**访达设置 → 更新**及**启动台搜索**打开。
 
 - **🧩 其他功能**
   **HyperGlass** 真实玻璃背景（支持 WGC 截图可见排除与失焦冻结，覆盖程序坞、MacFinder、MacActivityMonitor、MacTerminal）、可选的 **HyperMouse** 鼠标运动模糊（`1.8 MB`，空闲 `0.01%` CPU，`0.0 MB` VRAM，拖拽与全屏自动暂停）、**Win+方向键 / Win+M** 窗口贴靠（`--shell`）、配置**备份与分享**、可逆精简脚本 `scripts/debloat.ps1`，以及 `scripts/uninstall.ps1` 卸载脚本。
@@ -136,10 +152,10 @@
 ## 快速上手
 
 ### 1. 下载与解压
-前往 [**Releases**](https://github.com/Petittux1/IslandShell/releases) 下载最新的 `IslandShell-v*-win64.zip`，**右键 → 全部解压缩**到固定目录（例如 `C:\Tools\IslandShell\`）。压缩包内包含：
+前往 [**GitHub Releases**](https://github.com/Petittux1/IslandShell/releases) — 或 [**GitCode 国内镜像**](https://gitcode.com/Petittux/IslandShell)（[`releases` 分支](https://gitcode.com/Petittux/IslandShell/tree/releases)，国内免 VPN 高速下载）— 获取最新的 `IslandShell-v*-win64.zip`，**右键 → 全部解压缩**到固定目录（例如 `C:\Tools\IslandShell\`）。压缩包内包含：
 - **`Install-IslandShell.cmd`** 与 **`Restore-Windows.cmd`** *（一键安装 / 一键还原）*
 - `MacIslandDock.exe`、`MacIslandDock_uiaccess.exe`、`MacIslandLauncher.exe`、`MacAnimHook.dll`
-- `MacFinder.exe`、`MacActivityMonitor.exe`、`MacTerminal.exe`、`MacSnip.exe`
+- `MacFinder.exe`、`MacActivityMonitor.exe`、`MacTerminal.exe`、`MacSnip.exe`、`MacUpdater.exe`
 - `icons\macos\` *（可选 macOS 浅色与深色图标包）*
 - `scripts\`（`install_uiaccess.ps1`、`toggle_shell.ps1`、`reload_shell.ps1`、`toggle_default_finder.ps1`、`debloat.ps1`、`uninstall.ps1`）
 
@@ -150,14 +166,20 @@
 
 #### 方式 B — 完整 Shell 模式 *（推荐，替换 `explorer.exe` —— 无需敲命令）*
 1. 双击 **`Install-IslandShell.cmd`** 并允许管理员权限。
-   *（自动解除下载文件锁定、创建本地受信任自签名证书、签名并安装**全部 8 个程序文件**及 macOS 图标包至 `$env:ProgramFiles\MacIslandDock\`，写入 `Winlogon\Shell`，并可选将 MacFinder 设为默认文件夹管理器。）*
+   *（自动解除下载文件锁定、创建本地受信任自签名证书、签名并安装**全部 9 个程序文件**及 macOS 图标包至 `$env:ProgramFiles\MacIslandDock\`，写入 `Winlogon\Shell`，检测 Windows 透明效果是否开启，并可选将 MacFinder 设为默认文件夹管理器。）*
 2. 按提示**注销并重新登录** *（或重启）*，以便彻底替换 `explorer.exe`。
+
+> **透明效果提示：** 如果 Windows 11 上亚克力或灵动岛液态玻璃显示为不透明灰色，通常是 Windows 透明效果（`EnableTransparency`）或节能模式被关闭所致（开启「调整为最佳性能」时会触发）。请打开 **MacFinder → 设置 → 玻璃与背景** 点击**「立即开启」**（一键实时生效），或在 *Windows 设置 → 个性化 → 颜色 → 透明效果* 中打开。
 
 > **首次进入 `--shell` 模式提示：**
 > - **`Ctrl + Shift + Esc`** 会打开 **MacActivityMonitor**（而 `Ctrl + Alt + Del` 会刻意保留原生任务管理器用于紧急救援）。
 > - 首次切换至 `--shell` 模式时，桌面图标将使用全新布局——右键桌面 → **重新排列** 或自由拖动即可，位置会自动保存。
 
-### 3. 恢复原生 Windows / 紧急救援
+### 3. 更新 IslandShell
+- **应用内一键更新（`v4.3.0+`，推荐）：** 从**程序坞右键菜单**、**访达设置 → 更新**或**启动台搜索**打开 **检查更新**。选择 **自动**、**GitHub** 或 **GitCode 国内** 并点击**「立即更新」**——`MacUpdater.exe` 会自动下载、校验 SHA-256 并平滑替换，保留所有设置与固定图标。
+- **手动更新（从 `< v4.3.0` 升级）：** 从 [GitHub Releases](https://github.com/Petittux1/IslandShell/releases) 或 [GitCode](https://gitcode.com/Petittux/IslandShell/tree/releases) 下载最新 `.zip`，解压后双击 **`Install-IslandShell.cmd`**（便携版直接覆盖文件即可）。
+
+### 4. 恢复原生 Windows / 紧急救援
 - **常规恢复：** 双击 **`Restore-Windows.cmd`**，然后注销并重新登录。
 - **紧急救援：** 按 **`Ctrl + Shift + Esc`** → **文件 → 运行新任务** → 输入 **`explorer.exe`**。此外内置看门狗：若 60 秒内连续崩溃 5 次，将自动拉起 `explorer.exe` 并把日志写入 `%LOCALAPPDATA%\MacIslandDock\crash.log`。
 - 在 `--shell` 模式下**从程序坞菜单退出**，会为当前会话重新启动 Explorer。
@@ -255,20 +277,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Undo
 1. **Windows 11 (x64)**
 2. **Clang 20+（`x86_64-w64-mingw32`）** — 默认使用 Windhawk 自带的 `C:\Program Files\Windhawk\Compiler\bin\clang++.exe`（可通过 `-ClangPath` 或 `$env:CLANG_PATH` 覆盖）。
 3. **Python 3.10+** — 用于补丁上游源码及嵌入 `src/app.manifest`。
-4. **上游 `mac-island-dock.wh.cpp` (v4.0.0)** *（仅构建 `-Target shell` 或 `all` 时需要）* — 可通过 [Windhawk](https://windhawk.net) 安装（如在自定义路径请设置 `$env:MAC_ISLAND_SRC`）。`MacFinder`、`MacActivityMonitor` 与 `MacTerminal` 无需任何外部文件即可独立编译。
+4. **上游 `mac-island-dock.wh.cpp` (v4.0.0)** *（仅构建 `-Target shell` 或 `all` 时需要）* — 可通过 [Windhawk](https://windhawk.net) 安装（如在自定义路径请设置 `$env:MAC_ISLAND_SRC`）。`MacFinder`、`MacActivityMonitor`、`MacTerminal`、`MacSnip` 与 `MacUpdater` 无需任何外部文件即可独立编译。
 
 ```powershell
-# 编译全部组件（shell、launcher、MacAnimHook.dll、finder、monitor、terminal、snip）
+# 编译全部组件（shell、launcher、MacAnimHook.dll、finder、monitor、terminal、snip、updater）
 .\build.ps1 -Target all
 
 # 构建 UIAccess 外壳 + 启动器 + MacAnimHook.dll
 .\build.ps1 -Target shell -OutputName 'MacIslandDock_uiaccess.exe' -UiAccess
 
-# 仅单独编译 MacFinder、MacActivityMonitor、MacTerminal 或 MacSnip
+# 仅单独编译 MacFinder、MacActivityMonitor、MacTerminal、MacSnip 或 MacUpdater
 .\build.ps1 -Target finder
 .\build.ps1 -Target monitor
 .\build.ps1 -Target terminal
 .\build.ps1 -Target snip
+.\build.ps1 -Target updater
 
 # 将签名后的 UIAccess 版本部署到 $env:ProgramFiles\MacIslandDock\
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild
@@ -293,7 +316,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.p
 | **Finder 界面与照片视图设计** | 设计灵感 | **Koimsurai** — [Arke](https://github.com/Koimsurai/Arke) | MacFinder 现代内部布局、照片视图与右键菜单图标的视觉灵感来源。 |
 | **WhiteSur Icon Theme** | 可选内置资源 | **vinceliuice** — [WhiteSur-icon-theme](https://github.com/vinceliuice/WhiteSur-icon-theme)（GPL-3.0） | 精选 `places`、`devices`、`mimetypes` 与 `apps` 图标栅格化为 256×256 PNG（`assets/icons/macos/`），详见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。 |
 | **mac-icons** | 可选内置资源 | **sameerasw** — [mac-icons](https://github.com/sameerasw/mac-icons)（CC0） | 现代 macOS 文件夹图标规范化为 256×256 PNG（`assets/icons/macos/`）。 |
-| **`MacFinder`、`MacActivityMonitor`、`MacTerminal`、独立 Dock、Shell 宿主、桌面图标、窗口动画引擎、`MacAnimHook.dll`、HyperGlass、HyperMouse、声卡 DSP 控制、音量 HUD、Alt+Tab 与液态玻璃主题** | **原创** | 本仓库 | 完全采用 C++23 + Win32 / Direct2D / D3D11 / DirectComposition / ConPTY 编写。 |
+| **`MacFinder`、`MacActivityMonitor`、`MacTerminal`、`MacSnip`、`MacUpdater`、独立 Dock、Shell 宿主、桌面图标、窗口动画引擎、`MacAnimHook.dll`、HyperGlass、HyperMouse、声卡 DSP 控制、音量 HUD、Alt+Tab 与液态玻璃主题** | **原创** | 本仓库 | 完全采用 C++23 + Win32 / Direct2D / D3D11 / DirectComposition / ConPTY 编写。 |
 
 </details>
 
