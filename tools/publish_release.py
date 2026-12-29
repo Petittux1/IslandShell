@@ -195,9 +195,11 @@ def publish_gitcode_branch(version: str, title: str, notes: str, zip_path: Path,
             "sha256": zip_sha,
         }
         (mirror_dir / "latest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        git_name = subprocess.run(["git", "config", "user.name"], cwd=ROOT, capture_output=True, text=True).stdout.strip() or "IslandShell Release"
+        git_email = subprocess.run(["git", "config", "user.email"], cwd=ROOT, capture_output=True, text=True).stdout.strip() or "noreply@github.com"
         subprocess.run(["git", "init", "-b", "releases"], cwd=mirror_dir, check=True)
         subprocess.run(["git", "add", "latest.json", "IslandShell-latest-win64.zip"], cwd=mirror_dir, check=True)
-        subprocess.run(["git", "commit", "-m", f"release: v{version}"], cwd=mirror_dir, check=True)
+        subprocess.run(["git", "-c", f"user.name={git_name}", "-c", f"user.email={git_email}", "commit", "-m", f"release: v{version}"], cwd=mirror_dir, check=True)
         subprocess.run(["git", "push", "--force", remote_url, "releases:releases"], cwd=mirror_dir, check=True)
         print(f"Published GitCode mirror branch: {GITCODE_RAW_BASE}/latest.json")
     finally:
@@ -211,6 +213,7 @@ def main() -> None:
     ap.add_argument("--notes-file", default="")
     ap.add_argument("--bump-header", action="store_true")
     ap.add_argument("--gitcode", action="store_true", help="Also push orphan releases branch to gitcode remote")
+    ap.add_argument("--gitcode-only", action="store_true", help="Publish only to GitCode mirror branch (skip GitHub release)")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
@@ -227,8 +230,9 @@ def main() -> None:
         if args.dry_run:
             print("Dry run complete.")
             return
-        publish_github(version, title, notes, zip_path, sha_path)
-        if args.gitcode:
+        if not args.gitcode_only:
+            publish_github(version, title, notes, zip_path, sha_path)
+        if args.gitcode or args.gitcode_only:
             publish_gitcode_branch(version, title, notes, zip_path, zip_sha, zip_size)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
