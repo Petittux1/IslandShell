@@ -1928,10 +1928,18 @@ HICON StandaloneDock::ExtractItemHicon(const DockItem& item, int pxSize, bool* o
             return h;
         }
     }
+    auto queryIcon = [](HWND w, WPARAM kind) -> HICON {
+        DWORD_PTR res = 0;
+        if (SendMessageTimeoutW(w, WM_GETICON, kind, 0,
+                                SMTO_ABORTIFHUNG | SMTO_BLOCK, 50, &res)) {
+            return reinterpret_cast<HICON>(res);
+        }
+        return nullptr;
+    };
     for (HWND w : item.windows) {
-        HICON h = reinterpret_cast<HICON>(SendMessageW(w, WM_GETICON, ICON_BIG, 0));
+        HICON h = queryIcon(w, ICON_BIG);
         if (!h) h = reinterpret_cast<HICON>(GetClassLongPtrW(w, GCLP_HICON));
-        if (!h) h = reinterpret_cast<HICON>(SendMessageW(w, WM_GETICON, ICON_SMALL2, 0));
+        if (!h) h = queryIcon(w, ICON_SMALL2);
         if (h) return CopyIcon(h);
     }
     const std::wstring targetFile = ToLower(FileNameFromPath(item.target));
@@ -2762,7 +2770,7 @@ ID2D1Bitmap* StandaloneDock::GetItemBitmap(const DockItem& item) {
     const bool hasWindows = !item.windows.empty();
     auto it = m_gfx->iconCache.find(item.key);
     if (it != m_gfx->iconCache.end()) {
-        if (!it->second.isFallback || (!hasWindows && !it->second.hadWindow)) {
+        if (!it->second.isFallback || !hasWindows || it->second.hadWindow) {
             return it->second.bmp.Get();
         }
     }

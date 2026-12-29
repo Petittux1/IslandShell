@@ -863,6 +863,8 @@ public:
 
         MARGINS m{-1, -1, -1, -1};
         macui::ApplyMacLiquidGlassBackdrop(m_hwnd, m, m_theme.backdropMode != 0, false, false);
+        SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         ShowWindow(m_hwnd, SW_SHOW);
         SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
         SetWindowPos(m_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
@@ -1360,6 +1362,7 @@ private:
     }
 
     void Render() {
+        if (!m_hwnd || IsIconic(m_hwnd)) return;
         if (!EnsureRt()) return;
 
         // Upload pending preview frame bitmap (reuse GPU bitmap in place when size matches)
@@ -1423,10 +1426,25 @@ private:
         m_btns.clear();
 
         // Header bar (44 DIP)
+        const bool isMacBtns = (m_theme.windowBtnStyle == 0);
+        const float titleX = isMacBtns ? 88.0f : 20.0f;
         const std::wstring headerTitle = m_statusFlash.empty()
             ? maci18n::T(L"Trim Video", L"Couper la vid\u00e9o", L"\u526a\u8f91\u89c6\u9891")
             : m_statusFlash;
-        DrawTextLabel(rt, m_fmtTitle.Get(), headerTitle, D2D1::RectF(20.0f, 0, 220.0f, 44.0f),
+        float titleW = 90.0f;
+        if (m_dwrite && m_fmtTitle) {
+            ComPtr<IDWriteTextLayout> tl;
+            if (SUCCEEDED(m_dwrite->CreateTextLayout(headerTitle.c_str(),
+                                                     static_cast<UINT32>(headerTitle.size()),
+                                                     m_fmtTitle.Get(), 300.0f, 44.0f, &tl)) && tl) {
+                DWRITE_TEXT_METRICS tm{};
+                if (SUCCEEDED(tl->GetMetrics(&tm))) {
+                    titleW = std::clamp(tm.widthIncludingTrailingWhitespace, 40.0f, 220.0f);
+                }
+            }
+        }
+        DrawTextLabel(rt, m_fmtTitle.Get(), headerTitle,
+                      D2D1::RectF(titleX, 0, titleX + titleW + 6.0f, 44.0f),
                       m_statusFlash.empty() ? textBr.Get() : greenBr.Get());
 
         const size_t sl = m_videoPath.find_last_of(L"\\/");
@@ -1435,14 +1453,28 @@ private:
         WCHAR infoBuf[192]{};
         std::swprintf(infoBuf, ARRAYSIZE(infoBuf), L"%ls  \u00B7  %dx%d  \u00B7  %d FPS",
                       fname.c_str(), m_meta.width, m_meta.height, fpsRound);
-        DrawTextLabel(rt, m_fmtSmall.Get(), infoBuf, D2D1::RectF(170.0f, 0, w - 54.0f, 44.0f), mutedBr.Get());
+        const float infoRight = isMacBtns ? (w - 20.0f) : (w - 54.0f);
+        DrawTextLabel(rt, m_fmtSmall.Get(), infoBuf,
+                      D2D1::RectF(titleX + titleW + 16.0f, 0, infoRight, 44.0f), mutedBr.Get());
 
-        D2D1_RECT_F closeRc{w - 42.0f, 8.0f, w - 14.0f, 36.0f};
-        m_btns.push_back({kBtnClose, closeRc});
-        if (m_hoverBtn == kBtnClose) {
-            rt->FillRoundedRectangle(D2D1::RoundedRect(closeRc, 8.0f, 8.0f), hoverBr.Get());
+        if (isMacBtns) {
+            macui::DrawWindowButtons(m_d2d.Get(), rt, 22.0f, m_active,
+                                     m_tlHoverGroup ? 1.0f : 0.0f, m_hoverWinBtn,
+                                     0, m_theme.windowBtnOrder,
+                                     IsZoomed(m_hwnd) != FALSE, 18.0f);
+        } else {
+            D2D1_RECT_F closeRc{w - 42.0f, 8.0f, w - 14.0f, 36.0f};
+            m_btns.push_back({kBtnClose, closeRc});
+            if (m_hoverBtn == kBtnClose) {
+                ComPtr<ID2D1SolidColorBrush> closeHoverBr;
+                rt->CreateSolidColorBrush(D2D1::ColorF(0.91f, 0.14f, 0.18f, 0.85f), &closeHoverBr);
+                if (closeHoverBr) {
+                    rt->FillRoundedRectangle(D2D1::RoundedRect(closeRc, 8.0f, 8.0f), closeHoverBr.Get());
+                }
+            }
+            DrawGlyph(rt, m_fmtIcon.Get(), 0xE711, closeRc,
+                      (m_hoverBtn == kBtnClose) ? whiteBr.Get() : mutedBr.Get());
         }
-        DrawGlyph(rt, m_fmtIcon.Get(), 0xE711, closeRc, mutedBr.Get());
 
         // Preview viewport
         D2D1_RECT_F vpRc{20.0f, 48.0f, w - 20.0f, h - 166.0f};
@@ -1595,6 +1627,53 @@ private:
         }
 
         switch (msg) {
+            case WM_NCCALCSIZE: {
+                LRESULT out = 0;
+                if (macui::HandleBorderlessNcCalcSize(hwnd, wp, lp, &out)) return out;
+                break;
+            }
+            case WM_NCACTIVATE: {
+                if (IsIconic(hwnd)) break;
+                self->m_active = (wp != FALSE);
+                LRESULT res = DefWindowProcW(hwnd, msg, wp, static_cast<LPARAM>(-1));
+                self->Render();
+                return res;
+            }
+            case WM_NCPAINT:
+                return 0;
+            case WM_ACTIVATE:
+                self->m_active = (LOWORD(wp) != WA_INACTIVE);
+                self->Render();
+                return 0;
+            case WM_NCLBUTTONDBLCLK:
+                if (wp == HTCAPTION) {
+                    ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+                    return 0;
+                }
+                break;
+            case WM_SETTINGCHANGE:
+            case WM_POWERBROADCAST: {
+                const bool isSettingRefresh = (msg == WM_SETTINGCHANGE) &&
+                    (lp == 0 ||
+                     _wcsicmp(reinterpret_cast<PCWSTR>(lp), L"ImmersiveColorSet") == 0 ||
+                     wp == SPI_SETHIGHCONTRAST);
+                const bool isPowerRefresh = (msg == WM_POWERBROADCAST) && (wp == PBT_APMPOWERSTATUSCHANGE);
+                if ((isSettingRefresh || isPowerRefresh) && self->m_theme.backdropMode != 0) {
+                    MARGINS m{-1, -1, -1, -1};
+                    macui::ApplyMacLiquidGlassBackdrop(hwnd, m, true, true, false);
+                    self->Render();
+                }
+                break;
+            }
+            case WM_DPICHANGED: {
+                self->m_dpiScale = static_cast<float>(HIWORD(wp)) / 96.0f;
+                const auto* prc = reinterpret_cast<const RECT*>(lp);
+                SetWindowPos(hwnd, nullptr, prc->left, prc->top,
+                             prc->right - prc->left, prc->bottom - prc->top,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+                self->Render();
+                return 0;
+            }
             case WM_GETMINMAXINFO: {
                 auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
                 mmi->ptMinTrackSize.x = ScalePx(580.0f, self->m_dpiScale);
@@ -1611,7 +1690,7 @@ private:
             case WM_ERASEBKGND:
                 return 1;
             case WM_SIZE:
-                self->Render();
+                if (wp != SIZE_MINIMIZED) self->Render();
                 return 0;
             case WM_TIMER:
                 if (wp == kPlayTimerId && self->m_playing) {
@@ -1633,7 +1712,7 @@ private:
                     SetCursor(LoadCursorW(nullptr, IDC_HAND));
                     return TRUE;
                 }
-                if (self->m_hoverBtn != 0) {
+                if (self->m_hoverBtn != 0 || (self->m_theme.windowBtnStyle == 0 && self->m_hoverWinBtn >= 0)) {
                     SetCursor(LoadCursorW(nullptr, IDC_HAND));
                     return TRUE;
                 }
@@ -1683,16 +1762,38 @@ private:
                 return 0;
             case WM_NCHITTEST: {
                 POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                if (!IsZoomed(hwnd)) {
+                    RECT wr{};
+                    GetWindowRect(hwnd, &wr);
+                    const int b = ScalePx(7.0f, self->m_dpiScale);
+                    const bool l = pt.x < wr.left + b;
+                    const bool r = pt.x >= wr.right - b;
+                    const bool t = pt.y < wr.top + b;
+                    const bool bt = pt.y >= wr.bottom - b;
+                    if (t && l) return HTTOPLEFT;
+                    if (t && r) return HTTOPRIGHT;
+                    if (bt && l) return HTBOTTOMLEFT;
+                    if (bt && r) return HTBOTTOMRIGHT;
+                    if (l) return HTLEFT;
+                    if (r) return HTRIGHT;
+                    if (t) return HTTOP;
+                    if (bt) return HTBOTTOM;
+                }
                 ScreenToClient(hwnd, &pt);
                 const float dy = ToDip(pt.y, self->m_dpiScale);
                 const float dx = ToDip(pt.x, self->m_dpiScale);
                 RECT cr{};
                 GetClientRect(hwnd, &cr);
                 const float w = ToDip(cr.right - cr.left, self->m_dpiScale);
-                if (dy >= 0 && dy < 44.0f && dx < w - 48.0f) {
-                    return HTCAPTION;
+                if (dy >= 0.0f && dy < 44.0f) {
+                    if (self->m_theme.windowBtnStyle == 0) {
+                        if (macui::IsOverWindowButtonsGroup(dx, dy, 22.0f, 0, 18.0f)) return HTCLIENT;
+                        return HTCAPTION;
+                    }
+                    if (dx < w - 48.0f) return HTCAPTION;
+                    return HTCLIENT;
                 }
-                return DefWindowProcW(hwnd, msg, wp, lp);
+                return HTCLIENT;
             }
             case WM_MOUSEMOVE: {
                 TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
@@ -1720,25 +1821,41 @@ private:
                     return 0;
                 }
 
+                bool newTlGroup = false;
+                int newWinBtn = -1;
+                if (self->m_theme.windowBtnStyle == 0) {
+                    newTlGroup = macui::IsOverWindowButtonsGroup(dx, dy, 22.0f, 0, 18.0f);
+                    newWinBtn = macui::HitTestWindowButtons(dx, dy, 22.0f, 0, self->m_theme.windowBtnOrder, 18.0f);
+                }
                 int hot = 0;
                 for (const auto& b : self->m_btns) {
                     if (PtInRectF(b.rc, dx, dy)) { hot = b.id; break; }
                 }
-                if (hot != self->m_hoverBtn) {
+                if (hot != self->m_hoverBtn || newTlGroup != self->m_tlHoverGroup || newWinBtn != self->m_hoverWinBtn) {
                     self->m_hoverBtn = hot;
+                    self->m_tlHoverGroup = newTlGroup;
+                    self->m_hoverWinBtn = newWinBtn;
                     self->Render();
                 }
                 return 0;
             }
             case WM_MOUSELEAVE:
-                if (self->m_hoverBtn != 0) {
+                if (self->m_hoverBtn != 0 || self->m_tlHoverGroup || self->m_hoverWinBtn != -1) {
                     self->m_hoverBtn = 0;
+                    self->m_tlHoverGroup = false;
+                    self->m_hoverWinBtn = -1;
                     self->Render();
                 }
                 return 0;
             case WM_LBUTTONDOWN: {
                 const float dx = ToDip(GET_X_LPARAM(lp), self->m_dpiScale);
                 const float dy = ToDip(GET_Y_LPARAM(lp), self->m_dpiScale);
+                if (self->m_theme.windowBtnStyle == 0) {
+                    const int act = macui::HitTestWindowButtons(dx, dy, 22.0f, 0, self->m_theme.windowBtnOrder, 18.0f);
+                    if (act == 0) { DestroyWindow(hwnd); return 0; }
+                    if (act == 1) { ShowWindow(hwnd, SW_MINIMIZE); return 0; }
+                    if (act == 2) { ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE); return 0; }
+                }
                 for (const auto& b : self->m_btns) {
                     if (PtInRectF(b.rc, dx, dy)) {
                         if (b.id == kBtnClose) DestroyWindow(hwnd);
@@ -1800,8 +1917,9 @@ private:
                 PostQuitMessage(0);
                 return 0;
             default:
-                return DefWindowProcW(hwnd, msg, wp, lp);
+                break;
         }
+        return DefWindowProcW(hwnd, msg, wp, lp);
     }
 
     // Keep Media Foundation initialized for the entire lifetime of VideoTrimmerWindow
@@ -1828,6 +1946,9 @@ private:
 
     std::vector<BtnHit> m_btns;
     int m_hoverBtn = 0;
+    bool m_active = true;
+    bool m_tlHoverGroup = false;
+    int m_hoverWinBtn = -1;
 
     // Preview reader & latest frame
     ComPtr<IMFSourceReader> m_reader;
