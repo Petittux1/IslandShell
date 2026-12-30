@@ -1,4 +1,5 @@
 #include "updater_core.h"
+#include "updater_ui_style.h"
 #include "../mac_gradient_theme.h"
 #include "../mac_i18n.h"
 #include "../mac_ui_theme.h"
@@ -145,6 +146,7 @@ public:
         m_theme = macui::LoadGradientTheme();
         m_themeMsg = macui::GetGradientThemeChangedMessage();
         m_langMsg = maci18n::GetLangChangedMessage();
+        m_surface.preferSoftware = true;
         if (preloaded && preloaded->ok) {
             m_info = *preloaded;
             m_state = macupdater::IsNewerVersion(m_info.version, ISLANDSHELL_VERSION)
@@ -187,13 +189,13 @@ public:
             maci18n::T(L"IslandShell Updater",
                        L"Mise \u00e0 jour IslandShell",
                        L"IslandShell \u66f4\u65b0"),
-            WS_POPUP | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
+            WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
             wx, wy, ww, wh, nullptr, nullptr, m_hInst, this);
         if (!m_hwnd) return 2;
 
-        MARGINS m{-1, -1, -1, -1};
-        macui::ApplyMacLiquidGlassBackdrop(m_hwnd, m, m_theme.backdropMode != 0, false, false);
+        updaterui::ApplyAcrylicDialogBackdrop(m_hwnd, false);
         ShowWindow(m_hwnd, SW_SHOW);
+        UpdateWindow(m_hwnd);
         SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
         SetWindowPos(m_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
         SetForegroundWindow(m_hwnd);
@@ -201,7 +203,7 @@ public:
         if (m_state == State::Checking) {
             StartCheck();
         } else {
-            Render();
+            RequestRender();
         }
 
         MSG msg{};
@@ -257,7 +259,7 @@ private:
             }
             if (IsWindow(hwnd)) PostMessageW(hwnd, WM_APP_CHECK_DONE, 0, 0);
         });
-        Render();
+        RequestRender();
     }
 
     void StartDownloadAndApply() {
@@ -292,55 +294,41 @@ private:
             }
             if (IsWindow(hwnd)) PostMessageW(hwnd, WM_APP_PREP_DONE, 0, 0);
         });
-        Render();
+        RequestRender();
     }
 
-    bool EnsureRt() {
-        if (!m_hwnd || !m_d2d) return false;
-        RECT cr{};
-        GetClientRect(m_hwnd, &cr);
-        const UINT w = static_cast<UINT>(std::max(1L, cr.right - cr.left));
-        const UINT h = static_cast<UINT>(std::max(1L, cr.bottom - cr.top));
-        if (m_rt) {
-            D2D1_SIZE_U sz = m_rt->GetPixelSize();
-            if (sz.width != w || sz.height != h) m_rt->Resize(D2D1::SizeU(w, h));
-            m_rt->SetDpi(96.0f * m_dpiScale, 96.0f * m_dpiScale);
-            return true;
-        }
-        D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
-            D2D1_RENDER_TARGET_TYPE_DEFAULT,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-            96.0f * m_dpiScale, 96.0f * m_dpiScale);
-        D2D1_HWND_RENDER_TARGET_PROPERTIES hp =
-            D2D1::HwndRenderTargetProperties(m_hwnd, D2D1::SizeU(w, h), D2D1_PRESENT_OPTIONS_IMMEDIATELY);
-        return SUCCEEDED(m_d2d->CreateHwndRenderTarget(props, hp, &m_rt)) && m_rt;
+    void RequestRender() {
+        if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
     }
 
-    void Render() {
-        if (!EnsureRt()) return;
+    void Paint(HDC dstDc) {
+        if (!m_hwnd || !m_d2d || !dstDc) return;
         RECT cr{};
         GetClientRect(m_hwnd, &cr);
-        const float w = ToDip(cr.right - cr.left, m_dpiScale);
-        const float h = ToDip(cr.bottom - cr.top, m_dpiScale);
+        const int pxW = std::max(1L, cr.right - cr.left);
+        const int pxH = std::max(1L, cr.bottom - cr.top);
+        const float w = ToDip(pxW, m_dpiScale);
+        const float h = ToDip(pxH, m_dpiScale);
 
-        auto* rt = m_rt.Get();
-        rt->BeginDraw();
-        const bool isGlass = (m_theme.backdropMode != 0);
-        rt->Clear(isGlass ? D2D1::ColorF(0, 0, 0, 0) : macui::kCanvasD2D());
-        macui::FillThemeGradientBackdrop(rt, D2D1::RectF(0, 0, w, h), D2D1::RectF(0, 0, w, h),
-                                         m_theme, isGlass ? 0.90f : 1.0f, true);
+        ID2D1DCRenderTarget* rt = m_surface.Begin(m_d2d.Get(), pxW, pxH, m_dpiScale, true);
+        if (!rt) return;
 
-        ComPtr<ID2D1SolidColorBrush> textBr, mutedBr, surfBr, hoverBr, accentBr, borderBr, greenBr, redBr;
+        updaterui::DrawAcrylicDialogBackdrop(rt, w, h, m_theme);
+
+        ComPtr<ID2D1SolidColorBrush> textBr, mutedBr, cardBr, pillBr, hoverBr, accentBr, borderBr, pillBorderBr, divBr, greenBr, redBr, closeHoverBr;
         rt->CreateSolidColorBrush(macui::kTextPrimaryD2D(), &textBr);
         rt->CreateSolidColorBrush(macui::kTextSecondaryD2D(), &mutedBr);
-        rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.07f), &surfBr);
-        rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.14f), &hoverBr);
+        rt->CreateSolidColorBrush(updaterui::kCardFill(), &cardBr);
+        rt->CreateSolidColorBrush(updaterui::kPillFill(), &pillBr);
+        rt->CreateSolidColorBrush(updaterui::kPillHover(), &hoverBr);
         rt->CreateSolidColorBrush(macui::GetThemeAccentD2D(m_theme, 1.0f), &accentBr);
-        rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.12f), &borderBr);
+        rt->CreateSolidColorBrush(updaterui::kCardBorder(), &borderBr);
+        rt->CreateSolidColorBrush(updaterui::kPillBorder(), &pillBorderBr);
+        rt->CreateSolidColorBrush(updaterui::kDivider(), &divBr);
         rt->CreateSolidColorBrush(macui::kMemGreenD2D(), &greenBr);
         rt->CreateSolidColorBrush(macui::kDangerRedD2D(), &redBr);
+        rt->CreateSolidColorBrush(updaterui::kCloseHover(), &closeHoverBr);
 
-        rt->DrawRectangle(D2D1::RectF(0.5f, 0.5f, w - 0.5f, h - 0.5f), borderBr.Get(), 1.0f);
         m_btns.clear();
 
         // Header (44 DIP)
@@ -352,30 +340,44 @@ private:
 
         const std::wstring curVer = L"v" ISLANDSHELL_VERSION;
         D2D1_RECT_F verPill{226.0f, 11.0f, 290.0f, 33.0f};
-        rt->FillRoundedRectangle(D2D1::RoundedRect(verPill, 7.0f, 7.0f), surfBr.Get());
+        rt->FillRoundedRectangle(D2D1::RoundedRect(verPill, 7.0f, 7.0f), pillBr.Get());
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(verPill, 7.0f, 7.0f), pillBorderBr.Get(), 1.0f);
         rt->DrawText(curVer.c_str(), static_cast<UINT32>(curVer.size()), m_fmtUiBold.Get(), verPill, mutedBr.Get());
 
         D2D1_RECT_F closeRc{w - 42.0f, 8.0f, w - 14.0f, 36.0f};
         m_btns.push_back({kBtnClose, closeRc});
-        if (m_hoverBtn == kBtnClose) {
-            rt->FillRoundedRectangle(D2D1::RoundedRect(closeRc, 8.0f, 8.0f), hoverBr.Get());
+        const bool closeHot = (m_hoverBtn == kBtnClose);
+        if (closeHot) {
+            rt->FillRoundedRectangle(D2D1::RoundedRect(closeRc, 6.0f, 6.0f), closeHoverBr.Get());
         }
         WCHAR xg = 0xE711;
-        rt->DrawText(&xg, 1, m_fmtIcon.Get(), closeRc, mutedBr.Get());
+        rt->DrawText(&xg, 1, m_fmtIcon.Get(), closeRc, closeHot ? textBr.Get() : mutedBr.Get());
+
+        rt->DrawLine(D2D1::Point2F(20.0f, 44.0f), D2D1::Point2F(w - 20.0f, 44.0f), divBr.Get(), 1.0f);
 
         // Source & auto-check bar
-        const float stripY = 50.0f;
+        const float stripY = 52.0f;
         const float segH = 28.0f;
         auto drawPill = [&](int id, const D2D1_RECT_F& rc, PCWSTR lbl, bool active, bool accentFill = false, bool disabled = false) {
             if (!disabled) m_btns.push_back({id, rc});
             const bool hot = (!disabled && m_hoverBtn == id);
             ComPtr<ID2D1SolidColorBrush> br;
             if (active && accentFill) {
-                rt->CreateSolidColorBrush(macui::GetThemeAccentD2D(m_theme, hot ? 0.88f : 1.0f), &br);
+                rt->CreateSolidColorBrush(macui::GetThemeAccentD2D(m_theme, hot ? 0.96f : 0.85f), &br);
+            } else if (disabled) {
+                rt->CreateSolidColorBrush(updaterui::kPillDisabled(), &br);
+            } else if (active) {
+                rt->CreateSolidColorBrush(updaterui::kPillActive(), &br);
+            } else if (hot) {
+                rt->CreateSolidColorBrush(updaterui::kPillHover(), &br);
             } else {
-                rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, disabled ? 0.04f : (active ? 0.18f : (hot ? 0.14f : 0.07f))), &br);
+                rt->CreateSolidColorBrush(updaterui::kPillFill(), &br);
             }
-            rt->FillRoundedRectangle(D2D1::RoundedRect(rc, 8.0f, 8.0f), br.Get());
+            D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(rc, 8.0f, 8.0f);
+            rt->FillRoundedRectangle(rr, br.Get());
+            if (!(active && accentFill)) {
+                rt->DrawRoundedRectangle(rr, pillBorderBr.Get(), 1.0f);
+            }
             rt->DrawText(lbl, static_cast<UINT32>(wcslen(lbl)), active ? m_fmtUiBold.Get() : m_fmtUi.Get(),
                          rc, disabled ? mutedBr.Get() : textBr.Get());
         };
@@ -398,7 +400,7 @@ private:
 
         // Main status card
         D2D1_RECT_F card{20.0f, 92.0f, w - 20.0f, h - 66.0f};
-        rt->FillRoundedRectangle(D2D1::RoundedRect(card, 12.0f, 12.0f), surfBr.Get());
+        rt->FillRoundedRectangle(D2D1::RoundedRect(card, 12.0f, 12.0f), cardBr.Get());
         rt->DrawRoundedRectangle(D2D1::RoundedRect(card, 12.0f, 12.0f), borderBr.Get(), 1.0f);
 
         std::wstring headTxt, subTxt;
@@ -465,7 +467,7 @@ private:
 
         if (busy) {
             D2D1_RECT_F pbBg{card.left + 16.0f, card.top + 96.0f, card.right - 16.0f, card.top + 106.0f};
-            rt->FillRoundedRectangle(D2D1::RoundedRect(pbBg, 5.0f, 5.0f), surfBr.Get());
+            rt->FillRoundedRectangle(D2D1::RoundedRect(pbBg, 5.0f, 5.0f), hoverBr.Get());
             D2D1_RECT_F pbFg{pbBg.left, pbBg.top, pbBg.left + (pbBg.right - pbBg.left) * std::clamp(m_progress, 0.0f, 1.0f), pbBg.bottom};
             rt->FillRoundedRectangle(D2D1::RoundedRect(pbFg, 5.0f, 5.0f), accentBr.Get());
         }
@@ -488,8 +490,7 @@ private:
                      maci18n::T(L"Cancel", L"Annuler", L"\u53d6\u6d88"), false, false, false);
         }
 
-        HRESULT hr = rt->EndDraw();
-        if (hr == D2DERR_RECREATE_TARGET) m_rt.Reset();
+        m_surface.EndAndBlit(dstDc);
     }
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -498,28 +499,47 @@ private:
             auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
             self = static_cast<UpdaterWindow*>(cs->lpCreateParams);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+            self->m_hwnd = hwnd;
         } else {
             self = reinterpret_cast<UpdaterWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         }
         if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
 
         if (macui::HandleOpenAnimUncloakMessage(hwnd, msg, wp)) {
-            self->Render();
+            self->RequestRender();
             return 0;
         }
         if (msg == self->m_themeMsg || msg == self->m_langMsg) {
             self->m_theme = macui::LoadGradientTheme();
-            MARGINS m{-1, -1, -1, -1};
-            macui::ApplyMacLiquidGlassBackdrop(hwnd, m, self->m_theme.backdropMode != 0, true, false);
-            self->Render();
+            updaterui::ApplyAcrylicDialogBackdrop(hwnd, true);
+            self->RequestRender();
             return 0;
         }
 
         switch (msg) {
+            case WM_NCCALCSIZE:
+                return 0;
+            case WM_NCACTIVATE:
+                return DefWindowProcW(hwnd, msg, wp, static_cast<LPARAM>(-1));
+            case WM_NCPAINT:
+                return 0;
+            case WM_SETTINGCHANGE:
+            case WM_POWERBROADCAST: {
+                const bool isSettingRefresh = (msg == WM_SETTINGCHANGE) &&
+                    (lp == 0 ||
+                     _wcsicmp(reinterpret_cast<PCWSTR>(lp), L"ImmersiveColorSet") == 0 ||
+                     wp == SPI_SETHIGHCONTRAST);
+                const bool isPowerRefresh = (msg == WM_POWERBROADCAST) && (wp == PBT_APMPOWERSTATUSCHANGE);
+                if (isSettingRefresh || isPowerRefresh) {
+                    updaterui::ApplyAcrylicDialogBackdrop(hwnd, true);
+                    self->RequestRender();
+                }
+                break;
+            }
             case WM_PAINT: {
                 PAINTSTRUCT ps{};
-                BeginPaint(hwnd, &ps);
-                self->Render();
+                HDC hdc = BeginPaint(hwnd, &ps);
+                self->Paint(hdc);
                 EndPaint(hwnd, &ps);
                 return 0;
             }
@@ -531,7 +551,7 @@ private:
                 SetWindowPos(hwnd, nullptr, prc->left, prc->top,
                              prc->right - prc->left, prc->bottom - prc->top,
                              SWP_NOZORDER | SWP_NOACTIVATE);
-                self->Render();
+                self->RequestRender();
                 return 0;
             }
             case WM_APP_CHECK_DONE: {
@@ -546,7 +566,7 @@ private:
                 } else {
                     self->m_state = State::UpToDate;
                 }
-                self->Render();
+                self->RequestRender();
                 return 0;
             }
             case WM_APP_PREP_PROGRESS: {
@@ -554,7 +574,7 @@ private:
                 if (self->m_prepStage == macupdater::PrepareStage::Downloading) self->m_state = State::Downloading;
                 else if (self->m_prepStage == macupdater::PrepareStage::Verifying) self->m_state = State::Verifying;
                 else self->m_state = State::Extracting;
-                self->Render();
+                self->RequestRender();
                 return 0;
             }
             case WM_APP_PREP_DONE: {
@@ -570,7 +590,7 @@ private:
                 if (!ok) {
                     self->m_state = State::Error;
                     self->m_errorMsg = err;
-                    self->Render();
+                    self->RequestRender();
                     return 0;
                 }
                 const std::wstring installDir = macupdater::DetectInstallDir();
@@ -579,7 +599,7 @@ private:
                 if (!macupdater::LaunchDetachedApply(pkgDir, installDir, isPortable, launchErr)) {
                     self->m_state = State::Error;
                     self->m_errorMsg = launchErr;
-                    self->Render();
+                    self->RequestRender();
                     return 0;
                 }
                 DestroyWindow(hwnd);
@@ -594,7 +614,7 @@ private:
                     ToDip(pt.x, self->m_dpiScale) < ToDip(cr.right - cr.left, self->m_dpiScale) - 48.0f) {
                     return HTCAPTION;
                 }
-                return DefWindowProcW(hwnd, msg, wp, lp);
+                return HTCLIENT;
             }
             case WM_MOUSEMOVE: {
                 TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
@@ -607,14 +627,14 @@ private:
                 }
                 if (hot != self->m_hoverBtn) {
                     self->m_hoverBtn = hot;
-                    self->Render();
+                    self->RequestRender();
                 }
                 return 0;
             }
             case WM_MOUSELEAVE:
                 if (self->m_hoverBtn != 0) {
                     self->m_hoverBtn = 0;
-                    self->Render();
+                    self->RequestRender();
                 }
                 return 0;
             case WM_LBUTTONDOWN: {
@@ -645,7 +665,7 @@ private:
                         case kBtnAutoCheck:
                             self->m_settings.autoCheck = !self->m_settings.autoCheck;
                             macupdater::SaveUpdaterSettings(self->m_settings);
-                            self->Render();
+                            self->RequestRender();
                             break;
                         case kBtnCheckAgain:
                             self->StartCheck();
@@ -672,11 +692,13 @@ private:
                 return 0;
             case WM_DESTROY:
                 self->m_cancelFlag.store(true, std::memory_order_release);
+                self->m_surface.Release();
                 PostQuitMessage(0);
                 return 0;
             default:
                 return DefWindowProcW(hwnd, msg, wp, lp);
         }
+        return DefWindowProcW(hwnd, msg, wp, lp);
     }
 
     HINSTANCE m_hInst = nullptr;
@@ -715,7 +737,7 @@ private:
     ComPtr<IDWriteTextFormat> m_fmtSmall;
     ComPtr<IDWriteTextFormat> m_fmtNotes;
     ComPtr<IDWriteTextFormat> m_fmtIcon;
-    ComPtr<ID2D1HwndRenderTarget> m_rt;
+    macui::MacGlassSurface m_surface;
 };
 
 }  // namespace

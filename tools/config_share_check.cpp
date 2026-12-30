@@ -1,6 +1,7 @@
 // Round-trip + malformed-file check for config_share. Stubs stand in for the
 // settings store and theme file: the real settings are never touched.
 //   clang++ -std=c++20 -DUNICODE -D_UNICODE -I src tools/config_share_check.cpp src/config_share.cpp -static -o build/config_share_check.exe
+#include "builtin_presets.h"
 #include "config_share.h"
 #include "mac_gradient_theme.h"
 #include "windhawk_shim.h"
@@ -61,6 +62,14 @@ int main() {
     GetEnvironmentVariableW(L"LOCALAPPDATA", local, 512);
     CHECK(ShareableTarget(std::wstring(local) + L"\\App\\a.exe") == L"%LOCALAPPDATA%\\App\\a.exe");
     CHECK(ShareableTarget(std::wstring(L"D:\\") + user + L"\\a.exe").empty());
+
+    // Built-in full-suite presets must parse cleanly with zero skipped entries.
+    Config perfCfg;
+    CHECK(Parse(presets::kPresetPerformance, perfCfg));
+    CHECK(perfCfg.skipped == 0 && !perfCfg.dock.empty() && !perfCfg.theme.empty() && !perfCfg.island.empty());
+    Config creatorCfg;
+    CHECK(Parse(presets::kPresetCreatorPetittux, creatorCfg));
+    CHECK(creatorCfg.skipped == 0 && !creatorCfg.dock.empty() && !creatorCfg.theme.empty() && !creatorCfg.island.empty());
 
     printf(g_failed ? "%d failed\n" : "config_share: all checks passed\n", g_failed);
     return g_failed != 0;

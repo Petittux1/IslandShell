@@ -39,10 +39,12 @@ BINARIES = [
     "MacTerminal.exe",
     "MacSnip.exe",
     "MacUpdater.exe",
+    "IslandShell-Setup.exe",
 ]
 ROOT_FILES = [
     "Install-IslandShell.cmd",
     "Restore-Windows.cmd",
+    "CHANGELOG.md",
     "LICENSE",
     "README.md",
     "README.fr.md",
@@ -157,7 +159,7 @@ def publish_github(version: str, title: str, notes: str, zip_path: Path, sha_pat
         with urllib.request.urlopen(greq, timeout=30) as resp:
             rel = json.loads(resp.read().decode("utf-8"))
         # Delete matching existing assets so re-publishing updates cleanly.
-        target_names = {zip_path.name, sha_path.name}
+        target_names = {zip_path.name, sha_path.name, "IslandShell-Setup.exe"}
         for asset in rel.get("assets", []):
             if asset.get("name") in target_names and asset.get("id"):
                 dreq = urllib.request.Request(
@@ -186,7 +188,14 @@ def publish_github(version: str, title: str, notes: str, zip_path: Path, sha_pat
         with urllib.request.urlopen(req, timeout=60) as resp:
             rel = json.loads(resp.read().decode("utf-8"))
     upload_base = rel["upload_url"].split("{", 1)[0]
-    for fp, ctype in [(zip_path, "application/zip"), (sha_path, "text/plain; charset=utf-8")]:
+    assets_to_upload = [
+        (zip_path, "application/zip"),
+        (sha_path, "text/plain; charset=utf-8"),
+    ]
+    setup_exe = ROOT / "build" / "IslandShell-Setup.exe"
+    if setup_exe.exists():
+        assets_to_upload.append((setup_exe, "application/octet-stream"))
+    for fp, ctype in assets_to_upload:
         raw = fp.read_bytes()
         ureq = urllib.request.Request(
             f"{upload_base}?name={fp.name}",
@@ -215,6 +224,11 @@ def publish_gitcode_branch(version: str, title: str, notes: str, zip_path: Path,
     mirror_dir = Path(tempfile.mkdtemp(prefix="islandshell_gitcode_rel_"))
     try:
         shutil.copy2(zip_path, mirror_dir / "IslandShell-latest-win64.zip")
+        files_to_add = ["latest.json", "IslandShell-latest-win64.zip"]
+        setup_exe = ROOT / "build" / "IslandShell-Setup.exe"
+        if setup_exe.exists():
+            shutil.copy2(setup_exe, mirror_dir / "IslandShell-Setup.exe")
+            files_to_add.append("IslandShell-Setup.exe")
         manifest = {
             "tag": f"v{version}",
             "version": version,
@@ -228,7 +242,7 @@ def publish_gitcode_branch(version: str, title: str, notes: str, zip_path: Path,
         git_name = subprocess.run(["git", "config", "user.name"], cwd=ROOT, capture_output=True, text=True).stdout.strip() or "IslandShell Release"
         git_email = subprocess.run(["git", "config", "user.email"], cwd=ROOT, capture_output=True, text=True).stdout.strip() or "noreply@github.com"
         subprocess.run(["git", "init", "-b", "releases"], cwd=mirror_dir, check=True)
-        subprocess.run(["git", "add", "latest.json", "IslandShell-latest-win64.zip"], cwd=mirror_dir, check=True)
+        subprocess.run(["git", "add", *files_to_add], cwd=mirror_dir, check=True)
         subprocess.run(["git", "-c", f"user.name={git_name}", "-c", f"user.email={git_email}", "commit", "-m", f"release: v{version}"], cwd=mirror_dir, check=True)
         subprocess.run(["git", "push", "--force", remote_url, "releases:releases"], cwd=mirror_dir, check=True)
         print(f"Published GitCode mirror branch: {GITCODE_API_MANIFEST}")

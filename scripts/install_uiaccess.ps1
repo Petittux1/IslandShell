@@ -1,6 +1,10 @@
 param(
     [switch]$SkipBuild,
-    [switch]$Interactive
+    [switch]$Interactive,
+    [ValidateSet('shell', 'app')]
+    [string]$Mode = 'shell',
+    [switch]$EnableTransparency,
+    [switch]$RegisterDefaultFinder
 )
 
 $ErrorActionPreference = 'Stop'
@@ -284,28 +288,41 @@ try {
     }
 }
 
-# 7. Update HKCU Winlogon\Shell to MacIslandLauncher.exe --shell
+# 7. Configure chosen mode (Shell replacement or App alongside Explorer)
 $winlogonKey = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Winlogon'
-if (-not (Test-Path $winlogonKey)) {
-    New-Item -Path $winlogonKey -Force | Out-Null
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+if ($Mode -eq 'app') {
+    if (Test-Path $winlogonKey) {
+        Remove-ItemProperty -Path $winlogonKey -Name 'Shell' -ErrorAction SilentlyContinue
+    }
+    Set-ItemProperty -Path $runKey -Name 'MacIslandDock' -Type String -Value "`"$destShell`" --hide-taskbar"
+    Write-Host "APP mode configured: HKCU\...\Run\MacIslandDock = `"$destShell`" --hide-taskbar (Winlogon\Shell restored)."
+} else {
+    Remove-ItemProperty -Path $runKey -Name 'MacIslandDock' -ErrorAction SilentlyContinue
+    if (-not (Test-Path $winlogonKey)) {
+        New-Item -Path $winlogonKey -Force | Out-Null
+    }
+    Set-ItemProperty -Path $winlogonKey -Name 'Shell' -Type String -Value "`"$destLauncher`" --shell"
+    Write-Host "SHELL mode configured: HKCU\...\Winlogon\Shell = `"$destLauncher`" --shell"
 }
-Set-ItemProperty -Path $winlogonKey -Name 'Shell' -Type String -Value "`"$destLauncher`" --shell"
-Write-Host "Updated HKCU\...\Winlogon\Shell = `"$destLauncher`" --shell"
 
 # 7b. Check Windows Transparency Effects (EnableTransparency=0 forces flat opaque gray for Acrylic & Island Liquid Glass)
 try {
     $persKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
     $etProp = Get-ItemProperty -Path $persKey -Name 'EnableTransparency' -ErrorAction SilentlyContinue
-    if ($null -ne $etProp -and [int]$etProp.EnableTransparency -eq 0) {
-        Write-Host ""
-        Write-Host "WARNING: Windows Transparency Effects are currently OFF (EnableTransparency = 0)." -ForegroundColor Yellow
-        Write-Host "         Acrylic and Dynamic Island Liquid Glass will appear as flat opaque gray until enabled." -ForegroundColor Yellow
-        if ($Interactive) {
+    if ($EnableTransparency -or ($null -ne $etProp -and [int]$etProp.EnableTransparency -eq 0 -and $Interactive)) {
+        $doEnable = [bool]$EnableTransparency
+        if (-not $doEnable -and $Interactive) {
+            Write-Host ""
+            Write-Host "WARNING: Windows Transparency Effects are currently OFF (EnableTransparency = 0)." -ForegroundColor Yellow
+            Write-Host "         Acrylic and Dynamic Island Liquid Glass will appear as flat opaque gray until enabled." -ForegroundColor Yellow
             $ansTr = Read-Host "Enable Windows Transparency Effects now so Acrylic & Island Liquid Glass work? [Y/n]"
-            if ([string]::IsNullOrWhiteSpace($ansTr) -or $ansTr -match '^(y|yes|o|oui)$') {
-                Set-ItemProperty -Path $persKey -Name 'EnableTransparency' -Type DWord -Value 1 -Force
-                if (-not ('IslandShellThemeBroadcast' -as [type])) {
-                    Add-Type -TypeDefinition @'
+            $doEnable = [string]::IsNullOrWhiteSpace($ansTr) -or $ansTr -match '^(y|yes|o|oui)$'
+        }
+        if ($doEnable) {
+            Set-ItemProperty -Path $persKey -Name 'EnableTransparency' -Type DWord -Value 1 -Force
+            if (-not ('IslandShellThemeBroadcast' -as [type])) {
+                Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class IslandShellThemeBroadcast {
@@ -319,32 +336,49 @@ public static class IslandShellThemeBroadcast {
     }
 }
 '@
-                }
-                [IslandShellThemeBroadcast]::Notify()
-                Write-Host "Enabled Windows Transparency Effects." -ForegroundColor Green
             }
-        } else {
-            Write-Host "         Tip: open Finder Settings -> Glass & Backdrop -> 'Enable now', or Windows Settings -> Personalization -> Colors -> Transparency effects." -ForegroundColor Yellow
+            [IslandShellThemeBroadcast]::Notify()
+            Write-Host "Enabled Windows Transparency Effects." -ForegroundColor Green
         }
+    } elseif ($null -ne $etProp -and [int]$etProp.EnableTransparency -eq 0) {
+        Write-Host "WARNING: Windows Transparency Effects are OFF (EnableTransparency = 0)." -ForegroundColor Yellow
+        Write-Host "         Tip: open Finder Settings -> Glass & Backdrop -> 'Enable now', or Windows Settings -> Personalization -> Colors -> Transparency effects." -ForegroundColor Yellow
     }
 } catch {}
 
-Write-Host ""
-Write-Host "Installation complete!"
-if ($Interactive) {
+if ($RegisterDefaultFinder) {
     $finderScript = @(
         (Join-Path $PSScriptRoot 'toggle_default_finder.ps1'),
         (Join-Path $root 'scripts\toggle_default_finder.ps1'),
         (Join-Path $root 'toggle_default_finder.ps1')
     ) | Where-Object { Test-Path $_ } | Select-Object -First 1
     if ($finderScript) {
-        Write-Host ""
-        $ansFinder = Read-Host "Also set MacFinder as your default folder opener? [Y/n]"
-        if ([string]::IsNullOrWhiteSpace($ansFinder) -or $ansFinder -match '^(y|yes|o|oui)$') {
-            try {
-                & $finderScript -Mode register
-            } catch {
-                Write-Warning "Could not register MacFinder as default folder handler: $_"
+        try {
+            & $finderScript -Mode register
+        } catch {
+            Write-Warning "Could not register MacFinder as default folder handler: $_"
+        }
+    }
+}
+
+Write-Host ""
+Write-Host "Installation complete!"
+if ($Interactive) {
+    if (-not $RegisterDefaultFinder) {
+        $finderScript = @(
+            (Join-Path $PSScriptRoot 'toggle_default_finder.ps1'),
+            (Join-Path $root 'scripts\toggle_default_finder.ps1'),
+            (Join-Path $root 'toggle_default_finder.ps1')
+        ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+        if ($finderScript) {
+            Write-Host ""
+            $ansFinder = Read-Host "Also set MacFinder as your default folder opener? [Y/n]"
+            if ([string]::IsNullOrWhiteSpace($ansFinder) -or $ansFinder -match '^(y|yes|o|oui)$') {
+                try {
+                    & $finderScript -Mode register
+                } catch {
+                    Write-Warning "Could not register MacFinder as default folder handler: $_"
+                }
             }
         }
     }
@@ -355,6 +389,11 @@ if ($Interactive) {
         exit 0
     }
 }
-Write-Host "Recommended: SIGN OUT and sign back in (or reboot) so explorer.exe is cleanly replaced."
-Write-Host "Or start immediately from a NON-elevated PowerShell:"
-Write-Host "  Start-Process `"$destLauncher`" -ArgumentList '--shell', '--no-startup'"
+if ($Mode -eq 'app') {
+    Write-Host "APP mode ready. Launch now:"
+    Write-Host "  Start-Process `"$destShell`" -ArgumentList '--hide-taskbar'"
+} else {
+    Write-Host "Recommended: SIGN OUT and sign back in (or reboot) so explorer.exe is cleanly replaced."
+    Write-Host "Or start immediately from a NON-elevated PowerShell:"
+    Write-Host "  Start-Process `"$destLauncher`" -ArgumentList '--shell', '--no-startup'"
+}

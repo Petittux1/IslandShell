@@ -85,7 +85,7 @@
 ## 核心亮点
 
 - **🏝️ 灵动岛与启动台（`v4.0.0` 核心）**
-  灵动岛胶囊、置顶横幅及全部 56 个面板升级为 **DirectComposition GPU 渲染**（`WS_EX_NOREDIRECTIONBITMAP`，最高 **180 Hz**，零液态玻璃闪烁、开闭内容快照、面板关闭后 **5 秒防抖显存回收**）；**双屏独立动画帧率**（屏幕 / 144 / 120 / 90 / 60 / 30 FPS）；统一多线程 Direct2D GPU 管线、1 Hz 定时器合并与 5 秒低频探测节流；启动台**中文 IME 候选栏居中显示**；**实时歌词**、**分应用音量混音**、低占用独立窗口**灵动岛桌宠**、天气、通知、OBS / 麦克风 / 虚拟桌面控制、可拖拽系统托盘浮窗、支持**双屏/多屏亮度调节**（内屏 + DDC/CI 外接显示器）的控制中心、全盘文件与 **`MacTerminal` 搜索**、启动台**以管理员身份运行**（`Ctrl+Shift+Enter` 或盾牌按钮，支持 `MacTerminal`、`MacSnip` 与系统工具），以及支持**加星标收藏**的 Windows 系统设置检索。
+  灵动岛胶囊、置顶横幅及全部 56 个面板升级为 **DirectComposition GPU 渲染**（`WS_EX_NOREDIRECTIONBITMAP`，最高 **180 Hz**，零液态玻璃闪烁、开闭内容快照、面板关闭后 **5 秒防抖显存回收**）；**双屏独立动画帧率**（屏幕 / 144 / 120 / 90 / 60 / 30 FPS）；统一多线程 Direct2D GPU 管线、1 Hz 定时器合并与 5 秒低频探测节流；启动台**中文 IME 候选栏居中显示**；**全曲库实时歌词**（QQ 音乐 Smartbox、网易云音乐与 LRCLIB 智能路由，繁简转换与重音匹配，空闲零开销）、**分应用音量混音**、低占用独立窗口**灵动岛桌宠**、天气、通知、OBS / 麦克风 / 虚拟桌面控制、可拖拽系统托盘浮窗、支持**双屏/多屏亮度调节**（内屏 + DDC/CI 外接显示器）的控制中心、全盘文件与 **`MacTerminal` 搜索**、启动台**以管理员身份运行**（`Ctrl+Shift+Enter` 或盾牌按钮，支持 `MacTerminal`、`MacSnip` 与系统工具），以及支持**加星标收藏**的 Windows 系统设置检索。
 
 - **🚀 独立 macOS 程序坞（Dock）**
   悬浮液态玻璃或 **HyperGlass 真实玻璃程序坞**（0 ms 异步非阻塞挂载 + 隐藏 45 秒后两阶段释放 GPU/显存，空闲占用与液态玻璃持平），可选 **macOS 图标包（浅色与深色模式）**，同步覆盖 Dock、Finder 与桌面（内置自定义深色图标，并支持 `%APPDATA%\MacIslandDock\icons\` 覆盖）；**多窗口指示点**（最多 4 点：白 = 打开，蓝 = 最小化）与**空闲零开销的液态玻璃悬停窗口选择器**（`DwmRegisterThumbnail`、本地化「已最小化」徽章、一键还原/关闭）；零延迟呼出与悬停、**全屏防遮挡与最大化窗口之上呼出**、自动修复更新/UWP 应用图标、**多分辨率屏幕独立图标尺寸**、自由拖拽排序系统图标（访达、活动监视器、终端、回收站），所有液态玻璃右键菜单配备 **Segoe Fluent 图标**。
@@ -110,8 +110,8 @@
 - **✂️ MacSnip（`MacSnip.exe`）**
   原生 C++23 截图与 **30 / 50 / 60 / 120 FPS** GPU H.264 录屏工具（WGC + NV12 + 连续 WASAPI AAC 系统音频 + **可选麦克风开关与 WASAPI 输入设备选择器**实时混音为 AAC，**空闲零占用**）。支持**区域 / 窗口 / 全屏**三种模式、永不遮挡的确认条、与访达主题同步的液态玻璃工具栏与录制条（`WDA_EXCLUDEFROMCAPTURE`）、内置**迷你视频剪辑器**（缩略图胶片条、首尾裁剪手柄、实时预览、**WASAPI 音画同步回放**、**静音（`M`）**、**帧级精准定位**、替换原文件/另存为）、**`Win+Shift+S`**、**`Print Screen`**、启动台搜索，以及访达与桌面右键 **`编辑视频…`**。
 
-- **🔄 MacUpdater（`MacUpdater.exe`）**
-  原生 C++23 **应用内更新器**，**空闲 0% CPU/内存/显存占用**，支持可选每日静默检查。支持 **自动（GitHub → GitCode）**、**GitHub Releases** 与 **GitCode 国内镜像**（匿名直连，无需 VPN），内置 `bcrypt` **SHA-256 校验**、`tar.exe` 解压，以及适配 Program Files UIAccess 与便携模式的分离式自动替换安装。可从**程序坞右键菜单**、**访达设置 → 更新**及**启动台搜索**打开。
+- **🧰 IslandShell-Setup 与 MacUpdater（`IslandShell-Setup.exe` & `MacUpdater.exe`）**
+  原生 C++23 **统一亚克力（Acrylic）**安装向导与应用内更新器，共享核心安装引擎（**空闲 0% CPU/内存/显存占用**）。**`IslandShell-Setup.exe`** 同时支持**离线**（解压后的压缩包内）与**在线**（~560 KB 独立安装程序，支持 GitHub 或 GitCode 国内免 VPN 镜像）安装，内置 **Shell 模式（推荐）** / **App 模式**选择、**一键切换 Shell ↔ App**、修复重装、Windows 透明效果一键开启与卸载还原。**`MacUpdater.exe`** 升级时**自动保留当前 Shell 或 App 模式**，支持 **自动（GitHub → GitCode）**、**GitHub Releases** 与 **GitCode 国内镜像**、原生 `bcrypt` **SHA-256 校验**与每日静默检查。可从**程序坞右键菜单**、**访达设置 → 更新**及**启动台搜索**打开。
 
 - **🧩 其他功能**
   **HyperGlass** 真实玻璃背景（支持 WGC 截图可见排除与失焦冻结，覆盖程序坞、MacFinder、MacActivityMonitor、MacTerminal）、可选的 **HyperMouse** 鼠标运动模糊（`1.8 MB`，空闲 `0.01%` CPU，`0.0 MB` VRAM，拖拽与全屏自动暂停）、**Win+方向键 / Win+M** 窗口贴靠（`--shell`）、配置**备份与分享**、可逆精简脚本 `scripts/debloat.ps1`，以及 `scripts/uninstall.ps1` 卸载脚本。
@@ -151,23 +151,26 @@
 
 ## 快速上手
 
-### 1. 下载与解压
-前往 [**GitHub Releases**](https://github.com/Petittux1/IslandShell/releases) — 或 [**GitCode 国内镜像**](https://gitcode.com/Petittux/IslandShell)（[`releases` 分支](https://gitcode.com/Petittux/IslandShell/tree/releases)，国内免 VPN 高速下载）— 获取最新的 `IslandShell-v*-win64.zip`，**右键 → 全部解压缩**到固定目录（例如 `C:\Tools\IslandShell\`）。压缩包内包含：
-- **`Install-IslandShell.cmd`** 与 **`Restore-Windows.cmd`** *（一键安装 / 一键还原）*
+### 方式一 — 一键图形安装向导（`IslandShell-Setup.exe`，推荐 —— 无需敲命令）
+1. 前往 [**GitHub Releases**](https://github.com/Petittux1/IslandShell/releases) — 或 [**GitCode 国内镜像**](https://gitcode.com/Petittux/IslandShell/tree/releases) *（国内免 VPN 高速下载）* — 下载独立版 **`IslandShell-Setup.exe`** *（~560 KB 在线安装器）*；也可下载并解压 `IslandShell-v*-win64.zip` 后直接双击其中的 `IslandShell-Setup.exe` 进行离线安装。
+2. 选择 **Shell 模式（推荐）** *（替代 `explorer.exe`，内存/显存占用最低）* 或 **App 模式** *（与原生资源管理器并行并隐藏任务栏）*。
+3. 可按需勾选**将 MacFinder 设为默认文件管理器**与**开启 Windows 透明效果** *（检测到关闭时自动显示）*；在线安装时可选择 **自动 / GitHub / GitCode 国内** 源。
+4. 点击**安装 IslandShell**，向导会自动解除下载锁定、创建本地受信任证书、签名并安装**全部 10 个程序文件**及 macOS 图标包至 `$env:ProgramFiles\MacIslandDock\`。
+5. 按提示**注销并重新登录** *（或重启）*，以便彻底替换 `explorer.exe`。
+
+> **`IslandShell-Setup.exe` 内置维护：** 随时重新运行即可**一键切换 Shell ↔ App 模式**、**修复/重新安装**或**卸载并恢复原生 Windows**。
+
+### 方式二 — 便携免安装 / 10 秒安全体验 *（保留 `explorer.exe`）*
+从 [**GitHub Releases**](https://github.com/Petittux1/IslandShell/releases) 或 [**GitCode**](https://gitcode.com/Petittux/IslandShell/tree/releases) 下载 `IslandShell-v*-win64.zip`，**右键 → 全部解压缩**到固定目录（例如 `C:\Tools\IslandShell\`），双击 **`MacIslandDock.exe`** *（或运行 `.\MacIslandDock.exe --hide-taskbar` 隐藏原生任务栏）*。
+
+**发布包内含文件：**
+- **`IslandShell-Setup.exe`** *（原生亚克力安装向导 —— 推荐 Shell 模式或 App 模式，支持离线/在线）*
+- **`Install-IslandShell.cmd`** 与 **`Restore-Windows.cmd`** *（命令行一键安装 / 紧急一键还原）*
+- **`CHANGELOG.md`** *（清晰区分 **Petittux（安托万）** 新增内容与 **caliberda** 原作基础）*
 - `MacIslandDock.exe`、`MacIslandDock_uiaccess.exe`、`MacIslandLauncher.exe`、`MacAnimHook.dll`
 - `MacFinder.exe`、`MacActivityMonitor.exe`、`MacTerminal.exe`、`MacSnip.exe`、`MacUpdater.exe`
 - `icons\macos\` *（可选 macOS 浅色与深色图标包）*
 - `scripts\`（`install_uiaccess.ps1`、`toggle_shell.ps1`、`reload_shell.ps1`、`toggle_default_finder.ps1`、`debloat.ps1`、`uninstall.ps1`）
-
-### 2. 选择运行模式
-
-#### 方式 A — 10 秒安全体验 *（保留 `explorer.exe`）*
-直接双击解压目录中的 **`MacIslandDock.exe`**（或运行 `.\MacIslandDock.exe --hide-taskbar` 以隐藏原生任务栏）。
-
-#### 方式 B — 完整 Shell 模式 *（推荐，替换 `explorer.exe` —— 无需敲命令）*
-1. 双击 **`Install-IslandShell.cmd`** 并允许管理员权限。
-   *（自动解除下载文件锁定、创建本地受信任自签名证书、签名并安装**全部 9 个程序文件**及 macOS 图标包至 `$env:ProgramFiles\MacIslandDock\`，写入 `Winlogon\Shell`，检测 Windows 透明效果是否开启，并可选将 MacFinder 设为默认文件夹管理器。）*
-2. 按提示**注销并重新登录** *（或重启）*，以便彻底替换 `explorer.exe`。
 
 > **透明效果提示：** 如果 Windows 11 上亚克力或灵动岛液态玻璃显示为不透明灰色，通常是 Windows 透明效果（`EnableTransparency`）或节能模式被关闭所致（开启「调整为最佳性能」时会触发）。请打开 **MacFinder → 设置 → 玻璃与背景** 点击**「立即开启」**（一键实时生效），或在 *Windows 设置 → 个性化 → 颜色 → 透明效果* 中打开。
 
@@ -175,12 +178,12 @@
 > - **`Ctrl + Shift + Esc`** 会打开 **MacActivityMonitor**（而 `Ctrl + Alt + Del` 会刻意保留原生任务管理器用于紧急救援）。
 > - 首次切换至 `--shell` 模式时，桌面图标将使用全新布局——右键桌面 → **重新排列** 或自由拖动即可，位置会自动保存。
 
-### 3. 更新 IslandShell
-- **应用内一键更新（`v4.3.0+`，推荐）：** 从**程序坞右键菜单**、**访达设置 → 更新**或**启动台搜索**打开 **检查更新**。选择 **自动**、**GitHub** 或 **GitCode 国内** 并点击**「立即更新」**——`MacUpdater.exe` 会自动下载、校验 SHA-256 并平滑替换，保留所有设置与固定图标。
-- **手动更新（从 `< v4.3.0` 升级）：** 从 [GitHub Releases](https://github.com/Petittux1/IslandShell/releases) 或 [GitCode](https://gitcode.com/Petittux/IslandShell/tree/releases) 下载最新 `.zip`，解压后双击 **`Install-IslandShell.cmd`**（便携版直接覆盖文件即可）。
+### 更新 IslandShell
+- **应用内一键更新（`v4.3.0+`，推荐）：** 从**程序坞右键菜单**、**访达设置 → 更新**或**启动台搜索**打开 **检查更新**。选择 **自动**、**GitHub** 或 **GitCode 国内** 并点击**「立即更新」**——`MacUpdater.exe` 会自动下载、校验 SHA-256 并平滑替换，**自动保留当前 Shell/App 模式**、所有设置与固定图标。
+- **手动更新（从 `< v4.3.0` 升级）：** 从 [GitHub Releases](https://github.com/Petittux1/IslandShell/releases) 或 [GitCode](https://gitcode.com/Petittux/IslandShell/tree/releases) 下载最新 `.zip` 或 **`IslandShell-Setup.exe`** 运行**重新安装**（或双击 `Install-IslandShell.cmd`）。
 
-### 4. 恢复原生 Windows / 紧急救援
-- **常规恢复：** 双击 **`Restore-Windows.cmd`**，然后注销并重新登录。
+### 恢复原生 Windows / 紧急救援
+- **常规恢复：** 运行 **`IslandShell-Setup.exe` → 卸载并恢复**（或双击 **`Restore-Windows.cmd`**），然后注销并重新登录。
 - **紧急救援：** 按 **`Ctrl + Shift + Esc`** → **文件 → 运行新任务** → 输入 **`explorer.exe`**。此外内置看门狗：若 60 秒内连续崩溃 5 次，将自动拉起 `explorer.exe` 并把日志写入 `%LOCALAPPDATA%\MacIslandDock\crash.log`。
 - 在 `--shell` 模式下**从程序坞菜单退出**，会为当前会话重新启动 Explorer。
 - **完全卸载**（程序、设置、证书、开机启动项、默认文件夹处理程序）：先用 `.\scripts\uninstall.ps1 -DryRun` 预览，再在管理员 PowerShell 中运行 `.\scripts\uninstall.ps1` 并输入 `UNINSTALL`。
@@ -222,9 +225,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Undo
 
 ---
 
-## 设置、备份与分享
+## 设置、内置预设、备份与分享
 
-在灵动岛设置的**备份**中：*导出* / *导入* 保存灵动岛自身的备份。**分享** 将灵动岛与程序坞设置、主题和固定应用保存为一个可发给他人的文件；屏幕、图标/声音/壁纸文件、个人路径及带参数的固定项不包含在内。*导入* 两种文件均可；导入分享文件前，当前设置会保存到 `%LOCALAPPDATA%\MacIslandDock\before-import-<date>.txt`。**重置程序坞设置** 会重置全部程序坞选项，且仅限程序坞。
+- **内置完整预设**（*灵动岛设置 → 常规 → 内置预设配置*）：一键切换 **性能优先** *（轻量液态玻璃胶囊、亚克力套件、关闭动效）* 与 **作者同款配置 (安托万) - Petittux** *（完整 HyperGlass + 蓝紫渐变 + macOS 深色图标包 + GPU 窗口动效 + HyperMouse + 火焰桌宠）*。应用前会自动备份当前设置。
+- **备份与分享**：*导出* / *导入* 保存灵动岛自身的备份。**分享** 将灵动岛与程序坞设置、主题和固定应用保存为一个可发给他人的文件；屏幕、图标/声音/壁纸文件、个人路径及带参数的固定项不包含在内。*导入* 两种文件均可；导入分享文件前，当前设置会保存到 `%LOCALAPPDATA%\MacIslandDock\before-import-<date>.txt`。**重置程序坞设置** 会重置全部程序坞选项，且仅限程序坞。
+- **完整更新日志与致谢：** 见 [CHANGELOG.md](CHANGELOG.md) *（清晰区分 **Petittux（安托万）** 新增内容与 **caliberda** 的 **Mac Island & Dock** 原作基础）*。
 
 ---
 

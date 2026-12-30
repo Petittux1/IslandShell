@@ -1,3 +1,4 @@
+#include "install_engine.h"
 #include "updater_core.h"
 #include "../mac_i18n.h"
 #include "../version.h"
@@ -766,26 +767,6 @@ bool FileExists(const std::wstring& path) {
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) == 0;
 }
 
-void RelaunchShell(const std::wstring& installDir) {
-    std::wstring launcher = installDir + L"\\MacIslandLauncher.exe";
-    if (FileExists(launcher)) {
-        std::wstring cmd = L"\"" + launcher + L"\" --shell --no-startup";
-        STARTUPINFOW si{};
-        si.cb = sizeof(si);
-        PROCESS_INFORMATION pi{};
-        if (CreateProcessW(launcher.c_str(), cmd.data(), nullptr, nullptr, FALSE,
-                           0, nullptr, installDir.c_str(), &si, &pi)) {
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
-            return;
-        }
-    }
-    WCHAR winDir[MAX_PATH]{};
-    GetWindowsDirectoryW(winDir, ARRAYSIZE(winDir));
-    std::wstring exp = std::wstring(winDir) + L"\\explorer.exe";
-    ShellExecuteW(nullptr, L"open", exp.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-}
-
 }  // namespace
 
 std::wstring NormalizeVersionStr(const std::wstring& v) {
@@ -1059,59 +1040,20 @@ int RunDetachedApply(const std::wstring& pkgDir,
             }
         }
     } else {
-        std::wstring psScript = pkgDir + L"\\scripts\\install_uiaccess.ps1";
-        if (!FileExists(psScript)) {
-            psScript = pkgDir + L"\\install_uiaccess.ps1";
-        }
-        if (!FileExists(psScript)) {
-            MessageBoxW(nullptr, maci18n::T(
-                L"Update package is missing install_uiaccess.ps1.",
-                L"Le script install_uiaccess.ps1 est manquant dans le paquet.",
-                L"\u66f4\u65b0\u5305\u7f3a\u5c11 install_uiaccess.ps1\u3002"),
-                L"IslandShell Updater", MB_ICONERROR | MB_OK);
+        // Preserve existing mode (Shell replacement vs App alongside Explorer) during updates.
+        const macinstall::InstallMode currentMode = macinstall::DetectCurrentInstallMode();
+        const macinstall::InstallMode targetMode =
+            (currentMode == macinstall::InstallMode::App) ? macinstall::InstallMode::App
+                                                          : macinstall::InstallMode::Shell;
+        std::wstring err;
+        if (!macinstall::RunInstallFromPackage(pkgDir, targetMode, false, false, err)) {
             rc = 2;
-        } else {
-            WCHAR sysDir[MAX_PATH]{};
-            GetSystemDirectoryW(sysDir, ARRAYSIZE(sysDir));
-            std::wstring psExe = std::wstring(sysDir) + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
-            std::wstring params = L"-NoProfile -ExecutionPolicy Bypass -File \"" + psScript + L"\" -SkipBuild";
-
-            SHELLEXECUTEINFOW sei{};
-            sei.cbSize = sizeof(sei);
-            sei.fMask = SEE_MASK_NOCLOSEPROCESS;
-            sei.lpVerb = L"runas";
-            sei.lpFile = psExe.c_str();
-            sei.lpParameters = params.c_str();
-            sei.lpDirectory = pkgDir.c_str();
-            sei.nShow = SW_HIDE;
-            if (!ShellExecuteExW(&sei) || !sei.hProcess) {
-                rc = 3;
-                MessageBoxW(nullptr, maci18n::T(
-                    L"Update cancelled or Administrator permission denied.",
-                    L"Mise \u00e0 jour annul\u00e9e ou autorisation administrateur refus\u00e9e.",
-                    L"\u66f4\u65b0\u5df2\u53d6\u6d88\u6216\u672a\u83b7\u5f97\u7ba1\u7406\u5458\u6743\u9650\u3002"),
-                    L"IslandShell Updater", MB_ICONWARNING | MB_OK);
-            } else {
-                WaitForSingleObject(sei.hProcess, 180000);
-                DWORD ec = 1;
-                GetExitCodeProcess(sei.hProcess, &ec);
-                CloseHandle(sei.hProcess);
-                rc = static_cast<int>(ec);
-                if (rc != 0) {
-                    WCHAR msg[256]{};
-                    std::swprintf(msg, ARRAYSIZE(msg),
-                                  maci18n::T(
-                                      L"Installer failed (exit code %d).",
-                                      L"\u00c9chec de l'installateur (code %d).",
-                                      L"\u5b89\u88c5\u811a\u672c\u5931\u8d25\uff08\u9000\u51fa\u7801 %d\uff09\u3002"),
-                                  rc);
-                    MessageBoxW(nullptr, msg, L"IslandShell Updater", MB_ICONERROR | MB_OK);
-                }
-            }
-            // Safety net: always relaunch at normal non-elevated Medium IL if succeeded OR shell is down
-            if (rc == 0 || !IsProcessRunning(L"MacIslandDock.exe")) {
-                RelaunchShell(installDir);
-            }
+            MessageBoxW(nullptr, err.c_str(), L"IslandShell Updater", MB_ICONERROR | MB_OK);
+        }
+        // Safety net: always relaunch at normal non-elevated Medium IL if succeeded OR shell is down.
+        if (rc == 0 || !IsProcessRunning(L"MacIslandDock.exe")) {
+            std::wstring launchErr;
+            macinstall::LaunchInstalledMode(installDir, targetMode, launchErr);
         }
     }
 

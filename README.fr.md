@@ -85,7 +85,7 @@ Utilisable aux côtés de Windows (`--hide-taskbar`) ou en remplacement complet 
 ## Points forts
 
 - **🏝️ Dynamic Island & Launcher (Cœur `v4.0.0`)**
-  Rendu GPU DirectComposition (`WS_EX_NOREDIRECTIONBITMAP`) pour les pilules Island, la bannière et les 56 panneaux jusqu'à **180 Hz** (zéro flash Liquid Glass, instantané ouverture/fermeture, **trim VRAM différé 5 s** après fermeture des panneaux). **Fréquence d'animation indépendante par écran** (`Écran / 144 / 120 / 90 / 60 / 30 FPS`), pipeline Direct2D GPU unifié multi-thread, fusion des ticks 1 Hz et sondes système espacées à 5 s, **barre IME chinoise centrée** dans le Launcher, **paroles en direct**, **mixeur de volume par application**, **compagnon Island** basse consommation (fenêtre dédiée), météo, notifications, contrôles OBS/micro/bureaux virtuels, zone de notification réorganisable, Centre de contrôle avec **luminosité multi-écrans** (écran interne + écrans externes DDC/CI), recherche de fichiers PC & **`MacTerminal`**, **Exécuter en administrateur** (`Ctrl+Maj+Entrée` ou bouton bouclier) dans la recherche du Launcher pour `MacTerminal`, `MacSnip` et les outils système, et **recherche des paramètres Windows** avec favoris.
+  Rendu GPU DirectComposition (`WS_EX_NOREDIRECTIONBITMAP`) pour les pilules Island, la bannière et les 56 panneaux jusqu'à **180 Hz** (zéro flash Liquid Glass, instantané ouverture/fermeture, **trim VRAM différé 5 s** après fermeture des panneaux). **Fréquence d'animation indépendante par écran** (`Écran / 144 / 120 / 90 / 60 / 30 FPS`), pipeline Direct2D GPU unifié multi-thread, fusion des ticks 1 Hz et sondes système espacées à 5 s, **barre IME chinoise centrée** dans le Launcher, **paroles universelles en direct** (QQ Music Smartbox, NetEase Cloud Music & LRCLIB avec matching chinois trad./simp. et accents, 0 coût au repos), **mixeur de volume par application**, **compagnon Island** basse consommation (fenêtre dédiée), météo, notifications, contrôles OBS/micro/bureaux virtuels, zone de notification réorganisable, Centre de contrôle avec **luminosité multi-écrans** (écran interne + écrans externes DDC/CI), recherche de fichiers PC & **`MacTerminal`**, **Exécuter en administrateur** (`Ctrl+Maj+Entrée` ou bouton bouclier) dans la recherche du Launcher pour `MacTerminal`, `MacSnip` et les outils système, et **recherche des paramètres Windows** avec favoris.
 
 - **🚀 Dock macOS autonome**
   Dock flottant Liquid Glass ou **HyperGlass réel** (attachement asynchrone non bloquant 0 ms + libération GPU/VRAM en 2 temps après 45 s masqué — coût nul au repos face au Liquid Glass) avec **pack d'icônes macOS optionnel (modes clair & sombre)** pour le Dock, le Finder et le Bureau (icônes sombres personnalisées & surcharges `%APPDATA%\MacIslandDock\icons\`), **points indicateurs multi-fenêtres** (jusqu'à 4 points : blanc = ouverte, bleu = réduite) et **sélecteur de fenêtres au survol Liquid Glass à coût nul au repos** (`DwmRegisterThumbnail`, badge *Réduit* traduit, restauration/fermeture immédiate). Révélation/survol sans latence, **garde plein écran & option Afficher sur fenêtres agrandies**, icônes auto-réparatrices (apps UWP / auto-mises à jour), **taille d'icônes indépendante par écran**, raccourcis système librement réorganisables (Finder, Moniteur d'activité, Terminal, Corbeille) et **icônes Segoe Fluent** dans tous les menus contextuels.
@@ -110,8 +110,8 @@ Utilisable aux côtés de Windows (`--hide-taskbar`) ou en remplacement complet 
 - **✂️ MacSnip (`MacSnip.exe`)**
   Outil natif C++23 de capture d'écran et d'enregistrement vidéo GPU H.264 en **30 / 50 / 60 / 120 FPS** (WGC + NV12 + audio système WASAPI AAC continu + **interrupteur micro et sélection du périphérique d'entrée WASAPI** mixé en direct en AAC, **coût nul au repos**). Modes **Région / Fenêtre / Plein écran**, barre de confirmation toujours accessible, interface Liquid Glass synchronisée au thème du Finder (`WDA_EXCLUDEFROMCAPTURE`), **mini-éditeur de découpe intégré** (vignettes, poignées Début/Fin, aperçu, **lecture audio WASAPI synchronisée**, **Muet (`M`)**, **recherche précise à l'image près**, Remplacer / Enregistrer sous), **`Win+Maj+S`**, **`Print Screen`**, recherche dans le Launcher et **`Éditer la vidéo…`** au clic droit dans MacFinder et sur le Bureau.
 
-- **🔄 MacUpdater (`MacUpdater.exe`)**
-  **Mise à jour intégrée** native C++23 avec **0 % de coût CPU/RAM/GPU au repos** et vérification quotidienne silencieuse optionnelle. Supporte **Auto (GitHub → GitCode)**, **GitHub Releases** et le **miroir Chine GitCode** (anonyme, sans VPN), **vérification SHA-256** native (`bcrypt`), extraction `tar.exe` et application détachée pour les modes Program Files UIAccess et Portable. Accessible depuis le **menu clic droit du Dock**, **Finder → Paramètres → Mises à jour** et la **recherche du Launcher**.
+- **🧰 IslandShell-Setup & MacUpdater (`IslandShell-Setup.exe` & `MacUpdater.exe`)**
+  Installateur graphique et mise à jour intégrée en C++23 natif avec **transparence Windows Acrylic unifiée** (`0 %` de coût CPU/RAM/GPU au repos) partageant le même moteur d'installation. **`IslandShell-Setup.exe`** fonctionne **hors-ligne** (depuis le ZIP) et **en ligne** (~560 Ko via GitHub ou le miroir Chine GitCode) : choix **Mode Shell *(Recommandé)*** / **Mode App**, **bascule Shell ↔ App en 1 clic**, réparation, activation auto de la transparence Windows et désinstallation. **`MacUpdater.exe`** **conserve automatiquement votre mode Shell ou App**, supporte **Auto (GitHub → GitCode)**, **GitHub Releases** et **GitCode (Chine, sans VPN)** avec **vérification SHA-256** (`bcrypt`) et vérification quotidienne silencieuse optionnelle. Accessible depuis le **menu clic droit du Dock**, **Finder → Paramètres → Mises à jour** et le **Launcher**.
 
 - **🧩 Également inclus**
   Fond **HyperGlass** réel (exclusion WGC visible dans les captures & gel hors focus sur Dock, MacFinder, MacActivityMonitor, MacTerminal), flou de mouvement du curseur **HyperMouse** optionnel (`1,8 Mo`, `0,01 %` CPU au repos, `0,0 Mo` VRAM, pause auto pendant glisser et plein écran), ancrage **Win+Flèches / Win+M** (`--shell`), **Sauvegarde & Partage** de configuration, `scripts/debloat.ps1` réversible et `scripts/uninstall.ps1`.
@@ -151,23 +151,26 @@ Mesurés en direct et simultanément sous **Windows 11 x64 (`v4.1.1`, 24T Ryzen 
 
 ## Démarrage rapide
 
-### 1. Télécharger et extraire
-Récupérez la dernière archive `IslandShell-v*-win64.zip` sur [**GitHub Releases**](https://github.com/Petittux1/IslandShell/releases) — ou sur le [**miroir Chine GitCode**](https://gitcode.com/Petittux/IslandShell) ([branche `releases`](https://gitcode.com/Petittux/IslandShell/tree/releases), accès rapide en Chine sans VPN). Faites **clic droit → Tout extraire** dans un dossier fixe (ex. `C:\Tools\IslandShell\`). Contenu inclus :
-- **`Install-IslandShell.cmd`** & **`Restore-Windows.cmd`** *(installation / restauration en 1 clic)*
+### Option 1 — Installateur en 1 clic (`IslandShell-Setup.exe`, Recommandé — sans terminal)
+1. Téléchargez **`IslandShell-Setup.exe`** *(~560 Ko, installateur en ligne)* sur [**GitHub Releases**](https://github.com/Petittux1/IslandShell/releases) — ou sur le [**miroir Chine GitCode**](https://gitcode.com/Petittux/IslandShell/tree/releases) *(accès rapide en Chine sans VPN)* — **ou** extrayez `IslandShell-v*-win64.zip` et double-cliquez sur `IslandShell-Setup.exe` pour installer hors-ligne.
+2. Choisissez **Mode Shell *(Recommandé)*** *(remplace `explorer.exe`, empreinte RAM/VRAM minimale)* ou **Mode App** *(aux côtés d'Explorer avec barre des tâches masquée)*.
+3. Cochez si besoin **Définir MacFinder comme explorateur par défaut** et **Activer la transparence Windows** *(proposé automatiquement si désactivée)*. En mode en ligne, choisissez la source (**Auto / GitHub / GitCode CN**).
+4. Cliquez sur **Installer IslandShell**. L'assistant débloque les fichiers, crée un certificat local de confiance, signe et installe **les 10 binaires** + les icônes macOS dans `$env:ProgramFiles\MacIslandDock\`, et applique le mode choisi.
+5. **Déconnectez-vous puis reconnectez-vous** *(ou redémarrez)* lorsque l'installateur vous le propose, afin de remplacer proprement `explorer.exe`.
+
+> **Maintenance intégrée dans `IslandShell-Setup.exe` :** relancez-le à tout moment pour **basculer Shell ↔ App en 1 clic**, **Réinstaller / Réparer** ou **Désinstaller et restaurer Windows**.
+
+### Option 2 — Portable / Tester sans risque en 10 secondes *(conserve `explorer.exe`)*
+Téléchargez `IslandShell-v*-win64.zip` sur [**GitHub Releases**](https://github.com/Petittux1/IslandShell/releases) ou [**GitCode**](https://gitcode.com/Petittux/IslandShell/tree/releases), faites **clic droit → Tout extraire** dans un dossier fixe (ex. `C:\Tools\IslandShell\`), puis double-cliquez sur **`MacIslandDock.exe`** *(ou lancez `.\MacIslandDock.exe --hide-taskbar` pour masquer la barre des tâches Windows)*.
+
+**Contenu de l'archive Release :**
+- **`IslandShell-Setup.exe`** *(installateur graphique Acrylic — mode Shell recommandé ou mode App, hors-ligne & en ligne)*
+- **`Install-IslandShell.cmd`** & **`Restore-Windows.cmd`** *(installation / restauration CLI classique en 1 clic)*
+- **`CHANGELOG.md`** *(historique complet séparant clairement les ajouts de **Petittux** du socle original de **caliberda**)*
 - `MacIslandDock.exe`, `MacIslandDock_uiaccess.exe`, `MacIslandLauncher.exe`, `MacAnimHook.dll`
 - `MacFinder.exe`, `MacActivityMonitor.exe`, `MacTerminal.exe`, `MacSnip.exe`, `MacUpdater.exe`
 - `icons\macos\` *(pack d'icônes macOS clair & sombre optionnel)*
 - `scripts\` (`install_uiaccess.ps1`, `toggle_shell.ps1`, `reload_shell.ps1`, `toggle_default_finder.ps1`, `debloat.ps1`, `uninstall.ps1`)
-
-### 2. Choisir votre mode
-
-#### Option A — Tester sans risque en 10 secondes *(conserve `explorer.exe`)*
-Double-cliquez sur **`MacIslandDock.exe`** depuis le dossier extrait (ou lancez `.\MacIslandDock.exe --hide-taskbar` pour masquer la barre des tâches Windows).
-
-#### Option B — Mode Shell complet *(Recommandé, remplace `explorer.exe` — aucun terminal requis)*
-1. Double-cliquez sur **`Install-IslandShell.cmd`** et acceptez la demande Administrateur.
-   *(Débloque automatiquement les fichiers téléchargés, crée un certificat local de confiance, signe et installe **les 9 binaires** + les icônes macOS dans `$env:ProgramFiles\MacIslandDock\`, configure `Winlogon\Shell`, vérifie si les effets de transparence Windows sont actifs et propose de définir MacFinder par défaut.)*
-2. **Déconnectez-vous puis reconnectez-vous** *(ou redémarrez)* lorsque l'installateur vous le propose, afin de remplacer proprement `explorer.exe`.
 
 > **Astuce transparence :** Si l'Acrylique ou le Liquid Glass de l'Island paraît gris plat opaque sous Windows 11, les effets de transparence Windows (`EnableTransparency`) ou l'Économiseur d'énergie sont désactivés (fréquent avec *« Ajuster afin d'obtenir les meilleures performances »*). Ouvrez **MacFinder → Paramètres → Verre & Arrière-plan** puis cliquez sur **Activer** (1 clic, effet immédiat), ou activez *Paramètres Windows → Personnalisation → Couleurs → Effets de transparence*.
 
@@ -175,12 +178,12 @@ Double-cliquez sur **`MacIslandDock.exe`** depuis le dossier extrait (ou lancez 
 > - **`Ctrl + Maj + Échap`** ouvre **MacActivityMonitor** (tandis que `Ctrl + Alt + Suppr` conserve volontairement le Gestionnaire des tâches Windows pour le secours d'urgence).
 > - Les icônes du bureau démarrent avec une disposition neuve au premier passage en mode `--shell` — faites clic droit sur le bureau → **Réorganiser** ou déplacez-les librement ; leurs positions sont enregistrées automatiquement.
 
-### 3. Mettre à jour IslandShell
-- **Mise à jour intégrée en 1 clic (`v4.3.0+`, recommandé) :** Lancez **Vérifier les mises à jour** depuis le **menu clic droit du Dock**, **Finder → Paramètres → Mises à jour** ou la **recherche du Launcher**. Choisissez **Auto**, **GitHub** ou **GitCode (Chine / sans VPN)** et cliquez sur **Mettre à jour** — `MacUpdater.exe` télécharge l'archive, vérifie son SHA-256 et applique la mise à jour en conservant tous vos réglages et épingles.
-- **Mise à jour manuelle (depuis `< v4.3.0`) :** Téléchargez le dernier `.zip` sur [GitHub Releases](https://github.com/Petittux1/IslandShell/releases) ou [GitCode](https://gitcode.com/Petittux/IslandShell/tree/releases), extrayez-le puis double-cliquez sur **`Install-IslandShell.cmd`** (ou remplacez les fichiers en mode portable).
+### Mettre à jour IslandShell
+- **Mise à jour intégrée en 1 clic (`v4.3.0+`, recommandé) :** Lancez **Vérifier les mises à jour** depuis le **menu clic droit du Dock**, **Finder → Paramètres → Mises à jour** ou la **recherche du Launcher**. Choisissez **Auto**, **GitHub** ou **GitCode (Chine / sans VPN)** et cliquez sur **Mettre à jour** — `MacUpdater.exe` télécharge l'archive, vérifie son SHA-256 et applique la mise à jour en **conservant votre mode Shell ou App**, vos réglages et vos épingles.
+- **Mise à jour manuelle (depuis `< v4.3.0`) :** Téléchargez le dernier `.zip` ou **`IslandShell-Setup.exe`** sur [GitHub Releases](https://github.com/Petittux1/IslandShell/releases) ou [GitCode](https://gitcode.com/Petittux/IslandShell/tree/releases) puis lancez **Réinstaller** (ou `Install-IslandShell.cmd`).
 
-### 4. Revenir à Windows stock / Récupération d'urgence
-- **Retour normal :** Double-cliquez sur **`Restore-Windows.cmd`** puis déconnectez-vous / reconnectez-vous.
+### Revenir à Windows stock / Récupération d'urgence
+- **Retour normal :** Lancez **`IslandShell-Setup.exe` → Désinstaller** (ou double-cliquez sur **`Restore-Windows.cmd`**) puis déconnectez-vous / reconnectez-vous.
 - **Urgence :** Appuyez sur **`Ctrl + Maj + Échap`** → **Fichier → Exécuter une nouvelle tâche** → tapez **`explorer.exe`**. Un superviseur automatique relance aussi `explorer.exe` après 5 plantages en 60 secondes (`%LOCALAPPDATA%\MacIslandDock\crash.log`).
 - **Quitter depuis le menu du Dock** en mode `--shell` relance Explorer pour la session en cours.
 - **Désinstallation complète** (programmes, réglages, certificat, démarrage automatique, gestionnaire de dossiers) : prévisualisez avec `.\scripts\uninstall.ps1 -DryRun`, puis lancez `.\scripts\uninstall.ps1` dans un PowerShell Administrateur et tapez `UNINSTALL`.
@@ -222,9 +225,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Undo
 
 ---
 
-## Réglages, sauvegarde et partage
+## Réglages, profils intégrés, sauvegarde et partage
 
-Dans les paramètres de l'Island, **Sauvegarde** : *Exporter* / *Importer* conservent la sauvegarde propre à l'Island. **Partager** enregistre les réglages Island + Dock, le thème et les apps épinglées dans un seul fichier à transmettre ; écrans, fichiers d'icônes/sons/fonds, chemins personnels et épingles avec arguments sont exclus. *Importer* accepte les deux ; avant d'importer un fichier partagé, les réglages actuels sont enregistrés dans `%LOCALAPPDATA%\MacIslandDock\before-import-<date>.txt`. **Réinitialiser le Dock** remet à zéro toutes les options du Dock, et rien d'autre.
+- **Profils intégrés** (*Paramètres de l'Island → Général → Préréglages intégrés*) : basculez entre **Performance** *(pilule Liquid Glass légère, suite Acrylique, effets désactivés)* et **Profil du créateur Petittux** *(configuration complète d'Antoine : HyperGlass, dégradé Zen bleu/violet, pack d'icônes macOS sombres, animations GPU, HyperMouse, compagnon flamme)*. Sauvegarde automatique effectuée avant chaque application.
+- **Sauvegarde & Partage** : *Exporter* / *Importer* conservent la sauvegarde propre à l'Island. **Partager** enregistre les réglages Island + Dock, le thème et les apps épinglées dans un seul fichier à transmettre ; écrans, fichiers d'icônes/sons/fonds, chemins personnels et épingles avec arguments sont exclus. *Importer* accepte les deux ; avant d'importer un fichier partagé, les réglages actuels sont enregistrés dans `%LOCALAPPDATA%\MacIslandDock\before-import-<date>.txt`. **Réinitialiser le Dock** remet à zéro toutes les options du Dock, et rien d'autre.
+- **Historique complet & crédits :** voir [CHANGELOG.md](CHANGELOG.md) *(sépare clairement les ajouts de **Petittux** du socle original **Mac Island & Dock** de **caliberda**)*.
 
 ---
 

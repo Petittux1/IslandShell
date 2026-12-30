@@ -7282,6 +7282,7 @@ text = replace_exact(
     f"                       at.y >= r.top - pad && at.y <= r.bottom + pad;{nl}"
     f"            }};{nl}"
     f"            if (inR(m_pill, 2.0f)) return HTCLIENT;{nl}"
+    f"            if (!m_bar && m_gearText.empty() && GearAmount(NowSeconds()) > 0.01f && inR(GearBubbleRect(), 2.0f)) return HTCLIENT;{nl}"
     f"            if (m_bannerAmount > 0.01 && !BannerPlaced() && inR(BannerRect(), 2.0f)) return HTCLIENT;{nl}"
     f"            for (const auto& gs : m_liquidShapes) {{{nl}"
     f"                if (inR(gs.rect, 1.0f)) return HTCLIENT;{nl}"
@@ -7314,7 +7315,7 @@ _share_code = r'''
 // The Island + Dock file (see config_share.h): the island's own lines follow.
 PCWSTR ShareText(PCWSTR en, PCWSTR zh, PCWSTR fr) {
     const TextLanguage lang = IslandTextLanguage();
-    return lang == TextLanguage::Chinese ? zh : lang == TextLanguage::French ? fr : en;
+    return (lang == TextLanguage::Chinese || lang == TextLanguage::TraditionalChinese) ? zh : (lang == TextLanguage::French ? fr : en);
 }
 
 // This PC's own (screens, files): never exported, never taken from a file.
@@ -7678,9 +7679,482 @@ _share_sub(
     "        case WM_DISPLAYCHANGE:\n            if (IsExclusiveFullscreen() || IsFullscreenAppOn(CurrentMonitor())) {\n                CheckShown();\n                break;\n            }\n            if (m_main) {\n                g_displayChanges++;\n            }\n",
     "DisplayChange_ExclusiveFullscreen",
 )
+# === IslandShell v4.4.0: Universal QQ/NetEase Lyrics, Built-in Presets, Separated Changelog & Credits ===
+
+# 1. LyricsRequest + SongLyrics source tracking + player-aware QQ Music / NetEase / LRCLIB lookup
+_share_sub(
+    "    // Not looked for (see LyricsSkipFor): why, or kLyricsSkipNone.\n"
+    "    int skip = 0;\n"
+    "};",
+    "    // Not looked for (see LyricsSkipFor): why, or kLyricsSkipNone.\n"
+    "    int skip = 0;\n"
+    "    // Provider that supplied these lyrics (lyricsprov::LyricSource).\n"
+    "    int source = 0;\n"
+    "};",
+    "Lyrics_SourceField",
+)
+_share_sub(
+    "struct LyricsRequest {\n"
+    "    HWND notify;\n"
+    "    std::wstring key;\n"
+    "    std::wstring title;\n"
+    "    std::wstring artist;\n"
+    "    double duration;\n"
+    "};",
+    "struct LyricsRequest {\n"
+    "    HWND notify;\n"
+    "    std::wstring key;\n"
+    "    std::wstring title;\n"
+    "    std::wstring artist;\n"
+    "    double duration;\n"
+    "    std::wstring appId;\n"
+    "};",
+    "Lyrics_RequestAppId",
+)
+_share_sub(
+    "    auto* request = new LyricsRequest{m_hwnd, key, media.title,\n"
+    "                                      LyricsArtist(media.artist),\n"
+    "                                      media.duration};",
+    "    auto* request = new LyricsRequest{m_hwnd, key, media.title,\n"
+    "                                      LyricsArtist(media.artist),\n"
+    "                                      media.duration, media.appId};",
+    "Lyrics_PassAppId",
+)
+_share_sub(
+    "std::wstring LyricsBareTitle(std::wstring_view title) {\n"
+    "    size_t cut = title.size();\n"
+    "    for (PCWSTR mark : {L\" - \", L\" (\", L\" [\", L\" feat.\"}) {\n"
+    "        const size_t at = title.find(mark);\n"
+    "        if (at != std::wstring_view::npos && at > 0) {\n"
+    "            cut = std::min(cut, at);\n"
+    "        }\n"
+    "    }\n"
+    "    return LyricsFolded(title.substr(0, cut));\n"
+    "}",
+    "std::wstring LyricsBareTitle(std::wstring_view title) {\n"
+    "    return lyricsprov::CleanBareTitle(title);\n"
+    "}",
+    "Lyrics_BareTitleCJK",
+)
+_share_sub(
+    "    const bool sameArtist = false;",
+    "    const bool sameArtist = false;",
+    "Noop_Skip",
+) if False else None
+_share_sub(
+    "        sameArtist = !part.empty() &&\n"
+    "                     (part == found ||\n"
+    "                      (std::min(part.size(), found.size()) >= 3 &&\n"
+    "                       (found.find(part) != std::wstring::npos ||\n"
+    "                        part.find(found) != std::wstring::npos)));",
+    "        const size_t minSub = (lyricsprov::HasCjkChar(part) || lyricsprov::HasCjkChar(found)) ? 2 : 3;\n"
+    "        sameArtist = !part.empty() &&\n"
+    "                     (part == found ||\n"
+    "                      (std::min(part.size(), found.size()) >= minSub &&\n"
+    "                       (found.find(part) != std::wstring::npos ||\n"
+    "                        part.find(found) != std::wstring::npos)));",
+    "Lyrics_CjkArtistMatch",
+)
+_share_sub(
+    "    const std::wstring query = L\"artist_name=\" + UrlEncode(request->artist) +\n"
+    "                               L\"&track_name=\" + UrlEncode(request->title);\n"
+    "    Json song;\n"
+    "    if (request->duration > 0 &&\n"
+    "        HttpsGetJson(L\"https://lrclib.net/api/get?\" + query + L\"&duration=\" +\n"
+    "                         std::to_wstring(std::lround(request->duration)),\n"
+    "                     &song, &g_lyricsStop, &g_lyricsCancel)) {\n"
+    "        take(song);\n"
+    "    }\n"
+    "    // Not found that way (another length, a live version): the closest\n"
+    "    // match, one with times first. (Its answer not had: not reached, unless\n"
+    "    // the first one found them.)\n"
+    "    Json results;\n"
+    "    if (!lyrics.found && !g_lyricsStop) {\n"
+    "        if (HttpsGetJson(L\"https://lrclib.net/api/search?\" + query, &results,\n"
+    "                         &g_lyricsStop, &g_lyricsCancel)) {\n"
+    "            pick(results);\n"
+    "        } else {\n"
+    "            lyrics.failed = true;\n"
+    "            lyrics.failedAt = NowSeconds();\n"
+    "        }\n"
+    "    }\n"
+    "    // Still not found: a looser search (the bare title and the first\n"
+    "    // artist), its results matched the same way (#6612).\n"
+    "    if (!lyrics.found && !lyrics.failed && !g_lyricsStop) {\n"
+    "        Json loose;\n"
+    "        if (HttpsGetJson(L\"https://lrclib.net/api/search?q=\" +\n"
+    "                             UrlEncode(LyricsLooseQuery(request->title,\n"
+    "                                                        request->artist)),\n"
+    "                         &loose, &g_lyricsStop, &g_lyricsCancel)) {\n"
+    "            pick(loose);\n"
+    "        } else {\n"
+    "            lyrics.failed = true;\n"
+    "            lyrics.failedAt = NowSeconds();\n"
+    "        }\n"
+    "    }",
+    "    auto applyRawLrc = [&](const lyricsprov::ProviderResult& pr) {\n"
+    "        if (!pr.found) return false;\n"
+    "        lyrics.instrumental = pr.instrumental;\n"
+    "        lyrics.source = (int)pr.source;\n"
+    "        if (!pr.lrc.empty()) {\n"
+    "            lyrics.lines = ParseLrc(pr.lrc);\n"
+    "            lyrics.synced = !lyrics.lines.empty();\n"
+    "            if (lyrics.synced) {\n"
+    "                const double off = lyricsprov::ExtractLrcOffsetSec(pr.lrc);\n"
+    "                if (off != 0.0) {\n"
+    "                    for (auto& ln : lyrics.lines) {\n"
+    "                        if (ln.at >= 0) ln.at = std::max(0.0, ln.at + off);\n"
+    "                    }\n"
+    "                }\n"
+    "            } else {\n"
+    "                size_t start = 0;\n"
+    "                while (start < pr.lrc.size()) {\n"
+    "                    size_t end = pr.lrc.find(L'\\n', start);\n"
+    "                    if (end == std::wstring::npos) end = pr.lrc.size();\n"
+    "                    std::wstring words = pr.lrc.substr(start, end - start);\n"
+    "                    if (!words.empty() && words.back() == L'\\r') words.pop_back();\n"
+    "                    words.resize(std::min(words.size(), kLyricsMaxLineLength));\n"
+    "                    if (lyrics.lines.size() < kLyricsMaxLines) {\n"
+    "                        lyrics.lines.push_back({-1, words});\n"
+    "                    }\n"
+    "                    start = end + 1;\n"
+    "                }\n"
+    "            }\n"
+    "        }\n"
+    "        lyrics.found = !lyrics.lines.empty() || lyrics.instrumental;\n"
+    "        return lyrics.found;\n"
+    "    };\n"
+    "    lyricsprov::RawCancel rawCancel{&g_lyricsCancel.lock, &g_lyricsCancel.canceled, &g_lyricsCancel.request};\n"
+    "    bool anyReached = false;\n"
+    "    auto tryQQ = [&]() {\n"
+    "        if (lyrics.found || g_lyricsStop) return;\n"
+    "        auto pr = lyricsprov::FetchQQMusicLyrics(request->title, request->artist, request->duration, &g_lyricsStop, &rawCancel);\n"
+    "        if (pr.reached) anyReached = true;\n"
+    "        applyRawLrc(pr);\n"
+    "    };\n"
+    "    auto tryNetEase = [&]() {\n"
+    "        if (lyrics.found || g_lyricsStop) return;\n"
+    "        auto pr = lyricsprov::FetchNetEaseLyrics(request->title, request->artist, request->duration, &g_lyricsStop, &rawCancel);\n"
+    "        if (pr.reached) anyReached = true;\n"
+    "        applyRawLrc(pr);\n"
+    "    };\n"
+    "    auto tryLrclib = [&]() {\n"
+    "        if (lyrics.found || g_lyricsStop) return;\n"
+    "        const std::wstring query = L\"artist_name=\" + UrlEncode(request->artist) +\n"
+    "                                   L\"&track_name=\" + UrlEncode(request->title);\n"
+    "        Json song;\n"
+    "        if (request->duration > 0 &&\n"
+    "            HttpsGetJson(L\"https://lrclib.net/api/get?\" + query + L\"&duration=\" +\n"
+    "                             std::to_wstring(std::lround(request->duration)),\n"
+    "                         &song, &g_lyricsStop, &g_lyricsCancel)) {\n"
+    "            anyReached = true;\n"
+    "            if (take(song)) { lyrics.source = (int)lyricsprov::LyricSource::Lrclib; }\n"
+    "        }\n"
+    "        Json results;\n"
+    "        if (!lyrics.found && !g_lyricsStop) {\n"
+    "            if (HttpsGetJson(L\"https://lrclib.net/api/search?\" + query, &results,\n"
+    "                             &g_lyricsStop, &g_lyricsCancel)) {\n"
+    "                anyReached = true;\n"
+    "                pick(results);\n"
+    "                if (lyrics.found) { lyrics.source = (int)lyricsprov::LyricSource::Lrclib; }\n"
+    "            }\n"
+    "        }\n"
+    "        if (!lyrics.found && !g_lyricsStop) {\n"
+    "            Json loose;\n"
+    "            if (HttpsGetJson(L\"https://lrclib.net/api/search?q=\" +\n"
+    "                                 UrlEncode(LyricsLooseQuery(request->title,\n"
+    "                                                            request->artist)),\n"
+    "                             &loose, &g_lyricsStop, &g_lyricsCancel)) {\n"
+    "                anyReached = true;\n"
+    "                pick(loose);\n"
+    "                if (lyrics.found) { lyrics.source = (int)lyricsprov::LyricSource::Lrclib; }\n"
+    "            }\n"
+    "        }\n"
+    "    };\n"
+    "    std::wstring appLow = request->appId;\n"
+    "    if (!appLow.empty()) CharLowerBuffW(appLow.data(), (DWORD)appLow.size());\n"
+    "    if (appLow.find(L\"qqmusic\") != std::wstring::npos) {\n"
+    "        tryQQ();\n"
+    "        tryNetEase();\n"
+    "        tryLrclib();\n"
+    "    } else if (appLow.find(L\"cloudmusic\") != std::wstring::npos) {\n"
+    "        tryNetEase();\n"
+    "        tryQQ();\n"
+    "        tryLrclib();\n"
+    "    } else {\n"
+    "        tryLrclib();\n"
+    "        tryNetEase();\n"
+    "        tryQQ();\n"
+    "    }\n"
+    "    if (!lyrics.found && !anyReached && !g_lyricsStop) {\n"
+    "        lyrics.failed = true;\n"
+    "        lyrics.failedAt = NowSeconds();\n"
+    "    }",
+    "Lyrics_MultiProvider",
+)
+_share_sub(
+    "        PCWSTR credit = Tr(L\"Lyrics from lrclib.net\", L\"Letra do lrclib.net\");",
+    "        PCWSTR credit = m_lyrics.source == (int)lyricsprov::LyricSource::QQMusic\n"
+    "                            ? ShareText(L\"Lyrics from QQ Music\", L\"\\u6b4c\\u8bcd\\u6765\\u81ea QQ \\u97f3\\u4e50\", L\"Paroles via QQ Music\")\n"
+    "                      : m_lyrics.source == (int)lyricsprov::LyricSource::NetEase\n"
+    "                            ? ShareText(L\"Lyrics from NetEase Cloud Music\", L\"\\u6b4c\\u8bcd\\u6765\\u81ea\\u7f51\\u6613\\u4e91\\u97f3\\u4e50\", L\"Paroles via NetEase Cloud Music\")\n"
+    "                            : Tr(L\"Lyrics from lrclib.net\", L\"Letra do lrclib.net\");",
+    "Lyrics_Credit",
+)
+
+# 2. Built-in full-suite presets (Performance & Creator Preset Petittux) in Island Settings
+_share_sub("    kChoiceBackup,\n", "    kChoiceBackup,\n    kChoiceBuiltinPresets,\n", "Presets_Enum")
+_share_sub(
+    "        case kChoiceBackup:\n"
+    "            // (Export, import, reset, and undoing the last restore while\n"
+    "            // there is a copy of what it overwrote.)\n"
+    "            return HasBackupBeforeRestore() ? 5 : 4;",
+    "        case kChoiceBuiltinPresets:\n"
+    "            return 2;\n"
+    "        case kChoiceBackup:\n"
+    "            // (Export, import, reset, and undoing the last restore while\n"
+    "            // there is a copy of what it overwrote.)\n"
+    "            return HasBackupBeforeRestore() ? 5 : 4;",
+    "Presets_Count",
+)
+_share_sub(
+    "        case kChoiceBackup:\n"
+    "            return index == 0   ? Tr(L\"Export\", L\"Exportar\")",
+    "        case kChoiceBuiltinPresets:\n"
+    "            return index == 0 ? ShareText(L\"Performance\", L\"\\u6027\\u80fd\\u4f18\\u5148\", L\"Performance\")\n"
+    "                              : ShareText(L\"Creator Profile Petittux\",\n"
+    "                                          L\"\\u4f5c\\u8005\\u540c\\u6b3e\\u914d\\u7f6e (\\u5b89\\u6258\\u4e07) - Petittux\",\n"
+    "                                          L\"Profil du cr\\u00e9ateur Petittux\");\n"
+    "        case kChoiceBackup:\n"
+    "            return index == 0   ? Tr(L\"Export\", L\"Exportar\")",
+    "Presets_Option",
+)
+_share_sub(
+    "        case kChoiceBackup:\n"
+    "        case kChoiceColors:\n"
+    "        case kChoiceTranslate:\n"
+    "            return -1;",
+    "        case kChoiceBuiltinPresets:\n"
+    "        case kChoiceBackup:\n"
+    "        case kChoiceColors:\n"
+    "        case kChoiceTranslate:\n"
+    "            return -1;",
+    "Presets_NoSel",
+)
+_share_sub(
+    "        case kChoiceBackup:\n"
+    "        case kChoiceColors:\n"
+    "        case kChoiceTranslate:\n"
+    "        case kChoiceLineClick:",
+    "        case kChoiceBuiltinPresets:\n"
+    "        case kChoiceBackup:\n"
+    "        case kChoiceColors:\n"
+    "        case kChoiceTranslate:\n"
+    "        case kChoiceLineClick:",
+    "Presets_Disabled",
+)
+_share_sub(
+    "        case kChoiceVizAppPick:\n"
+    "        case kChoiceBackup:",
+    "        case kChoiceVizAppPick:\n"
+    "        case kChoiceBuiltinPresets:\n"
+    "        case kChoiceBackup:",
+    "Presets_InlineButtons",
+)
+_share_sub(
+    "    {kChoiceBackup, nullptr, nullptr,",
+    "    {kChoiceBuiltinPresets, nullptr, nullptr,\n"
+    "     L\" Preset Performance Creator Petittux Antoine theme setup \\u9884\\u8bbe \\u6027\\u80fd \\u4f5c\\u8005 \\u5b89\\u6258\\u4e07\"},\n"
+    "    {kChoiceBackup, nullptr, nullptr,",
+    "Presets_ChoiceWords",
+)
+_share_sub(
+    "                : id == kChoiceBackup\n"
+    "                    ? (m_backupStatus.empty()",
+    "                : id == kChoiceBuiltinPresets\n"
+    "                    ? ShareText(L\"Built-in presets (Island + Dock + Theme + FX)\",\n"
+    "                                L\"\\u5185\\u7f6e\\u9884\\u8bbe\\u914d\\u7f6e\\uff08\\u7075\\u52a8\\u5c9b + Dock + \\u4e3b\\u9898 + \\u52a8\\u6548\\uff09\",\n"
+    "                                L\"Pr\\u00e9r\\u00e9glages int\\u00e9gr\\u00e9s (Island + Dock + Th\\u00e8me + FX)\")\n"
+    "                : id == kChoiceBackup\n"
+    "                    ? (m_backupStatus.empty()",
+    "Presets_RowLabel",
+)
+_share_sub(
+    "    if (!m_windowed) {\n"
+    "        return {};\n"
+    "    }\n",
+    "    if (!m_windowed) {\n"
+    "        return {};\n"
+    "    }\n"
+    "    if (entry.kind == SettingKind::Choice && entry.value == kChoiceBuiltinPresets) {\n"
+    "        return whole\n"
+    "            ? ShareText(L\"Applies a full Island, Dock, Finder theme, HyperGlass, animation and HyperMouse setup (auto-backs up your current settings first)\",\n"
+    "                        L\"\\u4e00\\u952e\\u5e94\\u7528\\u5b8c\\u6574\\u7684\\u7075\\u52a8\\u5c9b\\u3001Dock\\u3001Finder \\u4e3b\\u9898\\u3001HyperGlass\\u3001\\u52a8\\u6548\\u4e0e HyperMouse \\u914d\\u7f6e\\uff08\\u5e94\\u7528\\u524d\\u4f1a\\u81ea\\u52a8\\u5907\\u4efd\\u5f53\\u524d\\u8bbe\\u7f6e\\uff09\",\n"
+    "                        L\"Applique une configuration compl\\u00e8te (Island, Dock, th\\u00e8me Finder, HyperGlass, animations et HyperMouse) avec sauvegarde automatique pr\\u00e9alable\")\n"
+    "            : ShareText(L\"Apply Performance or Creator Profile Petittux\",\n"
+    "                        L\"\\u5e94\\u7528\\u6027\\u80fd\\u4f18\\u5148\\u6216\\u4f5c\\u8005\\u540c\\u6b3e\\u914d\\u7f6e (\\u5b89\\u6258\\u4e07) - Petittux\",\n"
+    "                        L\"Appliquer Performance ou Profil du cr\\u00e9ateur Petittux\");\n"
+    "    }\n",
+    "Presets_DescAndHint_Localized",
+)
+_share_sub(
+    "            {(int)SettingKind::Choice, kChoiceBackup, kSectionBackup},",
+    "            {(int)SettingKind::Choice, kChoiceBuiltinPresets, kSectionBackup},\n"
+    "            {(int)SettingKind::Choice, kChoiceBackup, kSectionBackup},",
+    "Presets_Spec",
+)
+_share_sub(
+    "                                    : id == kChoiceBackup       ? 0xE8F1",
+    "                                    : id == kChoiceBuiltinPresets ? 0xE71D\n"
+    "                                    : id == kChoiceBackup       ? 0xE8F1",
+    "Presets_Glyph",
+)
+_share_sub(
+    "    if (id == kChoiceBackup && index == 2) {",
+    "    if (id == kChoiceBuiltinPresets) {\n"
+    "        const wchar_t* payload = (index == 0) ? presets::kPresetPerformance : presets::kPresetCreatorPetittux;\n"
+    "        m_backupStatus = ImportSharedConfig(payload);\n"
+    "        Layout();\n"
+    "        return;\n"
+    "    }\n"
+    "    if (id == kChoiceBackup && index == 2) {",
+    "Presets_Click",
+)
+
+# 3. Separated Changelog (IslandShell v4.4.0 by Petittux above caliberda's 4.0.0) & About credit row
+_notes_en = (
+    "#IslandShell additions by Petittux (Antoine)\\n"
+    "Standalone C++23 desktop suite forked from caliberda's Mac Island & Dock 4.0.0 (no Windhawk needed at runtime).\\n"
+    "#v4.4.0\\n"
+    "IslandShell-Setup.exe: native Liquid Glass installer with Shell Mode (Recommended) and App Mode, offline & online (GitHub / GitCode CN) install, mode switch and uninstall.\\n"
+    "{Profiles}Built-in full-suite presets: Performance and Creator Profile Petittux with auto-backup before apply.\\n"
+    "Universal Lyrics: player-aware QQ Music and NetEase Cloud Music support plus CJK matching (0 idle CPU/RAM cost).\\n"
+    "Separated Changelog: full IslandShell history by Petittux kept distinct from caliberda's original foundation.\\n"
+    "#Major additions since v1.0\\n"
+    "MacFinder, MacActivityMonitor, MacTerminal (ConPTY GPU) and MacSnip (30/50/60/120 FPS + mic mixer + video trimmer).\\n"
+    "MacUpdater with anonymous GitCode China mirror & SHA-256 verification.\\n"
+    "Shared HyperGlass WGC engine, 18 GPU Window Animations, HyperMouse, Liquid Glass Alt+Tab, Volume OSD + USB DSP, macOS Icon Pack, fullscreen gaming fixes, -60% RAM & -38% VRAM vs stock Windows 11.\\n"
+)
+_notes_zh = (
+    "#\\u7531 Petittux (\\u5b89\\u6258\\u4e07) \\u6253\\u9020\\u7684 IslandShell \\u66f4\\u65b0\\n"
+    "\\u57fa\\u4e8e caliberda \\u7684 Mac Island & Dock 4.0.0 \\u6784\\u5efa\\u7684\\u72ec\\u7acb C++23 \\u684c\\u9762\\u5957\\u4ef6\\uff08\\u8fd0\\u884c\\u65f6\\u65e0\\u9700 Windhawk\\uff09\\u3002\\n"
+    "#v4.4.0\\n"
+    "IslandShell-Setup.exe \\u539f\\u751f\\u5b89\\u88c5\\u5411\\u5bfc\\uff1a\\u652f\\u6301 Shell \\u6a21\\u5f0f\\uff08\\u63a8\\u8350\\uff09\\u4e0e App \\u6a21\\u5f0f\\u3001\\u79bb\\u7ebf/\\u5728\\u7ebf\\uff08GitHub / GitCode \\u56fd\\u5185\\u955c\\u50cf\\uff09\\u5b89\\u88c5\\u3001\\u4e00\\u952e\\u5207\\u6362\\u6a21\\u5f0f\\u53ca\\u5378\\u8f7d\\u3002\\n"
+    "{Profiles}\\u5185\\u7f6e\\u5b8c\\u6574\\u9884\\u8bbe\\uff1a\\u6027\\u80fd\\u4f18\\u5148 \\u4e0e \\u4f5c\\u8005\\u540c\\u6b3e\\u914d\\u7f6e (\\u5b89\\u6258\\u4e07) - Petittux\\uff08\\u5e94\\u7528\\u524d\\u81ea\\u52a8\\u5907\\u4efd\\uff09\\u3002\\n"
+    "\\u5168\\u66f2\\u5e93\\u6b4c\\u8bcd\\u652f\\u6301\\uff1a\\u6309\\u64ad\\u653e\\u5668\\u667a\\u80fd\\u67e5\\u8be2 QQ \\u97f3\\u4e50\\u3001\\u7f51\\u6613\\u4e91\\u97f3\\u4e50\\u4e0e LRCLIB\\uff08\\u4e2d\\u6587\\u5339\\u914d\\u4f18\\u5316\\uff0c\\u96f6\\u989d\\u5916\\u5f00\\u9500\\uff09\\u3002\\n"
+    "\\u72ec\\u7acb\\u66f4\\u65b0\\u65e5\\u5fd7\\uff1a\\u6e05\\u6670\\u533a\\u5206 Petittux \\u65b0\\u589e\\u5185\\u5bb9\\u4e0e caliberda \\u539f\\u4f5c\\u3002\\n"
+    "#\\u81ea v1.0 \\u8d77\\u7684\\u6838\\u5fc3\\u65b0\\u589e\\n"
+    "MacFinder\\u3001MacActivityMonitor\\u3001MacTerminal (ConPTY GPU) \\u4e0e MacSnip (30/50/60/120 FPS \\u5f55\\u5c4f + \\u9ea6\\u514b\\u98ce + \\u526a\\u8f91)\\u3002\\n"
+    "MacUpdater \\u539f\\u751f\\u66f4\\u65b0\\u5668\\uff08GitHub + GitCode \\u56fd\\u5185\\u514d VPN + SHA-256 \\u6821\\u9a8c\\uff09\\u3002\\n"
+    "\\u5171\\u4eab HyperGlass \\u5f15\\u64ce\\u300118 \\u79cd GPU \\u7a97\\u53e3\\u52a8\\u6548\\u3001HyperMouse\\u3001\\u6db2\\u6001\\u73bb\\u7483 Alt+Tab\\u3001\\u97f3\\u91cf OSD + USB DSP\\u3001macOS \\u56fe\\u6807\\u5305\\u3001\\u5168\\u5c4f\\u6e38\\u620f\\u4f18\\u5316\\u3002\\n"
+)
+_notes_fr = (
+    "#Ajouts IslandShell par Petittux (Antoine)\\n"
+    "Suite de bureau native C++23 bas\\u00e9e sur Mac Island & Dock 4.0.0 de caliberda (sans Windhawk requis).\\n"
+    "#v4.4.0\\n"
+    "IslandShell-Setup.exe : installateur Liquid Glass natif avec Mode Shell (Recommand\\u00e9) et Mode App, hors-ligne et en ligne (GitHub / GitCode CN), changement de mode et d\\u00e9sinstallation.\\n"
+    "{Profiles}Pr\\u00e9r\\u00e9glages int\\u00e9gr\\u00e9s complets : Performance et Profil Cr\\u00e9ateur (Petittux) avec sauvegarde automatique.\\n"
+    "Paroles universelles : support natif QQ Music et NetEase Cloud Music + matching CJK (0 co\\u00fbt au repos).\\n"
+    "Changelog s\\u00e9par\\u00e9 : historique IslandShell (Petittux) clairement distingu\\u00e9 du socle original de caliberda.\\n"
+    "#Ajouts majeurs depuis la v1.0\\n"
+    "MacFinder, MacActivityMonitor, MacTerminal (ConPTY GPU) et MacSnip (30/50/60/120 FPS + micro + \\u00e9diteur vid\\u00e9o).\\n"
+    "MacUpdater avec miroir GitCode Chine et v\\u00e9rification SHA-256.\\n"
+    "Moteur HyperGlass WGC partag\\u00e9, 18 animations GPU, HyperMouse, Alt+Tab Liquid Glass, Volume OSD + DSP USB, pack d'ic\\u00f4nes macOS, correctifs jeux plein \\u00e9cran, -60% RAM & -38% VRAM vs Windows 11.\\n"
+)
+_rn_entry = (
+    "    {L\"" + "4.4.0" + "\",\n"
+    "     {\n"
+    "         L\"" + _notes_en + "\",\n"
+    "         nullptr,\n"
+    "         L\"" + _notes_zh + "\",\n"
+    "         nullptr, nullptr, nullptr, nullptr, nullptr,\n"
+    "         L\"" + _notes_fr + "\",\n"
+    "         nullptr, nullptr, nullptr, nullptr, nullptr,\n"
+    "         L\"" + _notes_zh + "\"}},\n"
+)
+_share_sub(
+    "const ReleaseNotes kReleaseNotes[] = {\n",
+    "const ReleaseNotes kReleaseNotes[] = {\n" + _rn_entry,
+    "Changelog_PrependIslandShell",
+)
+_share_sub(
+    "            {(int)SettingKind::WhatsNew, 0, kSectionWhatsNew},\n"
+    "            {(int)SettingKind::WhatsNew, 1, kSectionWhatsNew},\n"
+    "            {(int)SettingKind::WhatsNew, 2, kSectionWhatsNew},",
+    "            {(int)SettingKind::WhatsNew, 0, kSectionWhatsNew},\n"
+    "            {(int)SettingKind::WhatsNew, 1, kSectionWhatsNew},\n"
+    "            {(int)SettingKind::WhatsNew, 2, kSectionWhatsNew},\n"
+    "            {(int)SettingKind::WhatsNew, 3, kSectionWhatsNew},",
+    "Changelog_SpecCard",
+)
+_share_sub(
+    "        static_assert(kReleaseNotesCount == 2,",
+    "        static_assert(kReleaseNotesCount == 3,",
+    "Changelog_StaticAssert",
+)
+_share_sub(
+    "            const std::wstring version = kReleaseNotes[entry.value].version;\n"
+    "            return L\"Mac Island & Dock \" + version +",
+    "            const std::wstring version = kReleaseNotes[entry.value].version;\n"
+    "            const std::wstring label = (entry.value == 0)\n"
+    "                ? (L\"IslandShell \" + version + ShareText(L\" by Petittux (Antoine)\", L\" \\u7531 Petittux (\\u5b89\\u6258\\u4e07) \\u5f00\\u53d1\", L\" par Petittux (Antoine)\"))\n"
+    "                : (L\"Mac Island & Dock \" + version + Tr(L\" by caliberda\", L\" por caliberda\"));\n"
+    "            return label +",
+    "Changelog_CardTitle",
+)
+_share_sub(
+    "            {(int)SettingKind::About, 0, kSectionAbout},\n",
+    "            {(int)SettingKind::About, 5, kSectionAbout},\n"
+    "            {(int)SettingKind::About, 0, kSectionAbout},\n",
+    "About_PetittuxSpec",
+)
+_share_sub(
+    "        case SettingKind::About:\n"
+    "            switch (entry.value) {\n"
+    "                case 0:",
+    "        case SettingKind::About:\n"
+    "            switch (entry.value) {\n"
+    "                case 5:\n"
+    "                    return std::wstring(L\"IslandShell v\" ISLANDSHELL_VERSION) +\n"
+    "                           ShareText(L\" by Petittux (Antoine) \\u00b7 GitHub\",\n"
+    "                                     L\" \\u4f5c\\u8005 Petittux (\\u5b89\\u6258\\u4e07) \\u00b7 GitHub\",\n"
+    "                                     L\" par Petittux (Antoine) \\u00b7 GitHub\");\n"
+    "                case 0:",
+    "About_PetittuxLabel",
+)
+_share_sub(
+    "            static constexpr WCHAR kAboutGlyphs[] = {L' ', 0xE774, 0xEBE8,\n"
+    "                                                     L' ', 0xE909};\n"
+    "            const WCHAR glyph =\n"
+    "                entry.kind == SettingKind::Dock    ? (WCHAR)0xE7C4\n"
+    "                : entry.kind == SettingKind::Logs ? (WCHAR)0xE9F9\n"
+    "                                                  : kAboutGlyphs[std::clamp(\n"
+    "                                                        entry.value, 0, 4)];",
+    "            static constexpr WCHAR kAboutGlyphs[] = {L' ', 0xE774, 0xEBE8,\n"
+    "                                                     L' ', 0xE909, 0xE774};\n"
+    "            const WCHAR glyph =\n"
+    "                entry.kind == SettingKind::Dock    ? (WCHAR)0xE7C4\n"
+    "                : entry.kind == SettingKind::Logs ? (WCHAR)0xE9F9\n"
+    "                                                  : kAboutGlyphs[std::clamp(\n"
+    "                                                        entry.value, 0, 5)];",
+    "About_PetittuxGlyph",
+)
+_share_sub(
+    "                    L\"https://island.caliberda.com.br\"};",
+    "                    L\"https://island.caliberda.com.br\",\n"
+    "                    L\"https://github.com/Petittux1\"};",
+    "About_PetittuxLink",
+)
+
 assert text.count('L"Mac Island & Dock " WH_MOD_VERSION') == 3, "version strings"
 text = text.replace('L"Mac Island & Dock " WH_MOD_VERSION', 'L"Mac Island & Dock " ISLANDSHELL_VERSION')
-text = '#include "config_share.h"' + nl + '#include "version.h"' + nl + '#include <unordered_set>' + nl + text
+text = (
+    '#include "builtin_presets.h"' + nl +
+    '#include "config_share.h"' + nl +
+    '#include "lyrics_providers.h"' + nl +
+    '#include "version.h"' + nl +
+    '#include <unordered_set>' + nl + text
+)
 
 with open(DST, "w", encoding="utf-8") as f:
     f.write(text)

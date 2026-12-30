@@ -1,6 +1,6 @@
 param(
     [switch]$Clean,
-    [ValidateSet('all', 'shell', 'finder', 'monitor', 'terminal', 'snip', 'updater')]
+    [ValidateSet('all', 'shell', 'finder', 'monitor', 'terminal', 'snip', 'updater', 'setup')]
     [string]$Target = 'all',
     [string]$OutputName = 'MacIslandDock.exe',
     [string]$ClangPath = '',
@@ -254,7 +254,7 @@ if ($Target -eq 'all' -or $Target -eq 'snip') {
 
 if ($Target -eq 'all' -or $Target -eq 'updater') {
     $updObjs = Compile-CppUnits @(
-        'updater\updater_core.cpp', 'updater\main_updater.cpp', 'mac_gradient_theme.cpp'
+        'updater\updater_core.cpp', 'updater\install_engine.cpp', 'updater\main_updater.cpp', 'mac_gradient_theme.cpp'
     ) 'updater_objs'
 
     $updDefault = Join-Path $buildDir 'MacUpdater.exe'
@@ -272,4 +272,23 @@ if ($Target -eq 'all' -or $Target -eq 'updater') {
     if ($LASTEXITCODE -ne 0) { throw "MacUpdater linking failed" }
     Embed-AppManifest $updExe
     Write-Host "BUILD SUCCESS: $updExe"
+}
+
+if ($Target -eq 'all' -or $Target -eq 'setup') {
+    $setupObjs = Compile-CppUnits @(
+        'updater\updater_core.cpp', 'updater\install_engine.cpp', 'updater\main_setup.cpp', 'mac_gradient_theme.cpp'
+    ) 'setup_objs'
+
+    $setupExe = Join-Path $buildDir 'IslandShell-Setup.exe'
+    $setupLibs = @(
+        '-mwindows', '-municode',
+        '-lole32', '-loleaut32', '-lshell32', '-lshlwapi', '-ldwmapi',
+        '-lgdi32', '-ld2d1', '-ldwrite', '-lwinhttp', '-lbcrypt',
+        '-luuid', '-luxtheme', '-luser32', '-ladvapi32', '-lshcore'
+    )
+    Write-Host "Linking $setupExe..."
+    & $clang -s -target x86_64-w64-mingw32 -static-libstdc++ -static-libgcc @setupObjs -o $setupExe @setupLibs
+    if ($LASTEXITCODE -ne 0) { throw "IslandShell-Setup linking failed" }
+    Embed-AppManifest $setupExe
+    Write-Host "BUILD SUCCESS: $setupExe"
 }
