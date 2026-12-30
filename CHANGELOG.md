@@ -10,6 +10,20 @@ This project maintains a clear separation between:
 
 ## Part 1 — IslandShell by Antoine (`Petittux`)
 
+### v4.5.0 — Under-Island Notification Bubbles, Quick Reply, WeChat Support, HyperGlass Flash Fix & MacSnip Toast
+- **Under-Island Notification Bubbles (`NotifyBubbleHost`)**:
+  - Fixed DirectComposition canvas (`376×148 DIP`, `WS_EX_NOREDIRECTIONBITMAP`) with a single crisp `22 DIP` rounded corner (no double-border artifact) and automatic HyperGlass / Acrylic backdrop synced to MacFinder's theme.
+  - Discreet hover-only thin `×` close button and single-app mute bell-slash (`0xE7ED`) button.
+  - Inline **Quick Reply** (`Reply` / `Répondre` / `回复`) expanding cleanly inside the fixed canvas with Chinese IME support, French accents, and foreground-verified dispatch.
+  - High-resolution `48×48` shell icon loading for crisp app icons.
+- **Expanded Notification Support & Per-App Controls**:
+  - **WeChat (`Weixin.exe` / `WeChat.exe`)**: reliable tray-blink notifications with 4 s startup grace (no fake startup toast), 2.5 s blink-pause reset, instant foreground re-arm, periodic 5 s read-only UIAutomation preview re-check when still blinking, and first-read `rows[0]` fallback when the WeChat window is accessible.
+  - **Win32 Tray Balloons (`NIF_INFO`)** and faster `wpndatabase.db` change watcher (`FindFirstChangeNotificationW` with `{40, 160, 400, 900}` ms retries).
+  - **Island Notification Center**: merges all apps (WeChat, tray balloons, etc.) for up to 24 h without relying on Explorer's badge list.
+  - **Thread-safe `NotifyRules`**: cap raised to `50`, direct ON/OFF toggle pill (`Part::NotifyToggle`) on every app rule card, and synthetic toast recording deferred onto the UI thread after `ApplyNotifyRules`.
+- **HyperGlass Resize Flash Fix (`src/hyper_glass.cpp`)**: eliminated flash when resizing MacFinder and expanding notification bubbles via in-place `IDXGISwapChain::ResizeBuffers` and atomic `visualNeedsBind` inside `RenderPass()`.
+- **MacSnip Capture Toast (`src/snip/snip_ui.h`, `src/snip/snip_ui.cpp`)**: fixed missing Trash glyph using `Segoe Fluent Icons`, added direct Trash delete (`DeleteFileW`), and added theme-aware macOS/Windows Close button.
+
 ### v4.4.0 — Native Acrylic Setup Wizard, Built-in Presets & Universal Chinese/Global Lyrics
 - **Added `IslandShell-Setup.exe`**: native C++23 Direct2D **Acrylic** installer wizard sharing its core engine (`src/updater/install_engine.cpp`) and unified dark Acrylic style (`src/updater/updater_ui_style.h`, `MacGlassSurface`) with `MacUpdater.exe`.
   - Choose between **Shell Mode *(Recommended)*** (replaces `explorer.exe`) and **App Mode** (runs alongside Windows Explorer with taskbar hidden).

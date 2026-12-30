@@ -63,6 +63,7 @@ constexpr int kToastFinder = 62;
 constexpr int kToastCopy = 63;
 constexpr int kToastSaveAs = 64;
 constexpr int kToastClose = 65;
+constexpr int kToastDelete = 66;
 
 constexpr int kFpsOptions[4] = {30, 50, 60, 120};
 constexpr int kFpsIds[4] = {kBtnFps30, kBtnFps50, kBtnFps60, kBtnFps120};
@@ -213,6 +214,7 @@ bool SnipController::EnsureFactories() {
     makeFmt(m_fmtSmall, macui::kFontUi, DWRITE_FONT_WEIGHT_MEDIUM, 11.5f, DWRITE_TEXT_ALIGNMENT_CENTER);
     makeFmt(m_fmtMono, macui::kFontMono, DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.0f, DWRITE_TEXT_ALIGNMENT_CENTER);
     makeFmt(m_fmtIcon, macui::kFontIcon, DWRITE_FONT_WEIGHT_NORMAL, 14.5f, DWRITE_TEXT_ALIGNMENT_CENTER);
+    makeFmt(m_fmtIconSmall, macui::kFontIcon, DWRITE_FONT_WEIGHT_NORMAL, 12.0f, DWRITE_TEXT_ALIGNMENT_CENTER);
     return m_d2d && m_dwrite;
 }
 
@@ -1381,7 +1383,7 @@ void SnipController::RenderToast() {
         fmtLeftBold->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         fmtLeftBold->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         const std::wstring& titleStr = m_toastCopiedFlash.empty() ? m_toastTitle : m_toastCopiedFlash;
-        DrawLabelText(rt, fmtLeftBold.Get(), titleStr, D2D1::RectF(88.0f, 12.0f, w - 36.0f, 36.0f),
+        DrawLabelText(rt, fmtLeftBold.Get(), titleStr, D2D1::RectF(88.0f, 12.0f, w - 66.0f, 36.0f),
                       m_toastCopiedFlash.empty() ? textBr.Get() : greenBr.Get());
     }
     if (fmtLeftSmall) {
@@ -1393,13 +1395,50 @@ void SnipController::RenderToast() {
 
     m_toastBtns.clear();
 
-    // Close button top-right
+    // Trash (delete capture) and Close buttons top-right
+    D2D1_RECT_F delRc{w - 60.0f, 10.0f, w - 38.0f, 32.0f};
     D2D1_RECT_F closeRc{w - 32.0f, 10.0f, w - 10.0f, 32.0f};
+    m_toastBtns.push_back({kToastDelete, delRc});
     m_toastBtns.push_back({kToastClose, closeRc});
-    if (m_toastHoverBtn == kToastClose) {
-        rt->FillRoundedRectangle(D2D1::RoundedRect(closeRc, 7.0f, 7.0f), hoverBr.Get());
+    IDWriteTextFormat* btnIconFmt = m_fmtIconSmall ? m_fmtIconSmall.Get() : m_fmtIcon.Get();
+
+    if (m_toastHoverBtn == kToastDelete) {
+        ComPtr<ID2D1SolidColorBrush> delHoverBr, delIconBr;
+        rt->CreateSolidColorBrush(D2D1::ColorF(0.92f, 0.26f, 0.28f, 0.28f), &delHoverBr);
+        rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 0.45f, 0.45f, 1.0f), &delIconBr);
+        if (delHoverBr) rt->FillRoundedRectangle(D2D1::RoundedRect(delRc, 7.0f, 7.0f), delHoverBr.Get());
+        DrawIconText(rt, btnIconFmt, 0xE74D, delRc, delIconBr ? delIconBr.Get() : textBr.Get());
+    } else {
+        DrawIconText(rt, btnIconFmt, 0xE74D, delRc, mutedBr.Get());
     }
-    DrawIconText(rt, m_fmtSmall.Get(), 0xE711, closeRc, mutedBr.Get());
+
+    if (m_theme.windowBtnStyle == 0) {
+        const D2D1_POINT_2F cc{(closeRc.left + closeRc.right) * 0.5f, (closeRc.top + closeRc.bottom) * 0.5f};
+        const float rOrb = 6.5f;
+        const bool hot = (m_toastHoverBtn == kToastClose);
+        ComPtr<ID2D1SolidColorBrush> orbBr, rimBr, crossBr;
+        rt->CreateSolidColorBrush(hot ? D2D1::ColorF(1.0f, 0.44f, 0.41f, 1.0f)
+                                      : D2D1::ColorF(1.0f, 0.373f, 0.341f, 1.0f), &orbBr);
+        rt->CreateSolidColorBrush(D2D1::ColorF(0.85f, 0.22f, 0.20f, 0.85f), &rimBr);
+        rt->CreateSolidColorBrush(D2D1::ColorF(0.32f, 0.04f, 0.04f, 0.90f), &crossBr);
+        if (orbBr) rt->FillEllipse(D2D1::Ellipse(cc, rOrb, rOrb), orbBr.Get());
+        if (rimBr) rt->DrawEllipse(D2D1::Ellipse(cc, rOrb, rOrb), rimBr.Get(), 0.75f);
+        if (hot && crossBr) {
+            const float d = 2.8f;
+            rt->DrawLine(D2D1::Point2F(cc.x - d, cc.y - d), D2D1::Point2F(cc.x + d, cc.y + d), crossBr.Get(), 1.25f);
+            rt->DrawLine(D2D1::Point2F(cc.x + d, cc.y - d), D2D1::Point2F(cc.x - d, cc.y + d), crossBr.Get(), 1.25f);
+        }
+    } else {
+        if (m_toastHoverBtn == kToastClose) {
+            ComPtr<ID2D1SolidColorBrush> closeHoverBr, whiteBr;
+            rt->CreateSolidColorBrush(D2D1::ColorF(0.90f, 0.25f, 0.28f, 0.82f), &closeHoverBr);
+            rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &whiteBr);
+            if (closeHoverBr) rt->FillRoundedRectangle(D2D1::RoundedRect(closeRc, 7.0f, 7.0f), closeHoverBr.Get());
+            DrawIconText(rt, btnIconFmt, 0xE711, closeRc, whiteBr ? whiteBr.Get() : textBr.Get());
+        } else {
+            DrawIconText(rt, btnIconFmt, 0xE711, closeRc, mutedBr.Get());
+        }
+    }
 
     // Action row (5 buttons for video incl. Trim, 4 for screenshot)
     const float rowTop = h - 42.0f;
@@ -1992,6 +2031,13 @@ LRESULT CALLBACK SnipController::ToastWndProc(HWND hwnd, UINT msg, WPARAM wp, LP
                 self->m_toastHovered = true;
                 self->DoToastSaveAs();
                 self->m_toastHovered = false;
+            } else if (id == kToastDelete) {
+                const std::wstring pathToDelete = self->m_toastFilePath;
+                self->CloseToastWindow();
+                if (!pathToDelete.empty()) {
+                    DeleteFileW(pathToDelete.c_str());
+                }
+                self->QuitCleanly(0);
             } else if (id == kToastClose) {
                 self->CloseToastWindow();
                 self->QuitCleanly(0);

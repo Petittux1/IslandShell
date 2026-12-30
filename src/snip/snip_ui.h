@@ -198,6 +198,7 @@ private:
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_fmtSmall;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_fmtMono;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_fmtIcon;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> m_fmtIconSmall;
 
     Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> m_overlayRt;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_overlayBmp;

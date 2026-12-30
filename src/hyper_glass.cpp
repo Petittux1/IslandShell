@@ -578,6 +578,7 @@ struct HyperGlassHost::Impl {
     ComPtr<ID3D11Texture2D> renderedTex;  // backdrop used by the last Present
     ComPtr<ID3D11ShaderResourceView> renderedSrv;
     bool renderedValid = false;           // false = params/bounds changed since, must redraw
+    bool visualNeedsBind = false;         // bind swapChain to dcompVisual only after first Present
 
     static constexpr int kMipLevels = 5;
     ComPtr<ID3D11Texture2D> mipTex[kMipLevels];
@@ -591,6 +592,7 @@ struct HyperGlassHost::Impl {
 
     void ReleaseSurfaces() {
         presented.store(false, std::memory_order_release);
+        visualNeedsBind = false;
         swapRtv.Reset();
         if (dcompVisual) dcompVisual->SetContent(nullptr);
         if (dcomp) dcomp->Commit();
@@ -782,44 +784,20 @@ struct HyperGlassHost::Impl {
         return true;
     }
 
-    bool EnsureSized(int w, int h) {
-        if (w <= 4 || h <= 4 || !device || !dcomp || !dcompVisual) return false;
-        if (w == width && h == height && swapChain && captureTex) return true;
-        ReleaseSurfaces();
+    bool ResizeAuxTextures(int w, int h) {
+        captureSrv.Reset();
+        captureTex.Reset();
+        renderedSrv.Reset();
+        renderedTex.Reset();
+        renderedValid = false;
+        for (int i = 0; i < kMipLevels; i++) {
+            mipSrv[i].Reset();
+            mipRtv[i].Reset();
+            mipTex[i].Reset();
+            mipW[i] = mipH[i] = 0;
+        }
 
-        ComPtr<IDXGIDevice> dxgiDev;
-        ComPtr<IDXGIAdapter> adapter;
-        ComPtr<IDXGIFactory2> factory;
         HRESULT hr = S_OK;
-        if (FAILED(hr = device.As(&dxgiDev)) || FAILED(hr = dxgiDev->GetAdapter(&adapter)) ||
-            FAILED(hr = adapter->GetParent(IID_PPV_ARGS(&factory)))) {
-            LogHgHrOnce("EnsureSized_Factory", hr, adapterName.c_str());
-            return false;
-        }
-
-        DXGI_SWAP_CHAIN_DESC1 scd{};
-        scd.Width = static_cast<UINT>(w);
-        scd.Height = static_cast<UINT>(h);
-        scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        scd.SampleDesc.Count = 1;
-        scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        scd.BufferCount = 2;
-        scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-        scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
-        if (FAILED(hr = factory->CreateSwapChainForComposition(device.Get(), &scd, nullptr, &swapChain))) {
-            LogHgHrOnce("CreateSwapChainForComposition", hr, adapterName.c_str());
-            return false;
-        }
-
-        ComPtr<ID3D11Texture2D> backBuf;
-        if (FAILED(hr = swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuf))) ||
-            FAILED(hr = device->CreateRenderTargetView(backBuf.Get(), nullptr, &swapRtv))) {
-            LogHgHrOnce("SwapChain_RTV", hr, adapterName.c_str());
-            return false;
-        }
-        dcompVisual->SetContent(swapChain.Get());
-        dcomp->Commit();
-
         D3D11_TEXTURE2D_DESC td{};
         td.Width = static_cast<UINT>(w);
         td.Height = static_cast<UINT>(h);
@@ -856,6 +834,69 @@ struct HyperGlassHost::Impl {
         width = w;
         height = h;
         return true;
+    }
+
+    bool EnsureSized(int w, int h) {
+        if (w <= 4 || h <= 4 || !device || !dcomp || !dcompVisual) return false;
+        if (w == width && h == height && swapChain && captureTex) return true;
+
+        // Zero-flash fast resize path: resize buffers in place without unbinding dcompVisual
+        // or clearing `presented`, so DWM always keeps the previous rendered frame until the new one Presents.
+        if (swapChain) {
+            ctx->OMSetRenderTargets(0, nullptr, nullptr);
+            swapRtv.Reset();
+            HRESULT hr = swapChain->ResizeBuffers(2, static_cast<UINT>(w), static_cast<UINT>(h),
+                                                  DXGI_FORMAT_B8G8R8A8_UNORM, 0);
+            if (SUCCEEDED(hr)) {
+                ComPtr<ID3D11Texture2D> backBuf;
+                if (SUCCEEDED(hr = swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuf))) &&
+                    SUCCEEDED(hr = device->CreateRenderTargetView(backBuf.Get(), nullptr, &swapRtv))) {
+                    return ResizeAuxTextures(w, h);
+                }
+                LogHgHrOnce("SwapChain_ResizeRTV", hr, adapterName.c_str());
+            } else {
+                LogHgHrOnce("SwapChain_ResizeBuffers", hr, adapterName.c_str());
+            }
+        }
+
+        // First-time creation or ResizeBuffers fallback: never commit SetContent(nullptr)
+        // or an unpresented swapChain to DWM; bind atomically in RenderPass after Present.
+        ctx->OMSetRenderTargets(0, nullptr, nullptr);
+        swapRtv.Reset();
+        swapChain.Reset();
+
+        ComPtr<IDXGIDevice> dxgiDev;
+        ComPtr<IDXGIAdapter> adapter;
+        ComPtr<IDXGIFactory2> factory;
+        HRESULT hr = S_OK;
+        if (FAILED(hr = device.As(&dxgiDev)) || FAILED(hr = dxgiDev->GetAdapter(&adapter)) ||
+            FAILED(hr = adapter->GetParent(IID_PPV_ARGS(&factory)))) {
+            LogHgHrOnce("EnsureSized_Factory", hr, adapterName.c_str());
+            return false;
+        }
+
+        DXGI_SWAP_CHAIN_DESC1 scd{};
+        scd.Width = static_cast<UINT>(w);
+        scd.Height = static_cast<UINT>(h);
+        scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        scd.SampleDesc.Count = 1;
+        scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        scd.BufferCount = 2;
+        scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+        if (FAILED(hr = factory->CreateSwapChainForComposition(device.Get(), &scd, nullptr, &swapChain))) {
+            LogHgHrOnce("CreateSwapChainForComposition", hr, adapterName.c_str());
+            return false;
+        }
+
+        ComPtr<ID3D11Texture2D> backBuf;
+        if (FAILED(hr = swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuf))) ||
+            FAILED(hr = device->CreateRenderTargetView(backBuf.Get(), nullptr, &swapRtv))) {
+            LogHgHrOnce("SwapChain_RTV", hr, adapterName.c_str());
+            return false;
+        }
+        visualNeedsBind = true;
+        return ResizeAuxTextures(w, h);
     }
 
     bool TryStartWgcForMonitor(HMONITOR mon, const RECT& expectedMonRc) {
@@ -1286,6 +1327,10 @@ struct HyperGlassHost::Impl {
         swapChain->Present(0, 0);
         ctx->CopyResource(renderedTex.Get(), captureTex.Get());
         renderedValid = true;
+        if (visualNeedsBind) {
+            dcompVisual->SetContent(swapChain.Get());
+            visualNeedsBind = false;
+        }
         dcomp->Commit();
         if (!presented.exchange(true, std::memory_order_acq_rel) && target && IsWindow(target)) {
             PostMessageW(target, HyperGlassHost::ReadyMessage(), 0, 0);
