@@ -520,14 +520,22 @@ void DesktopIcons::ComputeWorkMargins(int* left, int* top, int* right, int* bott
     *left = static_cast<int>(std::lround(8.0f * m_dpiScale));
     *top = static_cast<int>(std::lround((m_removeBottomLimit ? 12.0f : 56.0f) * m_dpiScale));
     *right = static_cast<int>(std::lround(8.0f * m_dpiScale));
-    *bottom = static_cast<int>(std::lround(12.0f * m_dpiScale));
+    *bottom = static_cast<int>(std::lround((m_removeBottomLimit ? -12.0f : 12.0f) * m_dpiScale));
+}
+
+int DesktopIcons::RowStepPx() const {
+    if (!m_list || !m_removeBottomLimit) return m_cellH;
+    RECT rc{};
+    GetClientRect(m_list, &rc);
+    const auto grid = desktoplayout::MakeGrid(rc.right - rc.left, rc.bottom - rc.top, m_cellW, m_cellH, m_dpiScale, true);
+    return grid.cellH;
 }
 
 std::pair<int, int> DesktopIcons::PixelToCell(POINT pt, int maxCols, int maxRows) const {
     int padX = static_cast<int>(std::lround(6.0f * m_dpiScale));
     int padY = static_cast<int>(std::lround(4.0f * m_dpiScale));
     int col = static_cast<int>(std::lround(static_cast<double>(pt.x - padX) / m_cellW));
-    int row = static_cast<int>(std::lround(static_cast<double>(pt.y - padY) / m_cellH));
+    int row = static_cast<int>(std::lround(static_cast<double>(pt.y - padY) / RowStepPx()));
     col = std::clamp(col, 0, std::max(0, maxCols - 1));
     row = std::clamp(row, 0, std::max(0, maxRows - 1));
     return {col, row};
@@ -536,7 +544,7 @@ std::pair<int, int> DesktopIcons::PixelToCell(POINT pt, int maxCols, int maxRows
 POINT DesktopIcons::CellToPixel(int col, int row) const {
     int padX = static_cast<int>(std::lround(6.0f * m_dpiScale));
     int padY = static_cast<int>(std::lround(4.0f * m_dpiScale));
-    return POINT{col * m_cellW + padX, row * m_cellH + padY};
+    return POINT{col * m_cellW + padX, row * RowStepPx() + padY};
 }
 
 void DesktopIcons::CreateFontAndImageList() {
@@ -1809,7 +1817,7 @@ void DesktopIcons::ApplyInternalDrop(POINT dropPt) {
     int padX = static_cast<int>(std::lround(6.0f * m_dpiScale));
     int padY = static_cast<int>(std::lround(4.0f * m_dpiScale));
     int extraRight = static_cast<int>(std::lround(8.0f * m_dpiScale));
-    int extraBottom = static_cast<int>(std::lround((m_removeBottomLimit ? 4.0f : 16.0f) * m_dpiScale));
+    int extraBottom = static_cast<int>(std::lround((m_removeBottomLimit ? 0.0f : 16.0f) * m_dpiScale));
     int maxX = std::max(padX, listW - m_cellW - extraRight);
     int maxY = std::max(padY, listH - m_cellH - extraBottom);
 
@@ -1831,7 +1839,7 @@ void DesktopIcons::ApplyInternalDrop(POINT dropPt) {
         int usableW = std::max(m_cellW, listW - padX - extraRight);
         int usableH = std::max(m_cellH, listH - padY - extraBottom);
         int maxCols = std::max(1, usableW / m_cellW);
-        int maxRows = std::max(1, usableH / m_cellH);
+        int maxRows = std::max(1, usableH / RowStepPx());
 
         std::set<int> dragSet(m_dragIndices.begin(), m_dragIndices.end());
         std::set<std::pair<int, int>> occupied;
@@ -2113,7 +2121,7 @@ bool DesktopIcons::HandleExternalDrop(IDataObject* dataObj, POINT dropScreenPt, 
     int padX = static_cast<int>(std::lround(6.0f * m_dpiScale));
     int padY = static_cast<int>(std::lround(4.0f * m_dpiScale));
     int extraRight = static_cast<int>(std::lround(8.0f * m_dpiScale));
-    int extraBottom = static_cast<int>(std::lround((m_removeBottomLimit ? 4.0f : 16.0f) * m_dpiScale));
+    int extraBottom = static_cast<int>(std::lround((m_removeBottomLimit ? 0.0f : 16.0f) * m_dpiScale));
     int maxX = std::max(padX, listW - m_cellW - extraRight);
     int maxY = std::max(padY, listH - m_cellH - extraBottom);
 

@@ -446,6 +446,7 @@ bool ShellHost::Start(bool shellMode, bool hideStockTaskbar) {
     m_msgSendTrayIcons = RegisterWindowMessageW(L"WindhawkMacIslandDock_SendTrayIcons");
     m_msgTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     m_msgWallpaperChanged = shellact::GetWallpaperChangedMessage();
+    m_msgDesktopLimit = RegisterWindowMessageW(L"MacIslandDock_DesktopLimitChanged");
 
     if (HWND existing = FindWindowW(L"Shell_TrayWnd", nullptr)) {
         DWORD pid = 0;
@@ -831,6 +832,8 @@ void ShellHost::SyncWallpaperWindows(bool forceRebuild) {
         // Allow Medium-integrity MacFinder broadcasts (icon pack / theme / language) through UIPI
         ChangeWindowMessageFilterEx(target, macui::GetGradientThemeChangedMessage(), MSGFLT_ALLOW, nullptr);
         ChangeWindowMessageFilterEx(target, maci18n::GetLangChangedMessage(), MSGFLT_ALLOW, nullptr);
+        ChangeWindowMessageFilterEx(target, WM_APP_DESKTOP_REFRESH, MSGFLT_ALLOW, nullptr);
+        if (m_msgDesktopLimit) ChangeWindowMessageFilterEx(target, m_msgDesktopLimit, MSGFLT_ALLOW, nullptr);
         m_desktopIcons.Attach(target, targetDpi);
     }
     UpdateTrayProxyPosition();
@@ -2218,6 +2221,13 @@ LRESULT CALLBACK ShellHost::WallpaperWndProc(HWND hWnd, UINT msg, WPARAM wParam,
     if (msg == self->m_msgWallpaperChanged && self->m_msgWallpaperChanged) {
         self->ReloadWallpaperNow(true);
         return 0;
+    }
+
+    if ((msg == WM_APP_DESKTOP_REFRESH || (self->m_msgDesktopLimit && msg == self->m_msgDesktopLimit)) && self->m_primaryWallpaperWnd) {
+        LRESULT iconRes = 0;
+        if (self->m_desktopIcons.HandleParentMessage(self->m_primaryWallpaperWnd, WM_APP_DESKTOP_REFRESH, wParam, lParam, &iconRes)) {
+            return iconRes;
+        }
     }
 
     if (hWnd == self->m_primaryWallpaperWnd) {

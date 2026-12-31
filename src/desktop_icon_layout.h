@@ -86,13 +86,19 @@ inline Grid MakeGrid(int listW, int listH, int cellW, int cellH, float scale, bo
     g.cellH = cellH;
     g.padX = px(6.0f);
     g.padY = px(4.0f);
-    const int bottomReserve = px(fullHeight ? 4.0f : 16.0f);
+    const int bottomReserve = px(fullHeight ? 0.0f : 16.0f);
     listW = std::max(cellW, listW);
     listH = std::max(cellH, listH);
     g.cols = std::max(1, std::max(cellW, listW - g.padX - px(8.0f)) / cellW);
     g.rows = std::max(1, std::max(cellH, listH - g.padY - bottomReserve) / cellH);
+    if (fullHeight && g.rows > 0) {
+        // Spread the rows over the full usable height so the last row sits at the bottom.
+        const int usable = listH - g.padY - bottomReserve;
+        const int step = (usable + g.rows - 1) / g.rows;
+        if (step > g.cellH) g.cellH = step;
+    }
     g.maxX = std::max(g.padX, listW - cellW - px(8.0f));
-    g.maxY = std::max(g.padY, listH - cellH - bottomReserve);
+    g.maxY = std::max(g.padY, listH - g.cellH - bottomReserve);
     return g;
 }
 

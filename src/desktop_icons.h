@@ -50,6 +50,7 @@ class DesktopIcons {
     void DestroyFontAndImageList();
     void ComputeWorkMargins(int* left, int* top, int* right, int* bottom) const;
     void ApplyDesktopLimitSetting();
+    int RowStepPx() const;
     std::pair<int, int> PixelToCell(POINT pt, int maxCols, int maxRows) const;
     POINT CellToPixel(int col, int row) const;
     int Dpi() const;

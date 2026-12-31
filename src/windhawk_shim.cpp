@@ -585,10 +585,19 @@ void WhShim_NotifyDockSettingsChanged() {
     if (cb) {
         cb();
     }
-    // WM_APP_DESKTOP_REFRESH (desktop_icons.h): re-read desktop.* and re-arrange.
-    if (HWND wall = FindWindowW(L"MacIslandDock_Wallpaper", nullptr)) {
-        PostMessageW(wall, WM_APP + 225, 0, 0);
+    // DesktopIcons re-reads desktop.* on this broadcast (and WM_APP_DESKTOP_REFRESH).
+    static const UINT kMsgDesktopLimit = RegisterWindowMessageW(L"MacIslandDock_DesktopLimitChanged");
+    if (kMsgDesktopLimit) {
+        PostMessageW(HWND_BROADCAST, kMsgDesktopLimit, 0, 0);
     }
+    EnumWindows([](HWND hwnd, LPARAM) {
+        WCHAR cls[64]{};
+        if (GetClassNameW(hwnd, cls, static_cast<int>(std::size(cls))) > 0 &&
+            wcscmp(cls, L"MacIslandDock_Wallpaper") == 0) {
+            PostMessageW(hwnd, WM_APP + 225, 0, 0);
+        }
+        return TRUE;
+    }, 0);
 }
 
 namespace {

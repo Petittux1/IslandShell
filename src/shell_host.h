@@ -105,6 +105,7 @@ class ShellHost {
     uint64_t m_wpLayoutSig = 0;
     bool m_pendingForceSync = false;
     UINT m_msgWallpaperChanged = 0;
+    UINT m_msgDesktopLimit = 0;
     HANDLE m_wpWatchStopEvent = nullptr;
     std::thread m_wpWatchThread;
     UINT m_msgSendTrayIcons = 0;

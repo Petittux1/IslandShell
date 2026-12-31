@@ -8827,6 +8827,29 @@ _share_sub(
     "BannerPref_DismissBubble",
 )
 
+# Faísca's notification sound replaces the Windows toast sound
+_share_sub(
+    "        if (m_main && newest && (!g_islandQuiet || newest->priority) &&\n"
+    "            m_visible && !m_urgentRinging) {\n"
+    "            PlayToastSound(newest->appId, newest->sound);\n"
+    "        }",
+    "        if (m_main && newest && (!g_islandQuiet || newest->priority) &&\n"
+    "            m_visible && !m_urgentRinging) {\n"
+    "            bool petWillPlay = false;\n"
+    "            if (m_petTimerOn && !m_petAsleep && PetReactionOn(kPetReactNotify) &&\n"
+    "                g_petSoundsOn.load(std::memory_order_relaxed)) {\n"
+    "                AcquireSRWLockShared(&g_petSoundSetupLock);\n"
+    "                petWillPlay = g_petSoundSetup.list[(int)PetSound::Notify].on;\n"
+    "                ReleaseSRWLockShared(&g_petSoundSetupLock);\n"
+    "            }\n"
+    "            if (!petWillPlay ||\n"
+    "                PetSay(PetSound::Notify) != PetSoundOutcome::Played) {\n"
+    "                PlayToastSound(newest->appId, newest->sound);\n"
+    "            }\n"
+    "        }",
+    "ToastSound_PetReplacesWindows",
+)
+
 # Destroy bubble cleanly when main Island destroys
 _share_sub(
     "        StopTrayPlacesSender();\n"
