@@ -175,6 +175,9 @@ private:
         SidebarPlace,
         SidebarCloud,
         SidebarDrive,
+        SidebarQuickPath,
+        SidebarQuickAdd,
+        SidebarRecent,
     };
 
     struct ChromeHit {
@@ -357,6 +360,13 @@ private:
     std::vector<D2D1_RECT_F> m_placeRects;
     std::vector<D2D1_RECT_F> m_cloudRects;
     std::vector<D2D1_RECT_F> m_driveRects;
+    struct QuickPathEntry { std::wstring label; std::wstring path; bool favorite = false; };
+    std::vector<QuickPathEntry> m_quickPaths;
+    std::vector<D2D1_RECT_F> m_quickRects;
+    D2D1_RECT_F m_quickAddRect{};
+    D2D1_RECT_F m_recentRowRect{};
+    void RefreshQuickPaths();
+    std::vector<FinderItem> BuildRecentItems();
     std::vector<BreadcrumbSegment> m_breadcrumbs;
 
     D2D1_RECT_F m_newTabRect{};

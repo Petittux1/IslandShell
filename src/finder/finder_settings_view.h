@@ -128,6 +128,8 @@ private:
     D2D1_RECT_F m_shelfToggleRect{};
     D2D1_RECT_F m_workspacesToggleRect{};
     D2D1_RECT_F m_cloudBadgesToggleRect{};
+    D2D1_RECT_F m_quickFavToggleRect{};
+    D2D1_RECT_F m_recentFilesToggleRect{};
     D2D1_RECT_F m_viewSegRects[3]{};
     D2D1_RECT_F m_cardCtxMenuRect{};
     D2D1_RECT_F m_ctxXiaomiToggleRect{};

@@ -15,10 +15,10 @@ static void Expect(bool ok, const char* what) {
 }
 
 // The list on a 2560 x 1440 screen, with DesktopIcons' margins and cells.
-static Grid At(int dpi) {
+static Grid At(int dpi, bool fullHeight = false) {
     const float s = dpi / 96.0f;
     auto px = [s](float d) { return static_cast<int>(std::lround(d * s)); };
-    return MakeGrid(2560 - 2 * px(8), 1440 - px(56) - px(12), px(88), px(92), s);
+    return MakeGrid(2560 - 2 * px(8), 1440 - px(fullHeight ? 12 : 56) - px(12), px(88), px(92), s, fullHeight);
 }
 static bool Same(const std::vector<POINT>& a, const std::vector<POINT>& b) {
     return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](POINT p, POINT q) { return p.x == q.x && p.y == q.y; });
@@ -91,6 +91,20 @@ int main() {
             }), "restart keeps the saved position");
         }
         list = read;
+    }
+
+    // Full-height mode (desktop.removeBottomLimit): same round trips, one more bottom row available.
+    const Grid f96 = At(96, true);
+    Expect(f96.rows > g96.rows && f96.maxY > g96.maxY, "full height adds a row");
+    std::vector<SavedPos> fullHeightIcons;
+    for (int c = 0; c < f96.cols; c++)
+        for (int r = 0; r < f96.rows; r++) fullHeightIcons.push_back({f96.Cell(c, r), 96});
+    const auto fhBefore = PlaceIcons(f96, fullHeightIcons, 96, false);
+    for (int dpi : {120, 144, 168, 192}) {
+        const Grid fd = At(dpi, true);
+        const auto away = PlaceIcons(fd, fullHeightIcons, dpi, false);
+        Expect(!Stacked(fd, away, 0.12), "full height: no icon covers another");
+        Expect(Same(fhBefore, PlaceIcons(f96, fullHeightIcons, 96, false)), "full height: round trip");
     }
 
     std::printf(bad ? "%d problems\n" : "OK\n", bad);

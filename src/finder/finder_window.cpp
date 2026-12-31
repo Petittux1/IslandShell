@@ -34,6 +34,8 @@ constexpr float kTitlebarH = 40.0f;
 constexpr float kToolbarH = 42.0f;
 constexpr float kTopChromeH = kTitlebarH + kToolbarH;
 constexpr float kSidebarW = 204.0f;
+constexpr PCWSTR kPathRecent = L"finder://recent";
+bool IsVirtualRecent(const std::wstring& p) { return _wcsicmp(p.c_str(), kPathRecent) == 0; }
 constexpr float kStatusH = 26.0f;
 constexpr float kFrameInset = 8.0f;
 constexpr float kCardRadius = 12.0f;
@@ -276,6 +278,7 @@ std::wstring TitleForPath(const std::wstring& path) {
     const maci18n::UiLang lang = maci18n::GetUiLang();
     if (IsVirtualThisPc(path)) return maci18n::Pick(lang, L"This PC", L"Ce PC", L"\u6b64\u7535\u8111");
     if (IsVirtualRecycleBin(path)) return maci18n::Pick(lang, L"Recycle Bin", L"Corbeille", L"\u56de\u6536\u7ad9");
+    if (IsVirtualRecent(path)) return maci18n::Pick(lang, L"Recent", L"R\u00e9cents", L"\u6700\u8fd1");
     if (IsArchiveUri(path)) {
         std::wstring archPath, inner;
         if (ParseArchiveUri(path, archPath, inner)) {
@@ -496,6 +499,7 @@ bool MacFinderWindow::Create(const std::wstring& initialPath, const std::wstring
 
     m_places = GetSidebarPlaces();
     m_cloudPlaces = GetCloudSidebarPlaces();
+    RefreshQuickPaths();
     {
         std::vector<FinderItem> unused;
         EnumerateThisPc(unused, m_drives);
@@ -1228,6 +1232,9 @@ void MacFinderWindow::ComputeGeometry(float winW, float winH) {
         } else if (IsVirtualRecycleBin(p)) {
             m_breadcrumbs.push_back({thisPcLbl, kPathThisPc, {}});
             m_breadcrumbs.push_back({binLbl, kPathRecycleBin, {}});
+        } else if (IsVirtualRecent(p)) {
+            m_breadcrumbs.push_back({thisPcLbl, kPathThisPc, {}});
+            m_breadcrumbs.push_back({TitleForPath(p), kPathRecent, {}});
         } else if (IsArchiveUri(p)) {
             std::wstring archPath, inner;
             if (ParseArchiveUri(p, archPath, inner)) {
@@ -1308,6 +1315,12 @@ void MacFinderWindow::ComputeGeometry(float winW, float winH) {
         m_placeRects[i] = D2D1::RectF(8.0f, sy, kSidebarW - 8.0f, sy + 29.0f);
         sy += 31.0f;
     }
+    // Recent sits directly under Favorites.
+    m_recentRowRect = D2D1::RectF(0, 0, 0, 0);
+    if (m_prefs.recentFilesEnabled && sy + 29.0f <= winH - kStatusH - 6.0f) {
+        m_recentRowRect = D2D1::RectF(8.0f, sy, kSidebarW - 8.0f, sy + 29.0f);
+        sy += 31.0f;
+    }
     m_cloudRects.resize(m_cloudPlaces.size());
     if (!m_cloudPlaces.empty()) {
         sy += 12.0f + 22.0f;
@@ -1320,8 +1333,27 @@ void MacFinderWindow::ComputeGeometry(float winW, float winH) {
             sy += 31.0f;
         }
     }
-    sy += 12.0f + 22.0f;
     const float sidebarBottomLimit = winH - (m_prefs.shelfEnabled ? 42.0f : kStatusH) - 6.0f;
+    m_quickAddRect = D2D1::RectF(0, 0, 0, 0);
+    m_quickRects.resize(m_quickPaths.size());
+    // Reserve only the space the visible drives actually need, so short windows
+    // still show Quick Paths / Recent without pushing drives off the bottom.
+    const float drivesReserve = m_drives.empty() ? 0.0f : (12.0f + 22.0f + m_drives.size() * 42.0f);
+    const float quickBottom = sidebarBottomLimit - drivesReserve;
+    if (m_prefs.quickPathsFavoritesEnabled) {
+        sy += 12.0f;
+        m_quickAddRect = D2D1::RectF(kSidebarW - 32.0f, sy, kSidebarW - 8.0f, sy + 20.0f);
+        sy += 22.0f;
+        for (size_t i = 0; i < m_quickPaths.size(); i++) {
+            if (sy + 29.0f > quickBottom) {
+                m_quickRects[i] = D2D1::RectF(0, 0, 0, 0);
+                continue;
+            }
+            m_quickRects[i] = D2D1::RectF(8.0f, sy, kSidebarW - 8.0f, sy + 29.0f);
+            sy += 31.0f;
+        }
+    }
+    sy += 12.0f + 22.0f;
     m_driveRects.resize(m_drives.size());
     for (size_t i = 0; i < m_drives.size(); i++) {
         if (sy + 40.0f > sidebarBottomLimit) {
@@ -1751,7 +1783,25 @@ void MacFinderWindow::RenderChrome(HDC targetDc) {
                           activePlace ? m_fontUi12Semi.Get() : m_fontUi12.Get(), tR, brush.Get());
         }
 
-        float nextHdrTop = !m_placeRects.empty() ? (m_placeRects.back().bottom + 14.0f) : (kTopChromeH + 10.0f);
+        if (m_recentRowRect.bottom > m_recentRowRect.top) {
+            const auto& r = m_recentRowRect;
+            bool activeRec = IsVirtualRecent(curNorm);
+            bool hov = (m_hoverHit.kind == ChromeHitKind::SidebarRecent);
+            if (activeRec || hov) macui::DrawLiquidGlassPill(rt, brush.Get(), r, 7.0f, activeRec, hov, effAccentRgb);
+            brush->SetColor(activeRec ? accentD2D : macui::kTextSecondaryD2D());
+            WCHAR g = L'\uE716';
+            rt->DrawTextW(&g, 1, m_fontGlyph14.Get(),
+                          D2D1::RectF(r.left + 8.0f, r.top, r.left + 28.0f, r.bottom), brush.Get());
+            PCWSTR recLbl = maci18n::Pick(lang, L"Recent", L"R\u00e9cents", L"\u6700\u8fd1");
+            brush->SetColor(activeRec ? macui::kTextPrimaryD2D() : macui::kTextSecondaryD2D());
+            rt->DrawTextW(recLbl, static_cast<UINT32>(wcslen(recLbl)),
+                          activeRec ? m_fontUi12Semi.Get() : m_fontUi12.Get(),
+                          D2D1::RectF(r.left + 32.0f, r.top, r.right - 8.0f, r.bottom), brush.Get());
+        }
+
+        float nextHdrTop = (m_recentRowRect.bottom > m_recentRowRect.top)
+            ? (m_recentRowRect.bottom + 14.0f)
+            : (!m_placeRects.empty() ? (m_placeRects.back().bottom + 14.0f) : (kTopChromeH + 10.0f));
 
         if (!m_cloudPlaces.empty() && !m_cloudRects.empty() && m_cloudRects[0].bottom > m_cloudRects[0].top) {
             brush->SetColor(macui::kTextMutedD2D());
@@ -1781,6 +1831,41 @@ void MacFinderWindow::RenderChrome(HDC targetDc) {
             }
             nextHdrTop = lastVisibleBottom + 14.0f;
         }
+
+        float lastQpBottom = nextHdrTop - 14.0f;
+        if (m_quickAddRect.bottom > m_quickAddRect.top) {
+            brush->SetColor(macui::kTextMutedD2D());
+            PCWSTR qpHdr = maci18n::Pick(lang, L"Quick Paths", L"Chemins fr\u00e9quents", L"\u5e38\u7528\u8def\u5f84");
+            rt->DrawTextW(qpHdr, static_cast<UINT32>(wcslen(qpHdr)), m_fontUi11.Get(),
+                          D2D1::RectF(16.0f, m_quickAddRect.top, m_quickAddRect.left - 6.0f, m_quickAddRect.bottom),
+                          brush.Get());
+            bool addHov = (m_hoverHit.kind == ChromeHitKind::SidebarQuickAdd);
+            if (addHov) macui::DrawLiquidGlassPill(rt, brush.Get(), m_quickAddRect, 5.0f, false, true, effAccentRgb);
+            brush->SetColor(addHov ? accentD2D : macui::kTextSecondaryD2D());
+            WCHAR plusGlyph = L'\uE948';
+            rt->DrawTextW(&plusGlyph, 1, m_fontGlyph14.Get(), m_quickAddRect, brush.Get());
+            lastQpBottom = m_quickAddRect.bottom;
+
+            const size_t qpCount = std::min(m_quickPaths.size(), m_quickRects.size());
+            for (size_t i = 0; i < qpCount; i++) {
+                const auto& r = m_quickRects[i];
+                if (r.bottom <= r.top) continue;
+                const auto& entry = m_quickPaths[i];
+                bool activeQp = (_wcsicmp(curNorm.c_str(), NormalizeDirectoryPath(entry.path).c_str()) == 0);
+                bool hov = (m_hoverHit.kind == ChromeHitKind::SidebarQuickPath && m_hoverHit.index == static_cast<int>(i));
+                if (activeQp || hov) macui::DrawLiquidGlassPill(rt, brush.Get(), r, 7.0f, activeQp, hov, effAccentRgb);
+                brush->SetColor(activeQp ? accentD2D : macui::kTextSecondaryD2D());
+                WCHAR g = L'\uE8B7';
+                rt->DrawTextW(&g, 1, m_fontGlyph14.Get(),
+                              D2D1::RectF(r.left + 8.0f, r.top, r.left + 28.0f, r.bottom), brush.Get());
+                brush->SetColor(activeQp ? macui::kTextPrimaryD2D() : macui::kTextSecondaryD2D());
+                rt->DrawTextW(entry.label.c_str(), static_cast<UINT32>(entry.label.size()),
+                              activeQp ? m_fontUi12Semi.Get() : m_fontUi12.Get(),
+                              D2D1::RectF(r.left + 32.0f, r.top, r.right - 8.0f, r.bottom), brush.Get());
+                lastQpBottom = r.bottom;
+            }
+        }
+        nextHdrTop = lastQpBottom + 14.0f;
 
         if (!m_drives.empty() && !m_driveRects.empty() && m_driveRects[0].bottom > m_driveRects[0].top) {
             float drvHdrTop = nextHdrTop;
@@ -2163,6 +2248,29 @@ void MacFinderWindow::NavigateCurrent(const std::wstring& path, bool recordHisto
     }
     if (m_previewWing) m_previewWing->CloseAnimated();
 
+    if (IsVirtualRecent(path)) {
+        if (recordHistory) {
+            if (tab->historyIndex + 1 < static_cast<int>(tab->history.size())) {
+                tab->history.erase(tab->history.begin() + tab->historyIndex + 1, tab->history.end());
+            }
+            if (tab->history.empty() || !IsVirtualRecent(tab->history.back())) {
+                tab->history.push_back(kPathRecent);
+                tab->historyIndex = static_cast<int>(tab->history.size()) - 1;
+            }
+        }
+        tab->currentPath = kPathRecent;
+        tab->title = TitleForPath(kPathRecent);
+        tab->searchQuery.clear();
+        tab->globalSearchMode = false;
+        pane.searchGen.fetch_add(1, std::memory_order_acq_rel);
+        tab->items = BuildRecentItems();
+        RebuildVisibleItems(paneIdx);
+        SetupListViewColumns(paneIdx, false);
+        LayoutChildren();
+        RenderChrome();
+        return;
+    }
+
     std::wstring norm = ResolveNavigationPath(path);
     if (norm.empty()) return;
     if (!IsVirtualThisPc(norm) && !IsVirtualRecycleBin(norm) &&
@@ -2326,6 +2434,7 @@ void MacFinderWindow::ApplyCompletedDirLoads() {
         if (res.updatedDrives) {
             m_drives = std::move(res.drives);
             m_cloudPlaces = GetCloudSidebarPlaces();
+            RefreshQuickPaths();
             LayoutChildren();
         }
 
@@ -4270,6 +4379,9 @@ void MacFinderWindow::ShowItemMenuAt(int paneIdx, const std::vector<FinderItem>&
         kItemPasteShortcutIntoFolder,
         kItemCopyPath,
         kItemAddToShelf,
+        kItemAddQuickPath,
+        kItemRemoveQuickPath,
+        kItemRemoveRecent,
         kItemCalcFolderSize,
         kItemBrowseArchive,
         kItemExtractHere,
@@ -4462,6 +4574,23 @@ void MacFinderWindow::ShowItemMenuAt(int paneIdx, const std::vector<FinderItem>&
                 maci18n::Pick(lang, L"Add to Shelf", L"Ajouter \u00e0 l'\u00e9tag\u00e8re", L"\u6dfb\u52a0\u5230\u6682\u5b58\u67b6"),
                 L'\uE718'));
         }
+        if (m_prefs.quickPathsFavoritesEnabled && sel.size() == 1 && sel[0].isDir &&
+            !sel[0].fullPath.empty() && IsRealDirectoryPath(sel[0].fullPath)) {
+            auto favs = LoadQuickPaths();
+            const bool inFavs = std::find(favs.begin(), favs.end(), sel[0].fullPath) != favs.end();
+            items.push_back(makeIconItem(
+                inFavs ? kItemRemoveQuickPath : kItemAddQuickPath,
+                inFavs
+                    ? maci18n::Pick(lang, L"Remove from Quick Paths", L"Retirer des chemins fr\u00e9quents", L"\u4ece\u5e38\u7528\u8def\u5f84\u79fb\u9664")
+                    : maci18n::Pick(lang, L"Add to Quick Paths", L"Ajouter aux chemins fr\u00e9quents", L"\u6dfb\u52a0\u5230\u5e38\u7528\u8def\u5f84"),
+                inFavs ? L'\uE711' : L'\uE948'));
+        }
+        if (IsVirtualRecent(currentDir) && !paths.empty()) {
+            items.push_back(makeIconItem(
+                kItemRemoveRecent,
+                maci18n::Pick(lang, L"Remove from Recent", L"Retirer des r\u00e9cents", L"\u4ece\u6700\u8fd1\u5217\u8868\u79fb\u9664"),
+                L'\uE711'));
+        }
         if (hasXiaomi) {
             items.push_back(makeIconItem(kItemXiaomiShare, maci18n::Pick(
                 lang, L"Send with Xiaomi Share", L"Envoyer avec Xiaomi Share", L"\u4f7f\u7528\u5c0f\u7c73\u4e92\u4f20\u53d1\u9001"), L'\uE72D'));
@@ -4529,6 +4658,41 @@ void MacFinderWindow::ShowItemMenuAt(int paneIdx, const std::vector<FinderItem>&
             break;
         case kItemCopyPath: CopyPathsAsTextToClipboard(m_hwnd, paths); break;
         case kItemAddToShelf: AddPathsToShelf(paths); break;
+        case kItemAddQuickPath:
+        case kItemRemoveQuickPath: {
+            if (sel.size() == 1 && !sel[0].fullPath.empty()) {
+                auto favs = LoadQuickPaths();
+                auto it = std::find(favs.begin(), favs.end(), sel[0].fullPath);
+                if (cmd == kItemAddQuickPath) {
+                    if (it == favs.end()) {
+                        favs.insert(favs.begin(), sel[0].fullPath);
+                        if (favs.size() > 8) favs.resize(8);
+                        SaveQuickPaths(favs);
+                    }
+                } else if (it != favs.end()) {
+                    favs.erase(it);
+                    SaveQuickPaths(favs);
+                }
+                RefreshQuickPaths();
+                LayoutChildren();
+                RenderChrome();
+            }
+            break;
+        }
+        case kItemRemoveRecent: {
+            auto excluded = LoadRecentExclusions();
+            for (const auto& p : paths) {
+                if (std::find(excluded.begin(), excluded.end(), p) == excluded.end()) excluded.push_back(p);
+            }
+            SaveRecentExclusions(excluded);
+            if (const auto* t = m_panes[paneIdx].ActiveTab()) {
+                m_panes[paneIdx].ActiveTab()->items = BuildRecentItems();
+                RebuildVisibleItems(paneIdx);
+                SetupListViewColumns(paneIdx, false);
+                LayoutChildren();
+            }
+            break;
+        }
         case kItemCompressZip: CompressSelection(ArchiveFormat::Zip); break;
         case kItemCompress7z: CompressSelection(ArchiveFormat::SevenZip); break;
         case kItemCompressRar: CompressSelection(ArchiveFormat::Rar); break;
@@ -4825,6 +4989,15 @@ MacFinderWindow::ChromeHit MacFinderWindow::HitTestChrome(float dipX, float dipY
         }
         for (int i = 0; i < static_cast<int>(m_cloudRects.size()); i++) {
             if (PointInRect(m_cloudRects[i], dipX, dipY)) return {ChromeHitKind::SidebarCloud, i};
+        }
+        if (m_quickAddRect.right > m_quickAddRect.left && PointInRect(m_quickAddRect, dipX, dipY)) {
+            return {ChromeHitKind::SidebarQuickAdd, 0};
+        }
+        for (int i = 0; i < static_cast<int>(m_quickRects.size()); i++) {
+            if (PointInRect(m_quickRects[i], dipX, dipY)) return {ChromeHitKind::SidebarQuickPath, i};
+        }
+        if (m_recentRowRect.right > m_recentRowRect.left && PointInRect(m_recentRowRect, dipX, dipY)) {
+            return {ChromeHitKind::SidebarRecent, 0};
         }
         for (int i = 0; i < static_cast<int>(m_driveRects.size()); i++) {
             if (PointInRect(m_driveRects[i], dipX, dipY)) return {ChromeHitKind::SidebarDrive, i};
@@ -5357,6 +5530,29 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                         NavigateCurrent(m_drives[hit.index].root, true);
                     }
                     break;
+                case ChromeHitKind::SidebarQuickAdd: {
+                    std::wstring cur = ActiveTab() ? ActiveTab()->currentPath : L"";
+                    if (IsRealDirectoryPath(cur)) {
+                        auto favs = LoadQuickPaths();
+                        if (std::find(favs.begin(), favs.end(), cur) == favs.end()) {
+                            favs.insert(favs.begin(), cur);
+                            if (favs.size() > 8) favs.resize(8);
+                            SaveQuickPaths(favs);
+                            RefreshQuickPaths();
+                            LayoutChildren();
+                            RenderChrome();
+                        }
+                    }
+                    break;
+                }
+                case ChromeHitKind::SidebarQuickPath:
+                    if (hit.index >= 0 && hit.index < static_cast<int>(m_quickPaths.size())) {
+                        NavigateCurrent(m_quickPaths[hit.index].path, true);
+                    }
+                    break;
+                case ChromeHitKind::SidebarRecent:
+                    NavigateCurrent(kPathRecent, true);
+                    break;
                 default: break;
             }
             if (hit.kind != ChromeHitKind::BreadcrumbArea && hit.kind != ChromeHitKind::ThemePicker && !m_settingsOpen) {
@@ -5389,6 +5585,21 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 }
                 return 0;
             }
+            if (hit.kind == ChromeHitKind::SidebarQuickPath &&
+                hit.index >= 0 && hit.index < static_cast<int>(m_quickPaths.size()) &&
+                m_quickPaths[hit.index].favorite) {
+                auto favs = LoadQuickPaths();
+                const std::wstring& target = m_quickPaths[hit.index].path;
+                auto it = std::find(favs.begin(), favs.end(), target);
+                if (it != favs.end()) {
+                    favs.erase(it);
+                    SaveQuickPaths(favs);
+                    RefreshQuickPaths();
+                    LayoutChildren();
+                    RenderChrome();
+                }
+                return 0;
+            }
             break;
         }
         case WM_MBUTTONUP: {
@@ -5405,6 +5616,10 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             } else if (hit.kind == ChromeHitKind::SidebarDrive &&
                        hit.index >= 0 && hit.index < static_cast<int>(m_drives.size())) {
                 AddTab(m_drives[hit.index].root, true);
+            } else if (hit.kind == ChromeHitKind::SidebarQuickPath &&
+                       hit.index >= 0 && hit.index < static_cast<int>(m_quickPaths.size()) &&
+                       m_quickPaths[hit.index].favorite) {
+                AddTab(m_quickPaths[hit.index].path, true);
             }
             return 0;
         }
@@ -5671,9 +5886,52 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     return DefWindowProcW(m_hwnd, msg, wParam, lParam);
 }
 
+void MacFinderWindow::RefreshQuickPaths() {
+    m_quickPaths.clear();
+    std::vector<std::wstring> seen;
+    auto pushUnique = [&](const std::wstring& path, bool favorite) {
+        std::wstring norm = ToLower(NormalizeDirectoryPath(path));
+        if (norm.empty() || std::find(seen.begin(), seen.end(), norm) != seen.end()) return;
+        std::wstring normalized = path;
+        while (normalized.size() > 3 && (normalized.back() == L'\\' || normalized.back() == L'/')) normalized.pop_back();
+        size_t sep = normalized.find_last_of(L"\\/");
+        std::wstring label = (sep != std::wstring::npos) ? normalized.substr(sep + 1) : normalized;
+        if (label.empty()) return;
+        seen.push_back(std::move(norm));
+        m_quickPaths.push_back({std::move(label), path, favorite});
+    };
+    if (m_prefs.quickPathsFavoritesEnabled) {
+        for (const auto& p : LoadQuickPaths()) pushUnique(p, true);
+    }
+    if (m_quickPaths.size() > 8) m_quickPaths.resize(8);
+}
+
+std::vector<FinderItem> MacFinderWindow::BuildRecentItems() {
+    std::vector<FinderItem> out;
+    const auto excluded = LoadRecentExclusions();
+    for (const auto& p : GetRecentFilePaths(40)) {
+        std::wstring norm = ToLower(NormalizeDirectoryPath(p));
+        if (std::any_of(excluded.begin(), excluded.end(), [&](const auto& ex) {
+                return ToLower(NormalizeDirectoryPath(ex)) == norm;
+            })) continue;
+        FinderItem item;
+        size_t sep = p.find_last_of(L"\\/");
+        item.name = (sep != std::wstring::npos) ? p.substr(sep + 1) : p;
+        item.fullPath = p;
+        WIN32_FILE_ATTRIBUTE_DATA attr{};
+        if (GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &attr)) {
+            item.sizeBytes = (static_cast<uint64_t>(attr.nFileSizeHigh) << 32) | attr.nFileSizeLow;
+            item.modifiedTime = attr.ftLastWriteTime;
+        }
+        out.push_back(std::move(item));
+    }
+    return out;
+}
+
 void MacFinderWindow::ApplyPrefs(const FinderPrefs& prefs) {
     m_prefs = prefs;
     if (!m_prefs.shelfEnabled) m_shelfOpen = false;
+    RefreshQuickPaths();
     for (int pi = 0; pi < 2; pi++) {
         if (m_panes[pi].listView) m_panes[pi].listView->SetShowCloudBadges(m_prefs.cloudBadgesEnabled);
     }

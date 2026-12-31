@@ -585,6 +585,10 @@ void WhShim_NotifyDockSettingsChanged() {
     if (cb) {
         cb();
     }
+    // WM_APP_DESKTOP_REFRESH (desktop_icons.h): re-read desktop.* and re-arrange.
+    if (HWND wall = FindWindowW(L"MacIslandDock_Wallpaper", nullptr)) {
+        PostMessageW(wall, WM_APP + 225, 0, 0);
+    }
 }
 
 namespace {

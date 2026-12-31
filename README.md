@@ -197,8 +197,16 @@ Download `IslandShell-v*-win64.zip` from [**GitHub Releases**](https://github.co
 # Auto-start alongside stock Windows (app mode, keeps explorer.exe)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_shell.ps1 -Mode app
 
-# Manual Full Shell install (same as Install-IslandShell.cmd, Administrator PowerShell)
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild
+# Manual Full Shell install, interactive like Install-IslandShell.cmd (Administrator PowerShell)
+# Prompts to reboot at the end (REBOOT IS REQUIRED so explorer.exe is cleanly replaced)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild -Interactive
+
+# Silent install: never prompts or reboots; skips the optional debloat step
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild -NoReboot -SkipUnbloat
+
+# Install and apply / restore the reversible Windows debloat in one go (explicit opt-in, never silent)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild -Unbloat
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild -RestoreUnbloat
 
 # Alternative Full Shell mode without UIAccess (sign out and back in after)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_shell.ps1 -Mode shell
@@ -212,6 +220,9 @@ Start-Process "$env:ProgramFiles\MacIslandDock\MacIslandLauncher.exe" -ArgumentL
 # Register or restore MacFinder as the default folder handler (per-user)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_default_finder.ps1 -Mode register
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_default_finder.ps1 -Mode unregister
+
+# Current debloat state (read-only)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Status
 
 # Preview reversible Windows debloat (read-only, no admin required)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Preview

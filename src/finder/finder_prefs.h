@@ -14,6 +14,8 @@ struct FinderPrefs {
     bool workspacesEnabled = true;
     bool cloudBadgesEnabled = true;
     bool ctxShowXiaomiShare = false;
+    bool quickPathsFavoritesEnabled = true;
+    bool recentFilesEnabled = true;
 };
 
 struct SavedWorkspace {
@@ -43,6 +45,8 @@ inline FinderPrefs LoadFinderPrefs() {
     p.workspacesEnabled = GetPrivateProfileIntW(L"Finder", L"workspacesEnabled", 1, ini.c_str()) != 0;
     p.cloudBadgesEnabled = GetPrivateProfileIntW(L"Finder", L"cloudBadgesEnabled", 1, ini.c_str()) != 0;
     p.ctxShowXiaomiShare = GetPrivateProfileIntW(L"ContextMenu", L"xiaomiShare", 0, ini.c_str()) != 0;
+    p.quickPathsFavoritesEnabled = GetPrivateProfileIntW(L"Finder", L"quickPathsFavoritesEnabled", 1, ini.c_str()) != 0;
+    p.recentFilesEnabled = GetPrivateProfileIntW(L"Finder", L"recentFilesEnabled", 1, ini.c_str()) != 0;
     return p;
 }
 
@@ -54,13 +58,15 @@ inline void SaveFinderPrefs(const FinderPrefs& p) {
     WritePrivateProfileStringW(L"Finder", L"workspacesEnabled", p.workspacesEnabled ? L"1" : L"0", ini.c_str());
     WritePrivateProfileStringW(L"Finder", L"cloudBadgesEnabled", p.cloudBadgesEnabled ? L"1" : L"0", ini.c_str());
     WritePrivateProfileStringW(L"ContextMenu", L"xiaomiShare", p.ctxShowXiaomiShare ? L"1" : L"0", ini.c_str());
+    WritePrivateProfileStringW(L"Finder", L"quickPathsFavoritesEnabled", p.quickPathsFavoritesEnabled ? L"1" : L"0", ini.c_str());
+    WritePrivateProfileStringW(L"Finder", L"recentFilesEnabled", p.recentFilesEnabled ? L"1" : L"0", ini.c_str());
 }
 
-inline std::vector<std::wstring> LoadShelfPaths() {
+inline std::vector<std::wstring> LoadPathList(const wchar_t* fileName) {
     std::vector<std::wstring> out;
     std::wstring dir = GetFinderConfigDir(false);
     if (dir.empty()) return out;
-    std::wstring path = dir + L"\\shelf.txt";
+    std::wstring path = dir + L"\\" + fileName;
     HANDLE hf = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
                             nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hf == INVALID_HANDLE_VALUE) return out;
@@ -95,10 +101,10 @@ inline std::vector<std::wstring> LoadShelfPaths() {
     return out;
 }
 
-inline void SaveShelfPaths(const std::vector<std::wstring>& paths) {
+inline void SavePathList(const wchar_t* fileName, const std::vector<std::wstring>& paths) {
     std::wstring dir = GetFinderConfigDir(true);
     if (dir.empty()) return;
-    std::wstring path = dir + L"\\shelf.txt";
+    std::wstring path = dir + L"\\" + fileName;
     std::string out;
     for (const auto& p : paths) {
         if (p.empty()) continue;
@@ -117,6 +123,13 @@ inline void SaveShelfPaths(const std::vector<std::wstring>& paths) {
         CloseHandle(hf);
     }
 }
+
+inline std::vector<std::wstring> LoadShelfPaths() { return LoadPathList(L"shelf.txt"); }
+inline void SaveShelfPaths(const std::vector<std::wstring>& paths) { SavePathList(L"shelf.txt", paths); }
+inline std::vector<std::wstring> LoadQuickPaths() { return LoadPathList(L"quick_paths.txt"); }
+inline void SaveQuickPaths(const std::vector<std::wstring>& paths) { SavePathList(L"quick_paths.txt", paths); }
+inline std::vector<std::wstring> LoadRecentExclusions() { return LoadPathList(L"recent_excluded.txt"); }
+inline void SaveRecentExclusions(const std::vector<std::wstring>& paths) { SavePathList(L"recent_excluded.txt", paths); }
 
 inline std::vector<std::wstring> SplitPipe(const std::wstring& s) {
     std::vector<std::wstring> out;

@@ -49,6 +49,7 @@ class DesktopIcons {
     void CreateFontAndImageList();
     void DestroyFontAndImageList();
     void ComputeWorkMargins(int* left, int* top, int* right, int* bottom) const;
+    void ApplyDesktopLimitSetting();
     std::pair<int, int> PixelToCell(POINT pt, int maxCols, int maxRows) const;
     POINT CellToPixel(int col, int row) const;
     int Dpi() const;
@@ -100,6 +101,7 @@ class DesktopIcons {
     int m_cellH = 92;
     bool m_iconsHidden = false;
     bool m_snapToGrid = false;
+    bool m_removeBottomLimit = false;
 
     std::vector<DesktopItem> m_items;
     std::unordered_map<std::wstring, desktoplayout::SavedPos> m_savedPos;

@@ -79,19 +79,20 @@ struct Grid {
     POINT Cell(int col, int row) const { return Clamp(POINT{padX + col * cellW, padY + row * cellH}); }
 };
 
-inline Grid MakeGrid(int listW, int listH, int cellW, int cellH, float scale) {
+inline Grid MakeGrid(int listW, int listH, int cellW, int cellH, float scale, bool fullHeight = false) {
     auto px = [scale](float dip) { return static_cast<int>(std::lround(dip * scale)); };
     Grid g;
     g.cellW = cellW;
     g.cellH = cellH;
     g.padX = px(6.0f);
     g.padY = px(4.0f);
+    const int bottomReserve = px(fullHeight ? 4.0f : 16.0f);
     listW = std::max(cellW, listW);
     listH = std::max(cellH, listH);
     g.cols = std::max(1, std::max(cellW, listW - g.padX - px(8.0f)) / cellW);
-    g.rows = std::max(1, std::max(cellH, listH - g.padY - px(16.0f)) / cellH);
+    g.rows = std::max(1, std::max(cellH, listH - g.padY - bottomReserve) / cellH);
     g.maxX = std::max(g.padX, listW - cellW - px(8.0f));
-    g.maxY = std::max(g.padY, listH - cellH - px(16.0f));
+    g.maxY = std::max(g.padY, listH - cellH - bottomReserve);
     return g;
 }
 

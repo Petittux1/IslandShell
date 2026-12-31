@@ -1,13 +1,22 @@
-param(
+﻿param(
     [switch]$SkipBuild,
     [switch]$Interactive,
     [ValidateSet('shell', 'app')]
     [string]$Mode = 'shell',
     [switch]$EnableTransparency,
-    [switch]$RegisterDefaultFinder
+    [switch]$RegisterDefaultFinder,
+    [switch]$NoReboot,
+    [switch]$Unbloat,
+    [switch]$RestoreUnbloat,
+    [switch]$SkipUnbloat
 )
 
 $ErrorActionPreference = 'Stop'
+
+if ($Unbloat -and $RestoreUnbloat) {
+    Write-Error "-Unbloat and -RestoreUnbloat are mutually exclusive."
+    exit 1
+}
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = New-Object Security.Principal.WindowsPrincipal($identity)
@@ -363,6 +372,40 @@ if ($RegisterDefaultFinder) {
 
 Write-Host ""
 Write-Host "Installation complete!"
+
+# 8. Optional reversible Windows debloat (explicit opt-in only; never applied silently)
+$debloatScript = @(
+    (Join-Path $PSScriptRoot 'debloat.ps1'),
+    (Join-Path $root 'scripts\debloat.ps1'),
+    (Join-Path $root 'debloat.ps1')
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $SkipUnbloat) {
+    if (-not $debloatScript) {
+        if ($Unbloat -or $RestoreUnbloat) { Write-Warning "debloat.ps1 not found; skipping unbloat step." }
+    } else {
+        Write-Host ""
+        & $debloatScript -Status
+        $debloatApplied = Test-Path (Join-Path $env:ProgramData 'MacIslandDock\debloat-backup.json')
+        $doDebloat = [bool]$Unbloat
+        $doUndo = [bool]$RestoreUnbloat
+        if ($Interactive -and -not ($Unbloat -or $RestoreUnbloat)) {
+            Write-Host ""
+            if ($debloatApplied) {
+                $ansUndo = Read-Host "Restore Windows debloat to pre-debloat default? [y/N]"
+                $doUndo = $ansUndo -match '^(y|yes|o|oui)$'
+            } else {
+                $ansDebloat = Read-Host "Apply Windows debloat (reversible)? [y/N]"
+                $doDebloat = $ansDebloat -match '^(y|yes|o|oui)$'
+            }
+        }
+        if ($doDebloat) {
+            & $debloatScript -Apply
+        } elseif ($doUndo) {
+            & $debloatScript -Undo
+        }
+    }
+}
+
 if ($Interactive) {
     if (-not $RegisterDefaultFinder) {
         $finderScript = @(
@@ -382,18 +425,27 @@ if ($Interactive) {
             }
         }
     }
+}
+
+Write-Host ""
+Write-Host "REBOOT IS REQUIRED so explorer.exe is cleanly replaced (bugs may persist until you restart)." -ForegroundColor Yellow
+Write-Host "REDEMARRAGE REQUIS : redemarrez Windows pour remplacer proprement explorer.exe." -ForegroundColor Yellow
+Write-Host "必须重新启动：请重启 Windows，以便干净地替换 explorer.exe。" -ForegroundColor Yellow
+
+if ($Interactive -and -not $NoReboot) {
     Write-Host ""
-    $ansLogoff = Read-Host "Sign out now to start IslandShell cleanly? [y/N]"
-    if ($ansLogoff -match '^(y|yes|o|oui)$') {
-        Start-Process -FilePath 'logoff.exe'
+    $ansReboot = Read-Host "Redémarrer maintenant ? [O/n]"
+    if ([string]::IsNullOrWhiteSpace($ansReboot) -or $ansReboot -match '^(o|oui|y|yes)$') {
+        Write-Host "Rebooting now..."
+        Restart-Computer -Force
         exit 0
     }
 }
+
 if ($Mode -eq 'app') {
-    Write-Host "APP mode ready. Launch now:"
+    Write-Host "APP mode ready. Launch now (a reboot is still required):"
     Write-Host "  Start-Process `"$destShell`" -ArgumentList '--hide-taskbar'"
 } else {
-    Write-Host "Recommended: SIGN OUT and sign back in (or reboot) so explorer.exe is cleanly replaced."
-    Write-Host "Or start immediately from a NON-elevated PowerShell:"
+    Write-Host "Or start immediately from a NON-elevated PowerShell (a reboot is still required later):"
     Write-Host "  Start-Process `"$destLauncher`" -ArgumentList '--shell', '--no-startup'"
 }

@@ -197,8 +197,16 @@ Téléchargez `IslandShell-v*-win64.zip` sur [**GitHub Releases**](https://githu
 # Démarrage automatique aux côtés de Windows (mode app, conserve explorer.exe)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_shell.ps1 -Mode app
 
-# Installation manuelle mode Shell complet (identique à Install-IslandShell.cmd, PowerShell Admin)
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild
+# Installation manuelle mode Shell complet, interactive comme Install-IslandShell.cmd (PowerShell Admin)
+# Propose de redémarrer à la fin (REDÉMARRAGE REQUIS pour remplacer proprement explorer.exe)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild -Interactive
+
+# Installation silencieuse : aucune invite, aucun redémarrage ; ignore l'étape debloat optionnelle
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild -NoReboot -SkipUnbloat
+
+# Installer puis appliquer / restaurer le debloat Windows réversible (opt-in explicite, jamais silencieux)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild -Unbloat
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild -RestoreUnbloat
 
 # Alternative sans UIAccess (déconnexion/reconnexion ensuite)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_shell.ps1 -Mode shell
@@ -212,6 +220,9 @@ Start-Process "$env:ProgramFiles\MacIslandDock\MacIslandLauncher.exe" -ArgumentL
 # Définir ou retirer MacFinder comme gestionnaire de dossiers par défaut (utilisateur courant)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_default_finder.ps1 -Mode register
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_default_finder.ps1 -Mode unregister
+
+# État actuel du debloat (lecture seule)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Status
 
 # Aperçu du debloat Windows réversible (lecture seule, sans droits admin)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Preview

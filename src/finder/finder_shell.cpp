@@ -589,6 +589,46 @@ std::vector<SidebarPlace> GetCloudSidebarPlaces() {
     return result;
 }
 
+std::vector<std::wstring> GetRecentFilePaths(int maxCount) {
+    std::vector<std::wstring> out;
+    std::wstring recentDir = KnownFolderPath(FOLDERID_Recent);
+    if (recentDir.empty() || maxCount <= 0) return out;
+
+    WIN32_FIND_DATAW fd{};
+    HANDLE hFind = FindFirstFileW((recentDir + L"\\*.lnk").c_str(), &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return out;
+    std::vector<std::pair<FILETIME, std::wstring>> found;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        std::wstring lnk = recentDir + L"\\" + fd.cFileName;
+        ComPtr<IShellLinkW> link;
+        if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))) || !link) continue;
+        ComPtr<IPersistFile> pf;
+        if (FAILED(link.As(&pf)) || !pf || FAILED(pf->Load(lnk.c_str(), STGM_READ))) continue;
+        WCHAR target[MAX_PATH * 2]{};
+        if (FAILED(link->GetPath(target, static_cast<int>(std::size(target)), nullptr, 0)) || target[0] == 0) continue;
+        DWORD attr = GetFileAttributesW(target);
+        if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        FILETIME ft = fd.ftLastWriteTime;
+        found.push_back({ft, target});
+    } while (FindNextFileW(hFind, &fd));
+    FindClose(hFind);
+
+    std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) {
+        return CompareFileTime(&a.first, &b.first) > 0;
+    });
+    for (const auto& entry : found) {
+        std::wstring norm = ToLower(NormalizeDirectoryPath(entry.second));
+        bool dup = false;
+        for (const auto& ex : out) {
+            if (ToLower(NormalizeDirectoryPath(ex)) == norm) { dup = true; break; }
+        }
+        if (!dup) out.push_back(entry.second);
+        if (static_cast<int>(out.size()) >= maxCount) break;
+    }
+    return out;
+}
+
 bool EnumerateDirectory(const std::wstring& path, bool showHidden, std::vector<FinderItem>& out) {
     out.clear();
     std::wstring dir = NormalizeDirectoryPath(path);

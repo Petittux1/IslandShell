@@ -342,17 +342,19 @@ void FinderSettingsView::ComputeLayout(float viewW) {
 
     // Card 3: General
     y = m_cardWinBtnRect.bottom + 12.0f;
-    m_cardGenRect = D2D1::RectF(left, y, right, y + 258.0f);
+    m_cardGenRect = D2D1::RectF(left, y, right, y + 330.0f);
     m_defaultFmToggleRect = D2D1::RectF(right - 66.0f, y + 48.0f, right - 18.0f, y + 70.0f);
     m_hiddenToggleRect = D2D1::RectF(right - 66.0f, y + 84.0f, right - 18.0f, y + 106.0f);
     m_shelfToggleRect = D2D1::RectF(right - 66.0f, y + 120.0f, right - 18.0f, y + 142.0f);
     m_workspacesToggleRect = D2D1::RectF(right - 66.0f, y + 156.0f, right - 18.0f, y + 178.0f);
     m_cloudBadgesToggleRect = D2D1::RectF(right - 66.0f, y + 192.0f, right - 18.0f, y + 214.0f);
+    m_quickFavToggleRect = D2D1::RectF(right - 66.0f, y + 228.0f, right - 18.0f, y + 250.0f);
+    m_recentFilesToggleRect = D2D1::RectF(right - 66.0f, y + 264.0f, right - 18.0f, y + 286.0f);
     float segW = 228.0f;
     float segX = right - 18.0f - segW;
     float oneSeg = segW / 3.0f;
     for (int i = 0; i < 3; i++) {
-        m_viewSegRects[i] = D2D1::RectF(segX + i * oneSeg, y + 223.0f, segX + (i + 1) * oneSeg, y + 249.0f);
+        m_viewSegRects[i] = D2D1::RectF(segX + i * oneSeg, y + 295.0f, segX + (i + 1) * oneSeg, y + 321.0f);
     }
 
     // Card 4: Context Menu (extensible optional right-click items)
@@ -990,9 +992,19 @@ void FinderSettingsView::Paint(HDC targetDc) {
                       D2D1::RectF(m_cardGenRect.left + 18.0f, m_cardGenRect.top + 188.0f, m_cloudBadgesToggleRect.left - 12.0f, m_cardGenRect.top + 218.0f), br.Get());
         drawToggle(m_cloudBadgesToggleRect, m_prefs.cloudBadgesEnabled);
 
+        PCWSTR qfLbl = maci18n::Pick(lang, L"Quick Paths: favorite folders", L"Chemins fr\u00e9quents : dossiers favoris", L"\u5e38\u7528\u8def\u5f84\uff1a\u6536\u85cf\u6587\u4ef6\u5939");
+        rt->DrawTextW(qfLbl, static_cast<UINT32>(wcslen(qfLbl)), m_fontLabel.Get(),
+                      D2D1::RectF(m_cardGenRect.left + 18.0f, m_cardGenRect.top + 224.0f, m_quickFavToggleRect.left - 12.0f, m_cardGenRect.top + 254.0f), br.Get());
+        drawToggle(m_quickFavToggleRect, m_prefs.quickPathsFavoritesEnabled);
+
+        PCWSTR rfLbl = maci18n::Pick(lang, L"Quick Paths: recent files", L"Chemins fr\u00e9quents : fichiers r\u00e9cents", L"\u5e38\u7528\u8def\u5f84\uff1a\u6700\u8fd1\u6253\u5f00\u7684\u6587\u4ef6");
+        rt->DrawTextW(rfLbl, static_cast<UINT32>(wcslen(rfLbl)), m_fontLabel.Get(),
+                      D2D1::RectF(m_cardGenRect.left + 18.0f, m_cardGenRect.top + 260.0f, m_recentFilesToggleRect.left - 12.0f, m_cardGenRect.top + 290.0f), br.Get());
+        drawToggle(m_recentFilesToggleRect, m_prefs.recentFilesEnabled);
+
         PCWSTR vmLbl = maci18n::Pick(lang, L"Current view mode", L"Mode d'affichage actuel", L"\u5f53\u524d\u89c6\u56fe\u6a21\u5f0f");
         rt->DrawTextW(vmLbl, static_cast<UINT32>(wcslen(vmLbl)), m_fontLabel.Get(),
-                      D2D1::RectF(m_cardGenRect.left + 18.0f, m_cardGenRect.top + 222.0f, m_viewSegRects[0].left - 12.0f, m_cardGenRect.top + 250.0f), br.Get());
+                      D2D1::RectF(m_cardGenRect.left + 18.0f, m_cardGenRect.top + 294.0f, m_viewSegRects[0].left - 12.0f, m_cardGenRect.top + 322.0f), br.Get());
 
         D2D1_RECT_F fullSeg = D2D1::RectF(m_viewSegRects[0].left, m_viewSegRects[0].top, m_viewSegRects[2].right, m_viewSegRects[2].bottom);
         macui::DrawLiquidGlassPill(rt, br.Get(), fullSeg, 7.0f, false, false, effAccentRgb);
@@ -1145,6 +1157,8 @@ int FinderSettingsView::HitId(float x, float y) const {
     if (PtIn(m_shelfToggleRect, x, y)) return 52;
     if (PtIn(m_workspacesToggleRect, x, y)) return 53;
     if (PtIn(m_cloudBadgesToggleRect, x, y)) return 54;
+    if (PtIn(m_quickFavToggleRect, x, y)) return 64;
+    if (PtIn(m_recentFilesToggleRect, x, y)) return 65;
     if (PtIn(m_ctxXiaomiToggleRect, x, y)) return 55;
     if (PtIn(m_btnCheckUpdateRect, x, y)) return 56;
     for (int i = 0; i < 3; i++) if (PtIn(m_updSrcSegRects[i], x, y)) return 57 + i;
@@ -1546,6 +1560,16 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 InvalidateRect(m_hwnd, nullptr, FALSE);
             } else if (id == 55) {
                 m_prefs.ctxShowXiaomiShare = !m_prefs.ctxShowXiaomiShare;
+                SaveFinderPrefs(m_prefs);
+                if (m_cb.onPrefsChanged) m_cb.onPrefsChanged(m_prefs);
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            } else if (id == 64) {
+                m_prefs.quickPathsFavoritesEnabled = !m_prefs.quickPathsFavoritesEnabled;
+                SaveFinderPrefs(m_prefs);
+                if (m_cb.onPrefsChanged) m_cb.onPrefsChanged(m_prefs);
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            } else if (id == 65) {
+                m_prefs.recentFilesEnabled = !m_prefs.recentFilesEnabled;
                 SaveFinderPrefs(m_prefs);
                 if (m_cb.onPrefsChanged) m_cb.onPrefsChanged(m_prefs);
                 InvalidateRect(m_hwnd, nullptr, FALSE);

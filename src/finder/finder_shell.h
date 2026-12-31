@@ -116,6 +116,7 @@ bool IsArchiveExt(const std::wstring& nameOrPath);
 
 std::vector<SidebarPlace> GetSidebarPlaces();
 std::vector<SidebarPlace> GetCloudSidebarPlaces();
+std::vector<std::wstring> GetRecentFilePaths(int maxCount = 6);
 std::wstring GetParentNavigationPath(const std::wstring& path);
 std::wstring NormalizeDirectoryPath(const std::wstring& path);
 std::wstring ResolveNavigationPath(const std::wstring& raw);

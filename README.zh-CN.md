@@ -197,8 +197,16 @@
 # 随系统自启（应用模式，保留 explorer.exe）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_shell.ps1 -Mode app
 
-# 手动安装完整 Shell（与 Install-IslandShell.cmd 相同，管理员 PowerShell）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild
+# 手动安装完整 Shell，交互模式（与 Install-IslandShell.cmd 相同，管理员 PowerShell）
+# 结束时询问是否重启（必须重新启动，以便干净地替换 explorer.exe）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild -Interactive
+
+# 静默安装：不询问、不重启；跳过可选的系统精简步骤
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild -NoReboot -SkipUnbloat
+
+# 安装并一键应用 / 还原可逆 Windows 精简（显式选择，绝不静默执行）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild -Unbloat
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_uiaccess.ps1 -SkipBuild -RestoreUnbloat
 
 # 无 UIAccess 替代方案（执行后需注销并重新登录）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_shell.ps1 -Mode shell
@@ -212,6 +220,9 @@ Start-Process "$env:ProgramFiles\MacIslandDock\MacIslandLauncher.exe" -ArgumentL
 # 将 MacFinder 设为或取消默认文件夹打开程序（当前用户级，完全可逆）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_default_finder.ps1 -Mode register
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\toggle_default_finder.ps1 -Mode unregister
+
+# 查看当前精简状态（只读）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Status
 
 # 预览可逆系统精简（只读，无需管理员）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\debloat.ps1 -Preview
