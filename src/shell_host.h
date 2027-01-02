@@ -27,6 +27,8 @@ class ShellHost {
    private:
     void HideStockTaskbars();
     void RestoreStockTaskbars();
+    void SaveAndResetWorkAreas();
+    void RestoreSavedWorkAreas();
     bool StartShellWindows();
     void CreateTrayProxyWindow();
     void UpdateTrayProxyPosition();
@@ -75,6 +77,11 @@ class ShellHost {
     bool m_hideTaskbar = false;
     bool m_taskbarBroadcastDone = false;
     std::vector<HWND> m_hiddenTaskbars;
+    struct SavedWorkArea {
+        HMONITOR monitor = nullptr;
+        RECT work{};
+    };
+    std::vector<SavedWorkArea> m_savedWorkAreas;
     std::vector<HWND> m_desktopMinimized;
     std::unordered_map<HWND, int> m_snapStates;  // 0=None,1=L,2=R,3=TL,4=BL,5=TR,6=BR
     AltTabSwitcher m_altTab;

@@ -7233,6 +7233,7 @@ text = replace_exact(
     f"        gctx->SetTarget(nullptr);{nl}"
     f"        const HRESULT phr = SUCCEEDED(ghr) ? m_gpuSwapChain->Present(0, 0) : ghr;{nl}"
     f"        if (SUCCEEDED(phr)) islandGpu->dcompDevice->Commit();{nl}"
+    f"        UpdateGpuHitRegion();{nl}"
     f"        if (PlainScalingAfter(ghr)) {{{nl}"
     f"            m_drawnKey.clear();{nl}"
     f"            Render(true);{nl}"
@@ -7287,11 +7288,16 @@ text = replace_exact(
     f"                return at.x >= r.left - pad && at.x <= r.right + pad &&{nl}"
     f"                       at.y >= r.top - pad && at.y <= r.bottom + pad;{nl}"
     f"            }};{nl}"
-    f"            if (inR(m_pill, 2.0f)) return HTCLIENT;{nl}"
+    f"            const bool collapsed = (!m_bar && m_minimized) || (m_bar && m_barHidden);{nl}"
+    f"            const D2D1_RECT_F activePill = (m_gpuPillHitRect.right > m_gpuPillHitRect.left){nl}"
+    f"                                               ? m_gpuPillHitRect{nl}"
+    f"                                               : (collapsed ? D2D1_RECT_F{{}} : m_pill);{nl}"
+    f"            if (activePill.right > activePill.left && inR(activePill, 2.0f)) return HTCLIENT;{nl}"
+    f"            if (m_gpuEdgeHitRect.right > m_gpuEdgeHitRect.left && inR(m_gpuEdgeHitRect, 0.0f)) return HTCLIENT;{nl}"
     f"            if (!m_bar && m_gearText.empty() && GearAmount(NowSeconds()) > 0.01f && inR(GearBubbleRect(), 2.0f)) return HTCLIENT;{nl}"
     f"            if (m_bannerAmount > 0.01 && !BannerPlaced() && inR(BannerRect(), 2.0f)) return HTCLIENT;{nl}"
     f"            for (const auto& gs : m_liquidShapes) {{{nl}"
-    f"                if (inR(gs.rect, 1.0f)) return HTCLIENT;{nl}"
+    f"                if (gs.opacity > 0.01f && inR(gs.rect, 1.0f)) return HTCLIENT;{nl}"
     f"            }}{nl}"
     f"            if (!IsRectEmpty(&m_petArea) && PtInRect(&m_petArea, at)) return HTCLIENT;{nl}"
     f"            return HTTRANSPARENT;{nl}"
@@ -9122,6 +9128,195 @@ _share_sub(
     "    }\n"
     "    if (m_main) {",
     "ShowBanner_KeepSyntheticToasts",
+)
+
+# Collapsed Island click-through: track the actual rendered pill/line rect (not the expanded m_pill)
+# and keep auto-hide wake strip to a 2 px screen-edge sliver so browser tabs below stay clickable.
+text = replace_exact(
+    text,
+    f"    // The expanded pill's rect, in the window.{nl}"
+    f"    D2D1_RECT_F m_pill{{}};",
+    f"    // The expanded pill's rect, in the window.{nl}"
+    f"    D2D1_RECT_F m_pill{{}};{nl}"
+    f"    D2D1_RECT_F m_gpuPillHitRect{{}};{nl}"
+    f"    D2D1_RECT_F m_gpuEdgeHitRect{{}};{nl}"
+    f"    std::vector<RECT> m_gpuRgnRects;{nl}"
+    f"    SIZE m_gpuRgnSize{{}};{nl}"
+    f"    void UpdateGpuHitRegion();",
+    "Island_GpuPillHitRectMembers"
+)
+
+text = replace_exact(
+    text,
+    f"void Island::Render(bool force) {{",
+    f"void Island::UpdateGpuHitRegion() {{{nl}"
+    f"    if (!m_useGpu || !m_hwnd) return;{nl}"
+    f"    std::vector<RECT> rects;{nl}"
+    f"    auto addR = [&](const D2D1_RECT_F& r, int pad) {{{nl}"
+    f"        if (r.right <= r.left || r.bottom <= r.top) return;{nl}"
+    f"        RECT rc{{{nl}"
+    f"            std::clamp((LONG)std::floor(r.left) - pad, 0L, m_size.cx),{nl}"
+    f"            std::clamp((LONG)std::floor(r.top) - pad, 0L, m_size.cy),{nl}"
+    f"            std::clamp((LONG)std::ceil(r.right) + pad, 0L, m_size.cx),{nl}"
+    f"            std::clamp((LONG)std::ceil(r.bottom) + pad, 0L, m_size.cy),{nl}"
+    f"        }};{nl}"
+    f"        if (rc.right > rc.left && rc.bottom > rc.top) rects.push_back(rc);{nl}"
+    f"    }};{nl}"
+    f"    if (!m_away && !g_clickThrough) {{{nl}"
+    f"        const bool collapsed = (!m_bar && m_minimized) || (m_bar && m_barHidden);{nl}"
+    f"        const D2D1_RECT_F activePill = (m_gpuPillHitRect.right > m_gpuPillHitRect.left){nl}"
+    f"                                           ? m_gpuPillHitRect{nl}"
+    f"                                           : (collapsed ? D2D1_RECT_F{{}} : m_pill);{nl}"
+    f"        addR(activePill, collapsed ? 2 : 6);{nl}"
+    f"        addR(m_gpuEdgeHitRect, 0);{nl}"
+    f"        if (!m_bar && m_gearText.empty() && GearAmount(NowSeconds()) > 0.01f) {{{nl}"
+    f"            addR(GearBubbleRect(), 4);{nl}"
+    f"        }}{nl}"
+    f"        if (m_bannerAmount > 0.01 && !BannerPlaced()) {{{nl}"
+    f"            addR(BannerRect(), 6);{nl}"
+    f"        }}{nl}"
+    f"        for (const auto& gs : m_liquidShapes) {{{nl}"
+    f"            if (gs.opacity > 0.01f) addR(gs.rect, 4);{nl}"
+    f"        }}{nl}"
+    f"        if (!IsRectEmpty(&m_petArea)) {{{nl}"
+    f"            RECT pr{{{nl}"
+    f"                std::clamp(m_petArea.left - 4, 0L, m_size.cx),{nl}"
+    f"                std::clamp(m_petArea.top - 4, 0L, m_size.cy),{nl}"
+    f"                std::clamp(m_petArea.right + 4, 0L, m_size.cx),{nl}"
+    f"                std::clamp(m_petArea.bottom + 4, 0L, m_size.cy),{nl}"
+    f"            }};{nl}"
+    f"            if (pr.right > pr.left && pr.bottom > pr.top) rects.push_back(pr);{nl}"
+    f"        }}{nl}"
+    f"    }}{nl}"
+    f"    bool same = (m_gpuRgnSize.cx == m_size.cx && m_gpuRgnSize.cy == m_size.cy &&{nl}"
+    f"                 rects.size() == m_gpuRgnRects.size());{nl}"
+    f"    if (same) {{{nl}"
+    f"        for (size_t i = 0; i < rects.size(); ++i) {{{nl}"
+    f"            if (!EqualRect(&rects[i], &m_gpuRgnRects[i])) {{ same = false; break; }}{nl}"
+    f"        }}{nl}"
+    f"    }}{nl}"
+    f"    if (same) return;{nl}"
+    f"    HRGN rgn = CreateRectRgn(0, 0, 0, 0);{nl}"
+    f"    if (!rgn) return;{nl}"
+    f"    for (const RECT& rc : rects) {{{nl}"
+    f"        HRGN part = CreateRectRgn(rc.left, rc.top, rc.right, rc.bottom);{nl}"
+    f"        if (part) {{{nl}"
+    f"            CombineRgn(rgn, rgn, part, RGN_OR);{nl}"
+    f"            DeleteObject(part);{nl}"
+    f"        }}{nl}"
+    f"    }}{nl}"
+    f"    if (!SetWindowRgn(m_hwnd, rgn, FALSE)) {{{nl}"
+    f"        DeleteObject(rgn);{nl}"
+    f"        return;{nl}"
+    f"    }}{nl}"
+    f"    m_gpuRgnRects = std::move(rects);{nl}"
+    f"    m_gpuRgnSize = m_size;{nl}"
+    f"}}{nl}{nl}"
+    f"void Island::Render(bool force) {{",
+    "Island_UpdateGpuHitRegion_Def"
+)
+
+text = replace_exact(
+    text,
+    f"    m_liquidShapes.clear();",
+    f"    m_liquidShapes.clear();{nl}"
+    f"    m_gpuPillHitRect = {{}};{nl}"
+    f"    m_gpuEdgeHitRect = {{}};",
+    "Island_ResetGpuPillHitRects"
+)
+
+text = replace_exact(
+    text,
+    f"    target->FillRectangle({nl}"
+    f"        EdgeLineRect(length, (kLineHeight + kLineHoverGrowth + extra) * scale),{nl}"
+    f"        brush);",
+    f"    if (m_autoHidden) {{{nl}"
+    f"        m_gpuEdgeHitRect = EdgeLineRect(length, 2.0f * scale);{nl}"
+    f"    }}{nl}"
+    f"    target->FillRectangle({nl}"
+    f"        EdgeLineRect(length, (kLineHeight + kLineHoverGrowth + extra) * scale),{nl}"
+    f"        brush);",
+    "Island_FillEdgeStrip_GpuEdgeHitRect"
+)
+
+text = replace_exact(
+    text,
+    f"            const float k = std::min(std::max(clock, barLine), 1.0f);{nl}"
+    f"            const float gray = std::clamp(barLine, 0.0f, 1.0f);",
+    f"            m_gpuPillHitRect = rect;{nl}"
+    f"            const float k = std::min(std::max(clock, barLine), 1.0f);{nl}"
+    f"            const float gray = std::clamp(barLine, 0.0f, 1.0f);",
+    "Island_BarCollapsed_GpuPillHitRect"
+)
+
+text = replace_exact(
+    text,
+    f"            if (liquid) {{{nl}"
+    f"                addLiquid(m_pill, 0, (float)std::clamp(m_appear, 0.0, 1.0));{nl}"
+    f"            }}{nl}"
+    f"            target->FillRectangle(m_pill, brush.get());",
+    f"            m_gpuPillHitRect = m_pill;{nl}"
+    f"            if (liquid) {{{nl}"
+    f"                addLiquid(m_pill, 0, (float)std::clamp(m_appear, 0.0, 1.0));{nl}"
+    f"            }}{nl}"
+    f"            target->FillRectangle(m_pill, brush.get());",
+    "Island_BarExpanded_GpuPillHitRect"
+)
+
+text = replace_exact(
+    text,
+    f"        // Round ends, whichever way it stands (a notch: its curves' size).{nl}"
+    f"        const float pillRadius =",
+    f"        m_gpuPillHitRect = rect;{nl}"
+    f"        // Round ends, whichever way it stands (a notch: its curves' size).{nl}"
+    f"        const float pillRadius =",
+    "Island_Pill_GpuPillHitRect"
+)
+
+text = replace_exact(
+    text,
+    f"    if (!m_bar && m_minimized) {{{nl}"
+    f"        return LineOpens() ? IslandItem::Line : IslandItem::None;{nl}"
+    f"    }}{nl}"
+    f"    // (The Bar hidden: its small pill with the time, like the line.){nl}"
+    f"    if (m_bar && m_barHidden) {{{nl}"
+    f"        return IslandItem::Line;{nl}"
+    f"    }}",
+    f"    auto inHitR = [&](const D2D1_RECT_F& r, float pad) {{{nl}"
+    f"        return r.right > r.left &&{nl}"
+    f"               pt.x >= r.left - pad && pt.x <= r.right + pad &&{nl}"
+    f"               pt.y >= r.top - pad && pt.y <= r.bottom + pad;{nl}"
+    f"    }};{nl}"
+    f"    if (!m_bar && m_minimized) {{{nl}"
+    f"        if (!inHitR(m_gpuPillHitRect, 2.0f) && !inHitR(m_gpuEdgeHitRect, 0.0f)) {{{nl}"
+    f"            return IslandItem::None;{nl}"
+    f"        }}{nl}"
+    f"        return LineOpens() ? IslandItem::Line : IslandItem::None;{nl}"
+    f"    }}{nl}"
+    f"    // (The Bar hidden: its small pill with the time, like the line.){nl}"
+    f"    if (m_bar && m_barHidden) {{{nl}"
+    f"        if (!inHitR(m_gpuPillHitRect, 2.0f) && !inHitR(m_gpuEdgeHitRect, 0.0f)) {{{nl}"
+    f"            return IslandItem::None;{nl}"
+    f"        }}{nl}"
+    f"        return IslandItem::Line;{nl}"
+    f"    }}",
+    "Island_HitTest_CollapsedBounds"
+)
+
+text = replace_exact(
+    text,
+    f"    const bool onIsland ={nl}"
+    f"        item != IslandItem::None ||{nl}"
+    f"        PointInRect({{(short)LOWORD(lParam), (short)HIWORD(lParam)}}, m_pill);",
+    f"    const bool collapsedNow = (!m_bar && m_minimized) || (m_bar && m_barHidden);{nl}"
+    f"    const D2D1_RECT_F activePillRect = (m_gpuPillHitRect.right > m_gpuPillHitRect.left){nl}"
+    f"                                           ? m_gpuPillHitRect{nl}"
+    f"                                           : (collapsedNow ? D2D1_RECT_F{{}} : m_pill);{nl}"
+    f"    const bool onIsland ={nl}"
+    f"        item != IslandItem::None ||{nl}"
+    f"        (activePillRect.right > activePillRect.left &&{nl}"
+    f"         PointInRect({{(short)LOWORD(lParam), (short)HIWORD(lParam)}}, activePillRect));",
+    "Island_OnMouseButton_CollapsedBounds"
 )
 
 # SortFolderItems already breaks ties by name (a total order), so in-place std::sort

@@ -473,6 +473,7 @@ bool ShellHost::Start(bool shellMode, bool hideStockTaskbar) {
     } else {
         if (m_hideTaskbar) {
             HideStockTaskbars();
+            SaveAndResetWorkAreas();
         }
         CreateTrayProxyWindow();
         GlobalWindowAnimator().Start(false);
@@ -516,6 +517,7 @@ void ShellHost::Stop() {
         if (m_trayNotifyWnd) { DestroyWindow(m_trayNotifyWnd); m_trayNotifyWnd = nullptr; }
         if (m_trayWnd) { DestroyWindow(m_trayWnd); m_trayWnd = nullptr; }
         RestoreStockTaskbars();
+        RestoreSavedWorkAreas();
         if (m_realExplorerTrayWnd && IsWindow(m_realExplorerTrayWnd) && m_msgTaskbarCreated) {
             PostMessageW(HWND_BROADCAST, m_msgTaskbarCreated, 0, 0);
         }
@@ -553,6 +555,39 @@ void ShellHost::RestoreStockTaskbars() {
         }
     }
     m_hiddenTaskbars.clear();
+}
+
+void ShellHost::SaveAndResetWorkAreas() {
+    m_savedWorkAreas.clear();
+    EnumDisplayMonitors(
+        nullptr, nullptr,
+        [](HMONITOR mon, HDC, LPRECT, LPARAM lp) -> BOOL {
+            auto* saved = reinterpret_cast<std::vector<SavedWorkArea>*>(lp);
+            MONITORINFO mi{sizeof(mi)};
+            if (!GetMonitorInfoW(mon, &mi)) return TRUE;
+            saved->push_back({mon, mi.rcWork});
+            if (!EqualRect(&mi.rcWork, &mi.rcMonitor)) {
+                RECT full = mi.rcMonitor;
+                SystemParametersInfoW(SPI_SETWORKAREA, 0, &full, SPIF_SENDCHANGE);
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&m_savedWorkAreas));
+}
+
+void ShellHost::RestoreSavedWorkAreas() {
+    for (const auto& entry : m_savedWorkAreas) {
+        MONITORINFO cur{sizeof(cur)};
+        if (!GetMonitorInfoW(entry.monitor, &cur)) continue;
+        // Only restore when the saved rect still fits the current monitor layout.
+        if (entry.work.left >= cur.rcMonitor.left && entry.work.top >= cur.rcMonitor.top &&
+            entry.work.right <= cur.rcMonitor.right && entry.work.bottom <= cur.rcMonitor.bottom &&
+            entry.work.right > entry.work.left && entry.work.bottom > entry.work.top) {
+            RECT r = entry.work;
+            SystemParametersInfoW(SPI_SETWORKAREA, 0, &r, SPIF_SENDCHANGE);
+        }
+    }
+    m_savedWorkAreas.clear();
 }
 
 static bool IsFullscreenOrGameModeActive() {

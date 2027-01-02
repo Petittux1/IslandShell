@@ -2470,23 +2470,45 @@ bool DesktopIcons::HandleParentMessage(HWND hWnd, UINT msg, WPARAM wParam, LPARA
                 return true;
             }
             if (srcWnd == m_list) {
-                if (lParam != static_cast<LPARAM>(-1)) {
+                if ((GetTickCount64() - m_lastRClickTick) < 350) {
                     // Mouse right-click already handled by NM_RCLICK; suppress bubbled WM_CONTEXTMENU.
                     if (outResult) *outResult = 0;
                     return true;
                 }
                 std::vector<int> sel;
-                int idx = -1;
-                while ((idx = ListView_GetNextItem(m_list, idx, LVNI_SELECTED)) != -1) {
-                    sel.push_back(idx);
-                }
                 POINT pt{};
-                if (!sel.empty() && ListView_GetItemPosition(m_list, sel[0], &pt)) {
-                    pt.x += m_cellW / 2;
-                    pt.y += m_cellH / 2;
-                    ClientToScreen(m_list, &pt);
+                if (lParam != static_cast<LPARAM>(-1)) {
+                    // Touch long-press sends WM_CONTEXTMENU with screen coords and no NM_RCLICK.
+                    pt = {static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+                    POINT clientPt = pt;
+                    ScreenToClient(m_list, &clientPt);
+                    LVHITTESTINFO ht{};
+                    ht.pt = clientPt;
+                    int hit = ListView_HitTest(m_list, &ht);
+                    if (hit >= 0) {
+                        if (!(ListView_GetItemState(m_list, hit, LVIS_SELECTED) & LVIS_SELECTED)) {
+                            ListView_SetItemState(m_list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+                            ListView_SetItemState(m_list, hit, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+                        }
+                        int idx = -1;
+                        while ((idx = ListView_GetNextItem(m_list, idx, LVNI_SELECTED)) != -1) {
+                            sel.push_back(idx);
+                        }
+                    } else {
+                        ListView_SetItemState(m_list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+                    }
                 } else {
-                    GetCursorPos(&pt);
+                    int idx = -1;
+                    while ((idx = ListView_GetNextItem(m_list, idx, LVNI_SELECTED)) != -1) {
+                        sel.push_back(idx);
+                    }
+                    if (!sel.empty() && ListView_GetItemPosition(m_list, sel[0], &pt)) {
+                        pt.x += m_cellW / 2;
+                        pt.y += m_cellH / 2;
+                        ClientToScreen(m_list, &pt);
+                    } else {
+                        GetCursorPos(&pt);
+                    }
                 }
                 m_contextMenuOpen = true;
                 if (!sel.empty()) {

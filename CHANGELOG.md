@@ -10,6 +10,19 @@ This project maintains a clear separation between:
 
 ## Part 1 — IslandShell by Antoine (`Petittux`)
 
+### v4.5.3 — UltraGlass, Composited Glass Open Animation, Collapsed Island Click-Through & App Mode Full Work Area
+- **UltraGlass & Theme Switching**:
+  - New **UltraGlass** backdrop mode (`backdropMode = 3`) with GPU shader blending (`PSSourceGen`) and fully independent settings (`ugTransparency`, `ugFrost`, `ugRefraction`, `ugTint`, `ugSaturation`) that no longer affect Acrylic or HyperGlass.
+  - Fixed Finder Settings slider layout (no overlapping controls, smooth dragging on all sliders, no accidental switch to Acrylic) and Terminal UltraGlass settings submenu.
+  - Clean theme switching across MacFinder, Activity Monitor, Terminal, Preview Wing, Quick Look, and Notification Bubbles (detaches HyperGlass before switching to Acrylic/Opaque; flicker-free `HyperGlass ↔ UltraGlass` toggle).
+- **Composited Glass Open Animation & WGC Exclusion**:
+  - Eliminated black cards and pre-animation window-edge/shadow flashes when opening HyperGlass/UltraGlass/Acrylic windows (`CaptureCompositedGlass` with DPI-scaled shadow cover, `DWMWA_TRANSITIONS_FORCEDISABLED`, double `DwmFlush()`, and WGC per-session window exclusion + `WDA_EXCLUDEFROMCAPTURE` on animation ghosts so screenshots/OBS still see Finder).
+- **Collapsed Island Click-Through (`SetWindowRgn`)**:
+  - Fixed collapsed Island (`m_minimized` / `m_barHidden`) swallowing left and right clicks across browser tabs and the desktop by maintaining a cached cross-process Win32 `SetWindowRgn` matching only the active visible shape (0% steady-state overhead).
+- **App Mode Full Work Area & Desktop Polish**:
+  - App Mode (`--hide-taskbar`) now resets monitor work areas (`SPI_SETWORKAREA`) after hiding Windows taskbars so maximized windows fill the entire screen, and safely restores them on exit.
+  - Added Desktop vertical icon spacing slider (`desktop.iconSpacing`, `-24..+40 px`) and touch `WM_CONTEXTMENU` debounce on the Shell Mode desktop.
+
 ### v4.5.0 — Under-Island Notification Bubbles, Quick Reply, WeChat Support, HyperGlass Flash Fix & MacSnip Toast
 - **Under-Island Notification Bubbles (`NotifyBubbleHost`)**:
   - Fixed DirectComposition canvas (`376×148 DIP`, `WS_EX_NOREDIRECTIONBITMAP`) with a single crisp `22 DIP` rounded corner (no double-border artifact) and automatic HyperGlass / Acrylic backdrop synced to MacFinder's theme.
