@@ -93,7 +93,7 @@ class StandaloneDock {
         bool showRecycleBin = false;
         bool showTerminal = false;
         bool showOverMaximized = false;
-        int backdropMode = 0;  // 0 = Liquid Glass, 1 = HyperGlass
+        int backdropMode = 0;  // 0 = Liquid Glass, 1 = HyperGlass, 2 = UltraGlass
     };
 
     void LoadSettings();

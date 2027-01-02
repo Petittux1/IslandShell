@@ -1481,7 +1481,9 @@ struct HyperGlassHost::Impl {
         k.params[0] = std::clamp(p.frost, 0.0f, 1.0f);
         k.params[1] = std::clamp(p.refraction, 0.0f, 1.0f);
         k.params[2] = std::clamp(p.saturation, 0.5f, 1.8f);
-        k.params[3] = std::max(0.0f, p.cornerRadiusPx);
+        k.params[3] = (!p.useClipRect && target && IsWindow(target) && IsZoomed(target))
+            ? 0.0f
+            : std::max(0.0f, p.cornerRadiusPx);
         k.lensRect[0] = p.lensRectPx.left;
         k.lensRect[1] = p.lensRectPx.top;
         k.lensRect[2] = p.lensRectPx.right;

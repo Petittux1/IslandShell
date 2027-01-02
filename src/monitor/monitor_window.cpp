@@ -430,7 +430,7 @@ void MacMonitorWindow::ApplyTheme(const macui::GradientTheme& theme) {
                 hyperglass::ApplyUltraGlassTuning(hp, m_theme);
             }
             hp.freezeUnfocused = m_theme.hgFreezeUnfocused;
-            hp.cornerRadiusPx = 12.0f * m_dpiScale;
+            hp.cornerRadiusPx = 8.0f * m_dpiScale;
             m_hyperGlass.SetParams(hp);
             m_hyperGlass.SetCare(m_active ? hyperglass::GlassCare::Front
                 : (m_theme.hgFreezeUnfocused ? hyperglass::GlassCare::Frozen : hyperglass::GlassCare::Behind));

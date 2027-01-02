@@ -370,10 +370,18 @@ void FinderSettingsView::ComputeLayout(float viewW) {
         m_viewSegRects[i] = D2D1::RectF(segX + i * oneSeg, y + 295.0f, segX + (i + 1) * oneSeg, y + 321.0f);
     }
 
-    // Card 4: Context Menu (extensible optional right-click items)
+    // Card 4: Context Menu (backdrop style + extensible optional right-click items)
     y = m_cardGenRect.bottom + 12.0f;
-    m_cardCtxMenuRect = D2D1::RectF(left, y, right, y + 110.0f);
-    m_ctxXiaomiToggleRect = D2D1::RectF(right - 66.0f, y + 74.0f, right - 18.0f, y + 96.0f);
+    m_cardCtxMenuRect = D2D1::RectF(left, y, right, y + 158.0f);
+    {
+        float cSegW = std::min(340.0f, std::max(250.0f, (right - left) - 150.0f));
+        float cSegX = right - 18.0f - cSegW;
+        float cOne = cSegW / 5.0f;
+        for (int i = 0; i < 5; i++) {
+            m_ctxBackdropSegRects[i] = D2D1::RectF(cSegX + i * cOne, y + 70.0f, cSegX + (i + 1) * cOne, y + 96.0f);
+        }
+    }
+    m_ctxXiaomiToggleRect = D2D1::RectF(right - 66.0f, y + 116.0f, right - 18.0f, y + 138.0f);
 
     // Card 5: Updates (GitHub + GitCode China Mirror)
     y = m_cardCtxMenuRect.bottom + 12.0f;
@@ -1053,7 +1061,7 @@ void FinderSettingsView::Paint(HDC targetDc) {
             m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         }
 
-        // Card 4: Context Menu (extensible optional right-click items)
+        // Card 4: Context Menu (backdrop style + extensible optional right-click items)
         drawCard(m_cardCtxMenuRect);
         br->SetColor(macui::kTextPrimaryD2D());
         PCWSTR ctxTitle = maci18n::Pick(lang, L"Context Menu", L"Menu contextuel", L"\u53f3\u952e\u83dc\u5355");
@@ -1063,9 +1071,9 @@ void FinderSettingsView::Paint(HDC targetDc) {
         br->SetColor(macui::kTextSecondaryD2D());
         PCWSTR ctxSub = maci18n::Pick(
             lang,
-            L"Show or hide optional items in right-click menus",
-            L"Afficher ou masquer les options du menu clic droit",
-            L"\u663e\u793a\u6216\u9690\u85cf\u53f3\u952e\u83dc\u5355\u4e2d\u7684\u53ef\u9009\u9879");
+            L"Menu backdrop style and optional right-click items",
+            L"Style d'arri\u00e8re-plan et options du menu clic droit",
+            L"\u53f3\u952e\u83dc\u5355\u80cc\u666f\u6837\u5f0f\u4e0e\u53ef\u9009\u9879");
         rt->DrawTextW(ctxSub, static_cast<UINT32>(wcslen(ctxSub)), m_fontSmall.Get(),
                       D2D1::RectF(m_cardCtxMenuRect.left + 18.0f, m_cardCtxMenuRect.top + 36.0f,
                                   m_cardCtxMenuRect.right - 18.0f, m_cardCtxMenuRect.top + 56.0f), br.Get());
@@ -1075,14 +1083,48 @@ void FinderSettingsView::Paint(HDC targetDc) {
                      D2D1::Point2F(m_cardCtxMenuRect.right - 18.0f, m_cardCtxMenuRect.top + 62.0f), br.Get(), 1.0f);
 
         br->SetColor(macui::kTextPrimaryD2D());
+        PCWSTR ctxBgLbl = maci18n::Pick(lang, L"Backdrop", L"Arri\u00e8re-plan", L"\u80cc\u666f\u6837\u5f0f");
+        rt->DrawTextW(ctxBgLbl, static_cast<UINT32>(wcslen(ctxBgLbl)), m_fontLabel.Get(),
+                      D2D1::RectF(m_cardCtxMenuRect.left + 18.0f, m_cardCtxMenuRect.top + 68.0f,
+                                  m_ctxBackdropSegRects[0].left - 10.0f, m_cardCtxMenuRect.top + 98.0f), br.Get());
+        {
+            D2D1_RECT_F fullCSeg = D2D1::RectF(m_ctxBackdropSegRects[0].left, m_ctxBackdropSegRects[0].top,
+                                               m_ctxBackdropSegRects[4].right, m_ctxBackdropSegRects[4].bottom);
+            macui::DrawLiquidGlassPill(rt, br.Get(), fullCSeg, 7.0f, false, false, effAccentRgb);
+            PCWSTR cmLabels[5] = {
+                maci18n::Pick(lang, L"Auto", L"Auto", L"\u81ea\u52a8"),
+                maci18n::Pick(lang, L"Opaque", L"Opaque", L"\u4e0d\u900f\u660e"),
+                maci18n::Pick(lang, L"Acrylic", L"Acrylique", L"\u4e9a\u514b\u529b"),
+                L"HyperGlass",
+                L"UltraGlass",
+            };
+            for (int i = 0; i < 5; i++) {
+                const bool act = (m_theme.menuBackdropMode == (i - 1));
+                if (act) {
+                    br->SetColor(macui::GetThemeSelectionFillD2D(m_theme));
+                    rt->FillRoundedRectangle(D2D1::RoundedRect(m_ctxBackdropSegRects[i], 6.0f, 6.0f), br.Get());
+                }
+                br->SetColor(act ? accent : macui::kTextSecondaryD2D());
+                m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                rt->DrawTextW(cmLabels[i], static_cast<UINT32>(wcslen(cmLabels[i])), m_fontSmall.Get(),
+                              m_ctxBackdropSegRects[i], br.Get());
+                m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            }
+        }
+
+        br->SetColor(macui::D2DColor(0xFFFFFF, 0.06f));
+        rt->DrawLine(D2D1::Point2F(m_cardCtxMenuRect.left + 18.0f, m_cardCtxMenuRect.top + 106.0f),
+                     D2D1::Point2F(m_cardCtxMenuRect.right - 18.0f, m_cardCtxMenuRect.top + 106.0f), br.Get(), 1.0f);
+
+        br->SetColor(macui::kTextPrimaryD2D());
         PCWSTR xmLbl = maci18n::Pick(
             lang,
             L"Send with Xiaomi Share",
             L"Envoyer avec Xiaomi Share",
             L"\u4f7f\u7528\u5c0f\u7c73\u4e92\u4f20\u53d1\u9001");
         rt->DrawTextW(xmLbl, static_cast<UINT32>(wcslen(xmLbl)), m_fontLabel.Get(),
-                      D2D1::RectF(m_cardCtxMenuRect.left + 18.0f, m_cardCtxMenuRect.top + 70.0f,
-                                  m_ctxXiaomiToggleRect.left - 12.0f, m_cardCtxMenuRect.top + 100.0f), br.Get());
+                      D2D1::RectF(m_cardCtxMenuRect.left + 18.0f, m_cardCtxMenuRect.top + 112.0f,
+                                  m_ctxXiaomiToggleRect.left - 12.0f, m_cardCtxMenuRect.top + 142.0f), br.Get());
         drawToggle(m_ctxXiaomiToggleRect, m_prefs.ctxShowXiaomiShare);
 
         // Card 5: Updates
@@ -1187,6 +1229,7 @@ int FinderSettingsView::HitId(float x, float y) const {
     if (PtIn(m_cloudBadgesToggleRect, x, y)) return 54;
     if (PtIn(m_quickFavToggleRect, x, y)) return 64;
     if (PtIn(m_recentFilesToggleRect, x, y)) return 65;
+    for (int i = 0; i < 5; i++) if (PtIn(m_ctxBackdropSegRects[i], x, y)) return 110 + i;
     if (PtIn(m_ctxXiaomiToggleRect, x, y)) return 55;
     if (PtIn(m_btnCheckUpdateRect, x, y)) return 56;
     for (int i = 0; i < 3; i++) if (PtIn(m_updSrcSegRects[i], x, y)) return 57 + i;
@@ -1510,6 +1553,9 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 const int sel = id - 92;
                 m_theme.backdropMode = (sel == 3) ? 3 : sel;
                 m_theme.transparencyEnabled = (m_theme.backdropMode != 0);
+                NotifyTheme(true);
+            } else if (id >= 110 && id <= 114) {
+                m_theme.menuBackdropMode = (id - 110) - 1;
                 NotifyTheme(true);
             } else if (id == 99) {
                 m_theme.hgFreezeUnfocused = !m_theme.hgFreezeUnfocused;

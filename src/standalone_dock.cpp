@@ -938,8 +938,8 @@ void StandaloneDock::LoadSettings() {
     m_cfg.showRecycleBin = WhShim_GetSettingInt(L"dock.showRecycleBin", 0) != 0;
     m_cfg.showTerminal = WhShim_GetSettingInt(L"dock.showTerminal", 0) != 0;
     m_cfg.showOverMaximized = WhShim_GetSettingInt(L"dock.showOverMaximized", 0) != 0;
-    m_cfg.backdropMode = std::clamp(WhShim_GetSettingInt(L"dock.backdropMode", 0), 0, 1);
-    if (m_cfg.backdropMode == 1 && m_cfg.background && m_hwnd && m_dockVisible) {
+    m_cfg.backdropMode = std::clamp(WhShim_GetSettingInt(L"dock.backdropMode", 0), 0, 2);
+    if (m_cfg.backdropMode >= 1 && m_cfg.background && m_hwnd && m_dockVisible) {
         m_hgTheme = macui::LoadGradientTheme();
         if (m_hyperGlass.Attach(m_hwnd, true)) {
             m_lastHgPillPx = {};
@@ -948,10 +948,14 @@ void StandaloneDock::LoadSettings() {
             hp.refraction = m_hgTheme.hgRefraction;
             hp.tint = m_hgTheme.hgTint;
             hp.saturation = m_hgTheme.hgSaturation;
+            if (m_cfg.backdropMode == 2) {
+                hyperglass::ApplyUltraGlassTuning(hp, m_hgTheme);
+            }
             hp.freezeUnfocused = false;
             hp.cornerRadiusPx = static_cast<float>(m_cfg.cornerRadius) * m_dpiScale;
             m_hyperGlass.SetParams(hp);
             m_hyperGlass.SetCare(hyperglass::GlassCare::Front);
+            Render();
         }
     } else {
         m_hyperGlass.Detach();
@@ -3195,7 +3199,7 @@ void StandaloneDock::ShowDock(bool bypassFullscreen) {
         }
         Render();
         ShowWindow(m_hwnd, SW_SHOWNA);
-        if (m_cfg.backdropMode == 1 && m_cfg.background) {
+        if (m_cfg.backdropMode >= 1 && m_cfg.background) {
             m_hgTheme = macui::LoadGradientTheme();
             if (m_hyperGlass.Attach(m_hwnd, true)) {
                 m_lastHgPillPx = {};
@@ -3529,7 +3533,7 @@ void StandaloneDock::Render() {
         D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
             D2D1::RectF(pillLeft, pillTop, pillRight, pillBottom), cr, cr);
 
-        const bool usingHg = (m_cfg.backdropMode == 1 && m_hyperGlass.IsAttached());
+        const bool usingHg = (m_cfg.backdropMode >= 1 && m_hyperGlass.IsAttached());
         if (usingHg) {
             D2D1_RECT_F pillPx{
                 pillLeft * m_dpiScale,
@@ -3547,6 +3551,9 @@ void StandaloneDock::Render() {
                 hp.refraction = m_hgTheme.hgRefraction;
                 hp.tint = m_hgTheme.hgTint;
                 hp.saturation = m_hgTheme.hgSaturation;
+                if (m_cfg.backdropMode == 2) {
+                    hyperglass::ApplyUltraGlassTuning(hp, m_hgTheme);
+                }
                 hp.freezeUnfocused = false;
                 hp.cornerRadiusPx = cr * m_dpiScale;
                 hp.useClipRect = true;
@@ -3557,7 +3564,9 @@ void StandaloneDock::Render() {
 
         if (m_gfx->bgBrush) {
             const bool hgReady = usingHg && m_hyperGlass.IsReady();
-            const float bgAlpha = hgReady ? (0.10f * eased) : (m_cfg.backgroundOpacity * eased);
+            const float bgAlpha = hgReady
+                ? ((m_cfg.backdropMode == 2 ? (0.14f * m_hgTheme.UltraScrimScale()) : 0.10f) * eased)
+                : (m_cfg.backgroundOpacity * eased);
             m_gfx->bgBrush->SetColor(D2D1::ColorF(0.11f, 0.12f, 0.14f, bgAlpha));
             ctx->FillRoundedRectangle(rr, m_gfx->bgBrush.Get());
         }

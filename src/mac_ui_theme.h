@@ -2118,4 +2118,169 @@ inline bool ExtractImageListIconBgra(IImageList* il, int iconIdx, int pxSize,
     return true;
 }
 
+// Reads native color bitmap BGRA bits from an HICON (respecting hbmMask if all alpha bytes are 0).
+inline bool ReadHiconNativeBgra(HICON hIcon, int& outW, int& outH, std::vector<uint8_t>& outBgra) {
+    outW = 0;
+    outH = 0;
+    outBgra.clear();
+    if (!hIcon) return false;
+    ICONINFO ii{};
+    if (!GetIconInfo(hIcon, &ii)) return false;
+    if (!ii.hbmColor) {
+        if (ii.hbmMask) DeleteObject(ii.hbmMask);
+        return false;
+    }
+    BITMAP bm{};
+    if (GetObjectW(ii.hbmColor, sizeof(bm), &bm) <= 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0) {
+        DeleteObject(ii.hbmColor);
+        if (ii.hbmMask) DeleteObject(ii.hbmMask);
+        return false;
+    }
+    const int w = bm.bmWidth;
+    const int h = bm.bmHeight;
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;  // top-down
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    outBgra.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
+    HDC dc = CreateCompatibleDC(nullptr);
+    const int got = dc ? GetDIBits(dc, ii.hbmColor, 0, static_cast<UINT>(h), outBgra.data(), &bmi, DIB_RGB_COLORS) : 0;
+    bool anyAlpha = false;
+    if (got == h) {
+        for (size_t i = 3; i < outBgra.size(); i += 4) {
+            if (outBgra[i] != 0) { anyAlpha = true; break; }
+        }
+        if (!anyAlpha && ii.hbmMask && dc) {
+            std::vector<uint8_t> maskBits(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
+            if (GetDIBits(dc, ii.hbmMask, 0, static_cast<UINT>(h), maskBits.data(), &bmi, DIB_RGB_COLORS) == h) {
+                for (size_t i = 0; i + 3 < outBgra.size(); i += 4) {
+                    // AND mask: 0 = opaque icon pixel, 255 = transparent background
+                    outBgra[i + 3] = (maskBits[i] == 0) ? 255 : 0;
+                }
+                anyAlpha = true;
+            }
+        }
+        if (!anyAlpha) {
+            for (size_t i = 0; i + 3 < outBgra.size(); i += 4) {
+                if (outBgra[i] != 0 || outBgra[i + 1] != 0 || outBgra[i + 2] != 0) outBgra[i + 3] = 255;
+            }
+        }
+    }
+    if (dc) DeleteDC(dc);
+    DeleteObject(ii.hbmColor);
+    if (ii.hbmMask) DeleteObject(ii.hbmMask);
+    if (got != h) {
+        outBgra.clear();
+        return false;
+    }
+    outW = w;
+    outH = h;
+    return true;
+}
+
+// Detects Windows SHIL_JUMBO (256x256) or SHIL_EXTRALARGE (48x48) stub icons where the shell
+// stamped a smaller bitmap into the top-left corner of the native icon canvas.
+inline bool IsTopLeftIconStubHicon(HICON hIcon, float maxFrac = 0.45f) {
+    int w = 0, h = 0;
+    std::vector<uint8_t> bgra;
+    if (!ReadHiconNativeBgra(hIcon, w, h, bgra) || w <= 0 || h <= 0) return false;
+    int maxX = -1, maxY = -1;
+    for (int y = 0; y < h; ++y) {
+        const uint8_t* row = bgra.data() + static_cast<size_t>(y) * static_cast<size_t>(w) * 4u;
+        for (int x = 0; x < w; ++x) {
+            if (row[x * 4 + 3] > 8) {
+                if (x > maxX) maxX = x;
+                if (y > maxY) maxY = y;
+            }
+        }
+    }
+    if (maxX < 0 || maxY < 0) return false;
+    const int limitX = static_cast<int>(std::ceil(static_cast<float>(w) * maxFrac));
+    const int limitY = static_cast<int>(std::ceil(static_cast<float>(h) * maxFrac));
+    return (maxX < limitX) && (maxY < limitY);
+}
+
+// Extracts and cleanly bilinear-resamples an HICON into a dstPx x dstPx BGRA buffer.
+inline bool ExtractHiconBgraResized(HICON hIcon, int dstPx, std::vector<uint8_t>& outBgra) {
+    outBgra.clear();
+    if (!hIcon || dstPx <= 0) return false;
+    int srcW = 0, srcH = 0;
+    std::vector<uint8_t> src;
+    if (!ReadHiconNativeBgra(hIcon, srcW, srcH, src)) return false;
+    if (srcW == dstPx && srcH == dstPx) {
+        outBgra = std::move(src);
+        return true;
+    }
+    outBgra.resize(static_cast<size_t>(dstPx) * static_cast<size_t>(dstPx) * 4u);
+    const float sx = static_cast<float>(srcW) / static_cast<float>(dstPx);
+    const float sy = static_cast<float>(srcH) / static_cast<float>(dstPx);
+    for (int y = 0; y < dstPx; ++y) {
+        const float fy = std::max(0.0f, (static_cast<float>(y) + 0.5f) * sy - 0.5f);
+        const int y0 = std::clamp(static_cast<int>(std::floor(fy)), 0, srcH - 1);
+        const int y1 = std::min(y0 + 1, srcH - 1);
+        const float wy = fy - static_cast<float>(y0);
+        for (int x = 0; x < dstPx; ++x) {
+            const float fx = std::max(0.0f, (static_cast<float>(x) + 0.5f) * sx - 0.5f);
+            const int x0 = std::clamp(static_cast<int>(std::floor(fx)), 0, srcW - 1);
+            const int x1 = std::min(x0 + 1, srcW - 1);
+            const float wx = fx - static_cast<float>(x0);
+            const float w00 = (1.0f - wx) * (1.0f - wy);
+            const float w10 = wx * (1.0f - wy);
+            const float w01 = (1.0f - wx) * wy;
+            const float w11 = wx * wy;
+            const uint8_t* p00 = src.data() + (static_cast<size_t>(y0) * srcW + x0) * 4u;
+            const uint8_t* p10 = src.data() + (static_cast<size_t>(y0) * srcW + x1) * 4u;
+            const uint8_t* p01 = src.data() + (static_cast<size_t>(y1) * srcW + x0) * 4u;
+            const uint8_t* p11 = src.data() + (static_cast<size_t>(y1) * srcW + x1) * 4u;
+            uint8_t* dst = outBgra.data() + (static_cast<size_t>(y) * dstPx + x) * 4u;
+            for (int c = 0; c < 4; ++c) {
+                const float v = p00[c] * w00 + p10[c] * w10 + p01[c] * w01 + p11[c] * w11;
+                dst[c] = static_cast<uint8_t>(std::clamp(std::lround(v), 0L, 255L));
+            }
+        }
+    }
+    return true;
+}
+
+// Consumes hIcon and returns a cleanly resized dstPx x dstPx HICON (alpha preserved).
+inline HICON ResizeHiconClean(HICON hIcon, int dstPx) {
+    if (!hIcon) return nullptr;
+    if (dstPx <= 0) return hIcon;
+    std::vector<uint8_t> resized;
+    if (!ExtractHiconBgraResized(hIcon, dstPx, resized)) {
+        return hIcon;
+    }
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = dstPx;
+    bmi.bmiHeader.biHeight = -dstPx;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP hColor = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!hColor || !bits) {
+        if (hColor) DeleteObject(hColor);
+        return hIcon;
+    }
+    std::memcpy(bits, resized.data(), resized.size());
+    HBITMAP hMask = CreateBitmap(dstPx, dstPx, 1, 1, nullptr);
+    ICONINFO ii{};
+    ii.fIcon = TRUE;
+    ii.hbmColor = hColor;
+    ii.hbmMask = hMask;
+    HICON out = CreateIconIndirect(&ii);
+    if (hMask) DeleteObject(hMask);
+    DeleteObject(hColor);
+    if (out) {
+        DestroyIcon(hIcon);
+        return out;
+    }
+    return hIcon;
+}
+
 }  // namespace macui

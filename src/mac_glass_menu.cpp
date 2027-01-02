@@ -1,4 +1,5 @@
 #include "mac_glass_menu.h"
+#include "mac_gradient_theme.h"
 #include "mac_ui_theme.h"
 
 #include <shellscalingapi.h>
@@ -27,6 +28,30 @@ constexpr UINT kMsgMenuDismiss = WM_APP + 0x51;
 constexpr UINT kMsgMenuKey = WM_APP + 0x52;
 
 static uint32_t g_menuAccentRgb = 0x0A84FF;
+
+constexpr float kPiMenu = 3.14159265358979323846f;
+
+void ApplyMenuWindowBackdrop(HWND hwnd, const GradientTheme& theme, int effBackdrop) {
+    if (!hwnd) return;
+    const bool enableAcrylic = (effBackdrop != 0);
+    ApplyMacLiquidGlassBackdrop(hwnd, MARGINS{-1, -1, -1, -1}, enableAcrylic, false, false);
+    COLORREF rim = RGB(78, 84, 98);
+    if (effBackdrop == 0) {
+        rim = RGB(66, 70, 82);
+    } else if (effBackdrop == 2) {
+        rim = RGB(115, 126, 152);
+    } else if (effBackdrop == 3) {
+        const uint32_t c0 = theme.colors[0];
+        const int cr = static_cast<int>((c0 >> 16) & 0xFF);
+        const int cg = static_cast<int>((c0 >> 8) & 0xFF);
+        const int cb = static_cast<int>(c0 & 0xFF);
+        rim = RGB(
+            std::clamp(static_cast<int>(cr * 0.35f + 120 * 0.65f), 0, 255),
+            std::clamp(static_cast<int>(cg * 0.35f + 126 * 0.65f), 0, 255),
+            std::clamp(static_cast<int>(cb * 0.35f + 145 * 0.65f), 0, 255));
+    }
+    DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(34), &rim, sizeof(rim));
+}
 
 struct SharedFactories {
     ComPtr<ID2D1Factory> d2d;
@@ -150,6 +175,8 @@ struct GlassMenuState {
     bool sawDownInside = false;
     bool shown = false;
     bool done = false;
+    GradientTheme theme{};
+    int effBackdrop = 1;
     MacGlassSurface surface;
 
     GlassMenuState* Root() { return root ? root : this; }
@@ -287,28 +314,129 @@ struct GlassMenuState {
         ComPtr<ID2D1SolidColorBrush> brush;
         rt->CreateSolidColorBrush(D2DColor(0x0B0D13, 0.52f), &brush);
         if (brush) {
-            // Translucent dark Liquid Glass tint letting Win11 Acrylic blur shine through
-            rt->FillRectangle(D2D1::RectF(0.0f, 0.0f, dipW, dipH), brush.Get());
-
-            // Subtle top Liquid Glass specular gradient wash
-            D2D1_GRADIENT_STOP stops[2] = {
-                {0.0f, D2DColor(0xFFFFFF, 0.05f)},
-                {1.0f, D2DColor(0xFFFFFF, 0.0f)},
-            };
-            ComPtr<ID2D1GradientStopCollection> stopCol;
-            if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, &stopCol)) && stopCol) {
-                ComPtr<ID2D1LinearGradientBrush> sheen;
-                if (SUCCEEDED(rt->CreateLinearGradientBrush(
-                        D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f),
-                                                            D2D1::Point2F(0.0f, 44.0f)),
-                        stopCol.Get(), &sheen)) && sheen) {
-                    rt->FillRectangle(D2D1::RectF(0.0f, 0.0f, dipW, std::min(dipH, 44.0f)), sheen.Get());
+            const D2D1_RECT_F fullRc = D2D1::RectF(0.0f, 0.0f, dipW, dipH);
+            auto drawVerticalSheen = [&](float heightDip, float topAlpha, float midAlpha = -1.0f) {
+                const float h = std::min(dipH, heightDip);
+                if (h <= 0.5f) return;
+                ComPtr<ID2D1GradientStopCollection> sc;
+                HRESULT hr = E_FAIL;
+                if (midAlpha >= 0.0f) {
+                    D2D1_GRADIENT_STOP st[3] = {
+                        {0.0f, D2DColor(0xFFFFFF, topAlpha)},
+                        {0.40f, D2DColor(0xFFFFFF, midAlpha)},
+                        {1.0f, D2DColor(0xFFFFFF, 0.0f)},
+                    };
+                    hr = rt->CreateGradientStopCollection(st, 3, &sc);
+                } else {
+                    D2D1_GRADIENT_STOP st[2] = {
+                        {0.0f, D2DColor(0xFFFFFF, topAlpha)},
+                        {1.0f, D2DColor(0xFFFFFF, 0.0f)},
+                    };
+                    hr = rt->CreateGradientStopCollection(st, 2, &sc);
                 }
-            }
+                if (SUCCEEDED(hr) && sc) {
+                    ComPtr<ID2D1LinearGradientBrush> sheen;
+                    if (SUCCEEDED(rt->CreateLinearGradientBrush(
+                            D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f),
+                                                                D2D1::Point2F(0.0f, h)),
+                            sc.Get(), &sheen)) && sheen) {
+                        rt->FillRectangle(D2D1::RectF(0.0f, 0.0f, dipW, h), sheen.Get());
+                    }
+                }
+            };
+            auto drawBottomBounce = [&](float heightDip, float bottomAlpha) {
+                const float h = std::min(dipH, heightDip);
+                if (h <= 0.5f) return;
+                D2D1_GRADIENT_STOP st[2] = {
+                    {0.0f, D2DColor(0xD9E0FF, 0.0f)},
+                    {1.0f, D2DColor(0xD9E0FF, bottomAlpha)},
+                };
+                ComPtr<ID2D1GradientStopCollection> sc;
+                if (SUCCEEDED(rt->CreateGradientStopCollection(st, 2, &sc)) && sc) {
+                    ComPtr<ID2D1LinearGradientBrush> bnc;
+                    if (SUCCEEDED(rt->CreateLinearGradientBrush(
+                            D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, dipH - h),
+                                                                D2D1::Point2F(0.0f, dipH)),
+                            sc.Get(), &bnc)) && bnc) {
+                        rt->FillRectangle(D2D1::RectF(0.0f, dipH - h, dipW, dipH), bnc.Get());
+                    }
+                }
+            };
 
-            // Crisp 1 DIP top inner specular hairline
-            brush->SetColor(D2DColor(0xFFFFFF, 0.13f));
-            rt->FillRectangle(D2D1::RectF(0.0f, 0.0f, dipW, 1.0f), brush.Get());
+            if (effBackdrop == 0) {
+                // Opaque mode
+                if (theme.enabled) {
+                    FillThemeGradientBackdrop(rt, fullRc, fullRc, theme, 1.0f, false);
+                } else {
+                    brush->SetColor(D2DColor(0x16181F, 1.0f));
+                    rt->FillRectangle(fullRc, brush.Get());
+                }
+                brush->SetColor(D2DColor(0xFFFFFF, 0.09f));
+                rt->FillRectangle(D2D1::RectF(0.0f, 0.0f, dipW, 1.0f), brush.Get());
+            } else if (effBackdrop == 2) {
+                // HyperGlass: clear optical Acrylic with specular sheen, bottom bounce and crisp rim
+                const float a = std::clamp(0.14f + 0.36f * theme.hgTint, 0.14f, 0.50f);
+                brush->SetColor(D2DColor(0x0B0D13, a));
+                rt->FillRectangle(fullRc, brush.Get());
+                drawVerticalSheen(56.0f, 0.14f, 0.04f);
+                drawBottomBounce(24.0f, 0.06f);
+                brush->SetColor(D2DColor(0xFFFFFF, 0.24f));
+                rt->FillRectangle(D2D1::RectF(0.0f, 0.0f, dipW, 1.0f), brush.Get());
+                brush->SetColor(D2DColor(0xFFFFFF, 0.12f));
+                rt->DrawRectangle(D2D1::RectF(0.5f, 0.5f, dipW - 0.5f, dipH - 0.5f), brush.Get(), 1.0f);
+            } else if (effBackdrop == 3) {
+                // UltraGlass: multi-stop theme gradient modulated by ugTransparency + readability scrim
+                const float scrimScale = theme.UltraScrimScale();
+                const float gradAlpha = std::clamp((0.28f + 0.44f * theme.intensity) * scrimScale, 0.08f, 0.88f);
+                const int cnt = std::clamp(theme.colorCount, 1, 3);
+                D2D1_GRADIENT_STOP gst[3]{};
+                int stopCount = 2;
+                if (cnt == 1) {
+                    gst[0] = {0.0f, D2DColor(theme.colors[0], gradAlpha)};
+                    gst[1] = {1.0f, D2DColor(theme.colors[0], gradAlpha * 0.85f)};
+                } else if (cnt == 2) {
+                    gst[0] = {0.0f, D2DColor(theme.colors[0], gradAlpha)};
+                    gst[1] = {1.0f, D2DColor(theme.colors[1], gradAlpha)};
+                } else {
+                    stopCount = 3;
+                    gst[0] = {0.0f, D2DColor(theme.colors[0], gradAlpha)};
+                    gst[1] = {0.5f, D2DColor(theme.colors[1], gradAlpha)};
+                    gst[2] = {1.0f, D2DColor(theme.colors[2], gradAlpha)};
+                }
+                const float rad = theme.angleDeg * (kPiMenu / 180.0f);
+                const float dx = std::cos(rad);
+                const float dy = std::sin(rad);
+                const float cx = dipW * 0.5f;
+                const float cy = dipH * 0.5f;
+                const float halfSpan = std::fabs(dx) * cx + std::fabs(dy) * cy;
+                ComPtr<ID2D1GradientStopCollection> gsc;
+                if (SUCCEEDED(rt->CreateGradientStopCollection(gst, stopCount, &gsc)) && gsc) {
+                    ComPtr<ID2D1LinearGradientBrush> gb;
+                    if (SUCCEEDED(rt->CreateLinearGradientBrush(
+                            D2D1::LinearGradientBrushProperties(
+                                D2D1::Point2F(cx - dx * halfSpan, cy - dy * halfSpan),
+                                D2D1::Point2F(cx + dx * halfSpan, cy + dy * halfSpan)),
+                            gsc.Get(), &gb)) && gb) {
+                        rt->FillRectangle(fullRc, gb.Get());
+                    }
+                }
+                const float readAlpha = std::clamp(
+                    (0.18f + 0.34f * theme.ugTint) * (0.45f + 0.55f * scrimScale), 0.10f, 0.56f);
+                brush->SetColor(D2DColor(0x0B0D13, readAlpha));
+                rt->FillRectangle(fullRc, brush.Get());
+                drawVerticalSheen(52.0f, 0.12f);
+                drawBottomBounce(22.0f, 0.05f);
+                brush->SetColor(D2DColor(0xFFFFFF, 0.22f));
+                rt->FillRectangle(D2D1::RectF(0.0f, 0.0f, dipW, 1.0f), brush.Get());
+                brush->SetColor(D2DColor(0xFFFFFF, 0.12f));
+                rt->DrawRectangle(D2D1::RectF(0.5f, 0.5f, dipW - 0.5f, dipH - 0.5f), brush.Get(), 1.0f);
+            } else {
+                // Acrylic (default)
+                rt->FillRectangle(fullRc, brush.Get());
+                drawVerticalSheen(44.0f, 0.05f);
+                brush->SetColor(D2DColor(0xFFFFFF, 0.13f));
+                rt->FillRectangle(D2D1::RectF(0.0f, 0.0f, dipW, 1.0f), brush.Get());
+            }
 
             for (size_t i = 0; i < items->size(); i++) {
                 const auto& it = (*items)[i];
@@ -723,6 +851,8 @@ void GlassMenuState::OpenSubmenu(int idx, bool selectFirstChild) {
     auto sub = std::make_unique<GlassMenuState>();
     sub->root = Root();
     sub->parent = this;
+    sub->theme = theme;
+    sub->effBackdrop = effBackdrop;
     MeasureAndLayout(*sub, dpiScale, item.children);
 
     RECT parentRc{};
@@ -753,9 +883,7 @@ void GlassMenuState::OpenSubmenu(int idx, bool selectFirstChild) {
         hwnd, nullptr, hInst, sub.get());
     if (!subHwnd) return;
 
-    ApplyMacLiquidGlassBackdrop(subHwnd, MARGINS{-1, -1, -1, -1});
-    COLORREF rim = RGB(78, 84, 98);
-    DwmSetWindowAttribute(subHwnd, static_cast<DWMWINDOWATTRIBUTE>(34), &rim, sizeof(rim));
+    ApplyMenuWindowBackdrop(subHwnd, sub->theme, sub->effBackdrop);
     SetWindowPos(subHwnd, HWND_TOPMOST, x, y, sub->pxW, sub->pxH,
                  SWP_FRAMECHANGED | SWP_NOACTIVATE);
     ShowWindow(subHwnd, SW_SHOWNA);
@@ -792,6 +920,8 @@ int ShowMacGlassMenu(HWND owner, POINT screenPt, const std::vector<GlassMenuItem
 
     GlassMenuState state;
     state.root = &state;
+    state.theme = LoadGradientTheme();
+    state.effBackdrop = state.theme.EffectiveMenuBackdropMode();
     MeasureAndLayout(state, static_cast<float>(dx) / 96.0f, items);
 
     int x = screenPt.x;
@@ -815,9 +945,7 @@ int ShowMacGlassMenu(HWND owner, POINT screenPt, const std::vector<GlassMenuItem
         nullptr, nullptr, hInst, &state);
     if (!hwnd) return 0;
 
-    ApplyMacLiquidGlassBackdrop(hwnd, MARGINS{-1, -1, -1, -1});
-    COLORREF rim = RGB(78, 84, 98);
-    DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(34), &rim, sizeof(rim));
+    ApplyMenuWindowBackdrop(hwnd, state.theme, state.effBackdrop);
     SetWindowPos(hwnd, HWND_TOPMOST, x, y, state.pxW, state.pxH,
                  SWP_FRAMECHANGED | SWP_NOACTIVATE);
 

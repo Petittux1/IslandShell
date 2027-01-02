@@ -2806,9 +2806,9 @@ new_draw_dock = (
     f"                    name = (id == kPageDockIconThemeCycle){nl}"
     f"                               ? DockIconThemeLabel(std::clamp(WhShim_GetSettingInt(L\"dock.iconTheme\", 0), 0, 2)){nl}"
     f"                           : (id == kPageDockBackdropCycle){nl}"
-    f"                               ? (WhShim_GetSettingInt(L\"dock.backdropMode\", 0) == 1 ? L\"HyperGlass\" : L\"Liquid Glass\"){nl}"
+    f"                               ? (WhShim_GetSettingInt(L\"dock.backdropMode\", 0) == 2 ? L\"UltraGlass\" : (WhShim_GetSettingInt(L\"dock.backdropMode\", 0) == 1 ? L\"HyperGlass\" : L\"Liquid Glass\")){nl}"
     f"                           : (id == kPageAltTabBackdropCycle){nl}"
-    f"                               ? (WhShim_GetSettingInt(L\"alttab.backdropMode\", 0) == 1 ? L\"HyperGlass\" : L\"Acrylic\"){nl}"
+    f"                               ? (WhShim_GetSettingInt(L\"alttab.backdropMode\", 0) == 2 ? L\"UltraGlass\" : (WhShim_GetSettingInt(L\"alttab.backdropMode\", 0) == 1 ? L\"HyperGlass\" : L\"Acrylic\")){nl}"
     f"                           : (id == kPageAudioOutputCycle){nl}"
     f"                               ? AudioOutputLabel(std::clamp(WhShim_GetSettingInt(L\"audio.hwOutputTarget\", 0), 0, 3)){nl}"
     f"                           : (id == kPageAnimOpenCycle){nl}"
@@ -2943,12 +2943,12 @@ new_click_windhawk = (
     f"                WhShim_NotifyDockSettingsChanged();{nl}"
     f"                StartIslandAnimation();{nl}"
     f"            }} else if (hit.index == kPageDockBackdropCycle) {{{nl}"
-    f"                int cur = WhShim_GetSettingInt(L\"dock.backdropMode\", 0) == 1 ? 0 : 1;{nl}"
+    f"                int cur = (std::clamp(WhShim_GetSettingInt(L\"dock.backdropMode\", 0), 0, 2) + 1) % 3;{nl}"
     f"                WhShim_SetSettingInt(L\"dock.backdropMode\", cur);{nl}"
     f"                WhShim_NotifyDockSettingsChanged();{nl}"
     f"                StartIslandAnimation();{nl}"
     f"            }} else if (hit.index == kPageAltTabBackdropCycle) {{{nl}"
-    f"                int cur = WhShim_GetSettingInt(L\"alttab.backdropMode\", 0) == 1 ? 0 : 1;{nl}"
+    f"                int cur = (std::clamp(WhShim_GetSettingInt(L\"alttab.backdropMode\", 0), 0, 2) + 1) % 3;{nl}"
     f"                WhShim_SetSettingInt(L\"alttab.backdropMode\", cur);{nl}"
     f"                StartIslandAnimation();{nl}"
     f"            }} else if (hit.index == kPageAudioOutputCycle) {{{nl}"
@@ -9329,9 +9329,666 @@ text = replace_exact(
     "SortFolderItems_InPlaceSort"
 )
 
+# --- Island UltraGlass (native Composition, 0% extra CPU/GPU/VRAM) ---
+text = replace_exact(
+    text,
+    f"    bool islandLiquidGlass;{nl}",
+    f"    bool islandLiquidGlass;{nl}"
+    f"    bool islandUltraGlass;{nl}",
+    "IslandSettings_UltraGlass"
+)
+
+text = replace_exact(
+    text,
+    f"float ViceAmount() {{{nl}"
+    f"    return std::clamp(g_theme.vice, 0.0f, 1.0f);{nl}"
+    f"}}",
+    f"float ViceAmount() {{{nl}"
+    f"    if (g_settings.islandUltraGlass) return 0.0f;{nl}"
+    f"    return std::clamp(g_theme.vice, 0.0f, 1.0f);{nl}"
+    f"}}",
+    "ViceAmount_UltraGlassBypass"
+)
+
+text = replace_exact(
+    text,
+    f"    bool effectLight = false;{nl}"
+    f"    bool effectFailed = false;",
+    f"    bool effectLight = false;{nl}"
+    f"    bool effectUltra = false;{nl}"
+    f"    float effectSat = 0.0f;{nl}"
+    f"    bool effectFailed = false;",
+    "GlassComposition_UltraFields"
+)
+
+text = replace_exact(
+    text,
+    f"bool LiquidGlassOn() {{{nl}"
+    f"    return g_settings.islandLiquidGlass && !g_energySaver &&{nl}"
+    f"           g_transparencyEffects && !g_glassCompositionFailed;{nl}"
+    f"}}{nl}{nl}"
+    f"// The frosted glass on the panels and menus too (islandPanelFrosted, #7703):{nl}"
+    f"// with the frosted glass on and the Glass off, each panel's glass layer{nl}"
+    f"// shows Windows' plain blur in its shape (see GlassLayer::plain), under the{nl}"
+    f"// island's color like the frosted bar's. Not with the energy saver.{nl}"
+    f"constexpr float kPanelFrostedTint = 0.62f;{nl}"
+    f"bool PanelFrostedOn() {{{nl}"
+    f"    return g_settings.islandPanelFrosted &&{nl}"
+    f"           !g_settings.islandLiquidGlass && !g_energySaver &&{nl}"
+    f"           g_transparencyEffects && !g_glassCompositionFailed;{nl}"
+    f"}}",
+    f"macui::GradientTheme g_islandUgTheme{{}};{nl}"
+    f"uint32_t g_islandUgGen = 1;{nl}"
+    f"bool g_islandUgLoaded = false;{nl}{nl}"
+    f"const macui::GradientTheme& GetIslandUgTheme() {{{nl}"
+    f"    if (!g_islandUgLoaded) {{{nl}"
+    f"        g_islandUgTheme = macui::LoadGradientTheme();{nl}"
+    f"        g_islandUgLoaded = true;{nl}"
+    f"    }}{nl}"
+    f"    return g_islandUgTheme;{nl}"
+    f"}}{nl}{nl}"
+    f"void ReloadIslandUgTheme() {{{nl}"
+    f"    g_islandUgTheme = macui::LoadGradientTheme();{nl}"
+    f"    g_islandUgLoaded = true;{nl}"
+    f"    g_islandUgGen++;{nl}"
+    f"}}{nl}{nl}"
+    f"bool IslandUltraGlassOn() {{{nl}"
+    f"    return g_settings.islandUltraGlass && !g_energySaver &&{nl}"
+    f"           g_transparencyEffects && !g_glassCompositionFailed;{nl}"
+    f"}}{nl}{nl}"
+    f"bool LiquidGlassOn() {{{nl}"
+    f"    return (g_settings.islandLiquidGlass || g_settings.islandUltraGlass) &&{nl}"
+    f"           !g_energySaver && g_transparencyEffects &&{nl}"
+    f"           !g_glassCompositionFailed;{nl}"
+    f"}}{nl}{nl}"
+    f"// The frosted glass on the panels and menus too (islandPanelFrosted, #7703):{nl}"
+    f"// with the frosted glass on and the Glass off, each panel's glass layer{nl}"
+    f"// shows Windows' plain blur in its shape (see GlassLayer::plain), under the{nl}"
+    f"// island's color like the frosted bar's. Not with the energy saver.{nl}"
+    f"constexpr float kPanelFrostedTint = 0.62f;{nl}"
+    f"bool PanelFrostedOn() {{{nl}"
+    f"    return g_settings.islandPanelFrosted &&{nl}"
+    f"           !g_settings.islandLiquidGlass && !g_settings.islandUltraGlass &&{nl}"
+    f"           !g_energySaver && g_transparencyEffects &&{nl}"
+    f"           !g_glassCompositionFailed;{nl}"
+    f"}}",
+    "IslandUltraGlass_Helpers"
+)
+
+text = replace_exact(
+    text,
+    f"        winrt::Windows::UI::Composition::SpriteVisual backdrop{{nullptr}};{nl}"
+    f"        winrt::Windows::UI::Composition::SpriteVisual tint{{nullptr}};",
+    f"        winrt::Windows::UI::Composition::SpriteVisual backdrop{{nullptr}};{nl}"
+    f"        winrt::Windows::UI::Composition::SpriteVisual ugVisual{{nullptr}};{nl}"
+    f"        winrt::Windows::UI::Composition::CompositionLinearGradientBrush ugBrush{{nullptr}};{nl}"
+    f"        uint32_t ugGen = 0;{nl}"
+    f"        bool ugActive = false;{nl}"
+    f"        winrt::Windows::UI::Composition::SpriteVisual tint{{nullptr}};",
+    "GlassLayer_UgFields"
+)
+
+text = replace_exact(
+    text,
+    f"        for (size_t i = 0; i < shapes.size(); i++) {{{nl}"
+    f"            if (!m_blurred[i].hasShape ||{nl}"
+    f"                !SameGlassShape(shapes[i], m_blurred[i].made) ||{nl}"
+    f"                m_blurred[i].backdropBrush != backdrop) {{{nl}"
+    f"                sameAll = false;{nl}"
+    f"                break;{nl}"
+    f"            }}{nl}"
+    f"        }}",
+    f"        const bool wantUg = IslandUltraGlassOn() && !plain;{nl}"
+    f"        for (size_t i = 0; i < shapes.size(); i++) {{{nl}"
+    f"            if (!m_blurred[i].hasShape ||{nl}"
+    f"                !SameGlassShape(shapes[i], m_blurred[i].made) ||{nl}"
+    f"                m_blurred[i].backdropBrush != backdrop ||{nl}"
+    f"                m_blurred[i].ugActive != wantUg ||{nl}"
+    f"                (wantUg && m_blurred[i].ugGen != g_islandUgGen)) {{{nl}"
+    f"                sameAll = false;{nl}"
+    f"                break;{nl}"
+    f"            }}{nl}"
+    f"        }}",
+    "GlassLayer_ShowBlurred_UgCheck"
+)
+
+text = replace_exact(
+    text,
+    f"    const float blur = kGlassBlurMost * g_settings.islandGlassBlur / 100.0f;{nl}"
+    f"    const bool translucent = g_settings.islandGlassTranslucent;{nl}"
+    f"    const bool light = g_settings.islandGlassLight;{nl}"
+    f"    // (The plain frosted glass: Windows' blur as it is.){nl}"
+    f"    if (plain) {{{nl}"
+    f"        return parts.backdrop;{nl}"
+    f"    }}{nl}"
+    f"    if ((blur <= 0 && !translucent && !light) || parts.effectFailed) {{{nl}"
+    f"        return parts.backdrop;{nl}"
+    f"    }}{nl}"
+    f"    try {{{nl}"
+    f"        if (!parts.effect || parts.effectTranslucent != translucent ||{nl}"
+    f"            parts.effectLight != light) {{{nl}"
+    f"            // Blurred further (its amount changes on the brush), then, when{nl}"
+    f"            // translucent or with the light, livelier: a saturation's matrix{nl}"
+    f"            // (Rec. 709 luma).{nl}"
+    f"            auto blurred = winrt::make_self<GlassEffect>();{nl}"
+    f"            blurred->Name(L\"Blur\");{nl}"
+    f"            blurred->input ={nl}"
+    f"                Composition::CompositionEffectSourceParameter(L\"backdrop\");{nl}"
+    f"            winrt::Windows::Graphics::Effects::IGraphicsEffect top ={nl}"
+    f"                blurred{nl}"
+    f"                    .as<winrt::Windows::Graphics::Effects::IGraphicsEffect>();{nl}"
+    f"            if (translucent || light) {{{nl}"
+    f"                auto lively = winrt::make_self<GlassEffect>();{nl}"
+    f"                lively->Name(L\"Lively\");{nl}"
+    f"                lively->blurs = false;{nl}"
+    f"                const float s = translucent ? kGlassTranslucentSaturation{nl}"
+    f"                                            : kGlassLightSaturation;{nl}"
+    f"                const float gain = translucent ? 1.0f : kGlassLightGain;{nl}"
+    f"                const float luma[3] = {{0.2126f * (1 - s), 0.7152f * (1 - s),{nl}"
+    f"                                       0.0722f * (1 - s)}};{nl}"
+    f"                for (int row = 0; row < 3; row++) {{{nl}"
+    f"                    for (int column = 0; column < 3; column++) {{{nl}"
+    f"                        lively->matrix[row * 4 + column] ={nl}"
+    f"                            (luma[row] + (row == column ? s : 0)) * gain;{nl}"
+    f"                    }}{nl}"
+    f"                }}{nl}"
+    f"                if (!translucent) {{{nl}"
+    f"                    for (int column = 0; column < 3; column++) {{{nl}"
+    f"                        lively->matrix[16 + column] = kGlassLightBias;{nl}"
+    f"                    }}{nl}"
+    f"                }}{nl}"
+    f"                lively->input = blurred.as<{nl}"
+    f"                    winrt::Windows::Graphics::Effects::IGraphicsEffectSource>();{nl}"
+    f"                top = lively.as<{nl}"
+    f"                    winrt::Windows::Graphics::Effects::IGraphicsEffect>();{nl}"
+    f"            }}{nl}"
+    f"            const auto factory = parts.compositor.CreateEffectFactory({nl}"
+    f"                top, winrt::single_threaded_vector<winrt::hstring>({nl}"
+    f"                         {{L\"Blur.BlurAmount\"}}));{nl}"
+    f"            parts.effect = factory.CreateBrush();{nl}"
+    f"            parts.effect.SetSourceParameter(L\"backdrop\", parts.backdrop);{nl}"
+    f"            parts.effectTranslucent = translucent;{nl}"
+    f"            parts.effectLight = light;{nl}"
+    f"            parts.effectBlur = -1;{nl}"
+    f"        }}",
+    f"    const bool ultra = IslandUltraGlassOn() && !plain;{nl}"
+    f"    const bool translucent = !ultra && g_settings.islandGlassTranslucent;{nl}"
+    f"    const bool light = g_settings.islandGlassLight;{nl}"
+    f"    const float blur = ultra{nl}"
+    f"        ? (kGlassBlurMost * std::clamp(GetIslandUgTheme().ugFrost, 0.0f, 1.0f)){nl}"
+    f"        : (kGlassBlurMost * g_settings.islandGlassBlur / 100.0f);{nl}"
+    f"    const float ugSat = ultra{nl}"
+    f"        ? std::clamp(GetIslandUgTheme().ugSaturation * 1.10f, 0.5f, 1.8f){nl}"
+    f"        : 0.0f;{nl}"
+    f"    // (The plain frosted glass: Windows' blur as it is.){nl}"
+    f"    if (plain) {{{nl}"
+    f"        return parts.backdrop;{nl}"
+    f"    }}{nl}"
+    f"    if ((!ultra && blur <= 0 && !translucent && !light) || parts.effectFailed) {{{nl}"
+    f"        return parts.backdrop;{nl}"
+    f"    }}{nl}"
+    f"    try {{{nl}"
+    f"        if (!parts.effect || parts.effectUltra != ultra ||{nl}"
+    f"            parts.effectTranslucent != translucent ||{nl}"
+    f"            parts.effectLight != light ||{nl}"
+    f"            (ultra && std::fabs(parts.effectSat - ugSat) > 0.01f)) {{{nl}"
+    f"            // Blurred further (its amount changes on the brush), then, when{nl}"
+    f"            // ultra, translucent or with the light, livelier: a saturation's matrix{nl}"
+    f"            // (Rec. 709 luma).{nl}"
+    f"            auto blurred = winrt::make_self<GlassEffect>();{nl}"
+    f"            blurred->Name(L\"Blur\");{nl}"
+    f"            blurred->input ={nl}"
+    f"                Composition::CompositionEffectSourceParameter(L\"backdrop\");{nl}"
+    f"            winrt::Windows::Graphics::Effects::IGraphicsEffect top ={nl}"
+    f"                blurred{nl}"
+    f"                    .as<winrt::Windows::Graphics::Effects::IGraphicsEffect>();{nl}"
+    f"            if (ultra || translucent || light) {{{nl}"
+    f"                auto lively = winrt::make_self<GlassEffect>();{nl}"
+    f"                lively->Name(L\"Lively\");{nl}"
+    f"                lively->blurs = false;{nl}"
+    f"                const float s = ultra ? ugSat{nl}"
+    f"                                      : (translucent ? kGlassTranslucentSaturation{nl}"
+    f"                                                     : kGlassLightSaturation);{nl}"
+    f"                const float gain = (ultra ? (light ? kGlassLightGain : 1.0f){nl}"
+    f"                                          : (translucent ? 1.0f : kGlassLightGain));{nl}"
+    f"                const float luma[3] = {{0.2126f * (1 - s), 0.7152f * (1 - s),{nl}"
+    f"                                       0.0722f * (1 - s)}};{nl}"
+    f"                for (int row = 0; row < 3; row++) {{{nl}"
+    f"                    for (int column = 0; column < 3; column++) {{{nl}"
+    f"                        lively->matrix[row * 4 + column] ={nl}"
+    f"                            (luma[row] + (row == column ? s : 0)) * gain;{nl}"
+    f"                    }}{nl}"
+    f"                }}{nl}"
+    f"                if (light && !translucent) {{{nl}"
+    f"                    for (int column = 0; column < 3; column++) {{{nl}"
+    f"                        lively->matrix[16 + column] = kGlassLightBias;{nl}"
+    f"                    }}{nl}"
+    f"                }}{nl}"
+    f"                lively->input = blurred.as<{nl}"
+    f"                    winrt::Windows::Graphics::Effects::IGraphicsEffectSource>();{nl}"
+    f"                top = lively.as<{nl}"
+    f"                    winrt::Windows::Graphics::Effects::IGraphicsEffect>();{nl}"
+    f"            }}{nl}"
+    f"            const auto factory = parts.compositor.CreateEffectFactory({nl}"
+    f"                top, winrt::single_threaded_vector<winrt::hstring>({nl}"
+    f"                         {{L\"Blur.BlurAmount\"}}));{nl}"
+    f"            parts.effect = factory.CreateBrush();{nl}"
+    f"            parts.effect.SetSourceParameter(L\"backdrop\", parts.backdrop);{nl}"
+    f"            parts.effectUltra = ultra;{nl}"
+    f"            parts.effectSat = ugSat;{nl}"
+    f"            parts.effectTranslucent = translucent;{nl}"
+    f"            parts.effectLight = light;{nl}"
+    f"            parts.effectBlur = -1;{nl}"
+    f"        }}",
+    "GlassLayer_Backdrop_UltraGlass"
+)
+
+text = replace_exact(
+    text,
+    f"        v.backdrop = compositor.CreateSpriteVisual();{nl}"
+    f"        v.tintBrush = compositor.CreateColorBrush();",
+    f"        v.backdrop = compositor.CreateSpriteVisual();{nl}"
+    f"        v.ugBrush = compositor.CreateLinearGradientBrush();{nl}"
+    f"        v.ugBrush.MappingMode(Composition::CompositionMappingMode::Absolute);{nl}"
+    f"        v.ugVisual = compositor.CreateSpriteVisual();{nl}"
+    f"        v.ugVisual.Brush(v.ugBrush);{nl}"
+    f"        v.ugVisual.Opacity(0.0f);{nl}"
+    f"        v.tintBrush = compositor.CreateColorBrush();",
+    "GlassLayer_CreateUgVisual"
+)
+
+text = replace_exact(
+    text,
+    f"        v.bodyContainer.Children().InsertAtTop(v.backdrop);{nl}"
+    f"        v.bodyContainer.Children().InsertAtTop(v.tint);",
+    f"        v.bodyContainer.Children().InsertAtTop(v.backdrop);{nl}"
+    f"        v.bodyContainer.Children().InsertAtTop(v.ugVisual);{nl}"
+    f"        v.bodyContainer.Children().InsertAtTop(v.tint);",
+    "GlassLayer_InsertUgVisual"
+)
+
+text = replace_exact(
+    text,
+    f"    for (const Composition::SpriteVisual& sprite :{nl}"
+    f"         {{v.backdrop, v.tint, v.sheen}}) {{{nl}"
+    f"        sprite.Size(whole);{nl}"
+    f"    }}{nl}"
+    f"    v.rim.Size(whole);{nl}"
+    f"    if (m_light) {{{nl}"
+    f"        v.bounce.Size(whole);{nl}"
+    f"        v.band.Size(whole);{nl}"
+    f"    }}{nl}"
+    f"    v.container.Opacity(std::clamp(shape.opacity, 0.0f, 1.0f));{nl}"
+    f"    v.rim.Opacity(EdgeAmount());{nl}"
+    f"    if (const Composition::CompositionBrush backdrop = Backdrop(parts);{nl}"
+    f"        backdrop != v.backdropBrush) {{{nl}"
+    f"        v.backdrop.Brush(backdrop);{nl}"
+    f"        v.backdropBrush = backdrop;{nl}"
+    f"    }}{nl}"
+    f"    v.tintBrush.Color(color(shape.tint));{nl}"
+    f"    if (v.hasShape && SameGlassShape(shape, v.made)) {{{nl}"
+    f"        return;{nl}"
+    f"    }}",
+    f"    for (const Composition::SpriteVisual& sprite :{nl}"
+    f"         {{v.backdrop, v.ugVisual, v.tint, v.sheen}}) {{{nl}"
+    f"        sprite.Size(whole);{nl}"
+    f"    }}{nl}"
+    f"    v.rim.Size(whole);{nl}"
+    f"    if (m_light) {{{nl}"
+    f"        v.bounce.Size(whole);{nl}"
+    f"        v.band.Size(whole);{nl}"
+    f"    }}{nl}"
+    f"    v.container.Opacity(std::clamp(shape.opacity, 0.0f, 1.0f));{nl}"
+    f"    v.rim.Opacity(EdgeAmount());{nl}"
+    f"    if (const Composition::CompositionBrush backdrop = Backdrop(parts);{nl}"
+    f"        backdrop != v.backdropBrush) {{{nl}"
+    f"        v.backdrop.Brush(backdrop);{nl}"
+    f"        v.backdropBrush = backdrop;{nl}"
+    f"    }}{nl}"
+    f"    const bool ugOn = IslandUltraGlassOn() && !plain;{nl}"
+    f"    const bool sameGeom = v.hasShape && SameGlassShape(shape, v.made);{nl}"
+    f"    if (ugOn) {{{nl}"
+    f"        const auto& ug = GetIslandUgTheme();{nl}"
+    f"        const bool ugUpdated = !v.ugActive || v.ugGen != g_islandUgGen;{nl}"
+    f"        if (ugUpdated) {{{nl}"
+    f"            v.ugBrush.ColorStops().Clear();{nl}"
+    f"            const uint8_t ga = (uint8_t)std::lround(std::clamp((0.30f + 0.50f * ug.intensity) * ug.UltraScrimScale(), 0.05f, 0.90f) * 255.0f);{nl}"
+    f"            auto pushStop = [&](float off, uint32_t rgb) {{{nl}"
+    f"                v.ugBrush.ColorStops().Append(compositor.CreateColorGradientStop({nl}"
+    f"                    off, winrt::Windows::UI::Color{{ga, (uint8_t)((rgb >> 16) & 0xFF), (uint8_t)((rgb >> 8) & 0xFF), (uint8_t)(rgb & 0xFF)}}));{nl}"
+    f"            }};{nl}"
+    f"            const int cnt = std::clamp(ug.colorCount, 1, 3);{nl}"
+    f"            if (cnt == 1) {{{nl}"
+    f"                pushStop(0.0f, ug.colors[0]);{nl}"
+    f"                pushStop(1.0f, ug.colors[0]);{nl}"
+    f"            }} else if (cnt == 2) {{{nl}"
+    f"                pushStop(0.0f, ug.colors[0]);{nl}"
+    f"                pushStop(1.0f, ug.colors[1]);{nl}"
+    f"            }} else {{{nl}"
+    f"                pushStop(0.0f, ug.colors[0]);{nl}"
+    f"                pushStop(0.5f, ug.colors[1]);{nl}"
+    f"                pushStop(1.0f, ug.colors[2]);{nl}"
+    f"            }}{nl}"
+    f"            v.ugGen = g_islandUgGen;{nl}"
+    f"        }}{nl}"
+    f"        if (ugUpdated || !sameGeom) {{{nl}"
+    f"            const float cx = (shape.rect.left + shape.rect.right) * 0.5f;{nl}"
+    f"            const float cy = (shape.rect.top + shape.rect.bottom) * 0.5f;{nl}"
+    f"            const float hw = std::max(1.0f, (shape.rect.right - shape.rect.left) * 0.5f);{nl}"
+    f"            const float hh = std::max(1.0f, (shape.rect.bottom - shape.rect.top) * 0.5f);{nl}"
+    f"            const float rad = ug.angleDeg * (3.14159265358979323846f / 180.0f);{nl}"
+    f"            const float dx = std::cos(rad);{nl}"
+    f"            const float dy = std::sin(rad);{nl}"
+    f"            const float span = std::fabs(dx) * hw + std::fabs(dy) * hh;{nl}"
+    f"            v.ugBrush.StartPoint({{cx - dx * span, cy - dy * span}});{nl}"
+    f"            v.ugBrush.EndPoint({{cx + dx * span, cy + dy * span}});{nl}"
+    f"        }}{nl}"
+    f"        v.ugVisual.Opacity(1.0f);{nl}"
+    f"        v.ugActive = true;{nl}"
+    f"        const uint8_t sa = (uint8_t)std::lround(std::clamp((0.14f + 0.38f * ug.ugTint) * (0.40f + 0.60f * ug.UltraScrimScale()), 0.08f, 0.62f) * 255.0f);{nl}"
+    f"        v.tintBrush.Color(winrt::Windows::UI::Color{{sa, 0x0B, 0x0D, 0x13}});{nl}"
+    f"    }} else {{{nl}"
+    f"        if (v.ugActive) {{{nl}"
+    f"            v.ugVisual.Opacity(0.0f);{nl}"
+    f"            v.ugActive = false;{nl}"
+    f"        }}{nl}"
+    f"        v.tintBrush.Color(color(shape.tint));{nl}"
+    f"    }}{nl}"
+    f"    if (sameGeom) {{{nl}"
+    f"        return;{nl}"
+    f"    }}",
+    "GlassLayer_UpdateBlurredShape_UltraGlass"
+)
+
+text = replace_exact(
+    text,
+    f"    // Its title bar (and Mica) dark or light like the island's colors.{nl}"
+    f"    const D2D1_COLOR_F back = Bg(1);{nl}"
+    f"    const int dark = back.r * 0.3f + back.g * 0.59f + back.b * 0.11f < 0.5f;{nl}"
+    f"    if (dark != m_windowDark) {{{nl}"
+    f"        m_windowDark = dark;{nl}"
+    f"        const BOOL on = dark;{nl}"
+    f"        DwmSetWindowAttribute(m_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &on,{nl}"
+    f"                              sizeof(on));{nl}"
+    f"    }}{nl}"
+    f"    winrt::com_ptr<ID2D1SolidColorBrush> brush;{nl}"
+    f"    brush.copy_from(KeptBrush(m_windowBrush, target, Bg(m_mica ? 0.55f : 1)));{nl}"
+    f"    if (brush) {{{nl}"
+    f"        target->FillRectangle({nl}"
+    f"            {{0, 0, (float)client.right, (float)client.bottom}}, brush.get());",
+    f"    // Its title bar (and Mica) dark or light like the island's colors.{nl}"
+    f"    const bool ugWindow = IslandUltraGlassOn();{nl}"
+    f"    const D2D1_COLOR_F back = Bg(1);{nl}"
+    f"    const int dark = ugWindow ? 1 : (back.r * 0.3f + back.g * 0.59f + back.b * 0.11f < 0.5f);{nl}"
+    f"    if (dark != m_windowDark) {{{nl}"
+    f"        m_windowDark = dark;{nl}"
+    f"        const BOOL on = dark;{nl}"
+    f"        DwmSetWindowAttribute(m_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &on,{nl}"
+    f"                              sizeof(on));{nl}"
+    f"    }}{nl}"
+    f"    winrt::com_ptr<ID2D1SolidColorBrush> brush;{nl}"
+    f"    brush.copy_from(KeptBrush(m_windowBrush, target, Bg(m_mica ? 0.55f : 1)));{nl}"
+    f"    if (brush) {{{nl}"
+    f"        if (ugWindow) {{{nl}"
+    f"            const D2D1_RECT_F fullRc{{0, 0, (float)client.right, (float)client.bottom}};{nl}"
+    f"            macui::FillThemeGradientBackdrop(target, fullRc, fullRc, GetIslandUgTheme(), 1.0f, m_mica);{nl}"
+    f"        }} else {{{nl}"
+    f"            target->FillRectangle({nl}"
+    f"                {{0, 0, (float)client.right, (float)client.bottom}}, brush.get());{nl}"
+    f"        }}",
+    "Panel_RenderWindowed_UltraGlass"
+)
+
+text = replace_exact(
+    text,
+    f"    // Faísca's place on the hidden island (islandPetLineShift,{nl}"
+    f"    // kSliderPetLineShift).{nl}"
+    f"    PetLineShift,{nl}"
+    f"}};",
+    f"    // Faísca's place on the hidden island (islandPetLineShift,{nl}"
+    f"    // kSliderPetLineShift).{nl}"
+    f"    PetLineShift,{nl}"
+    f"    // UltraGlass synced with global theme_gradient.ini.{nl}"
+    f"    UltraGlass,{nl}"
+    f"}};",
+    "IslandPref_UltraGlass"
+)
+
+text = replace_exact(
+    text,
+    f"    {{IslandPref::PetLineShift, L\"islandPetLineShift\", 0xE74B,{nl}"
+    f"     L\"Her height on the hidden island\", L\"Altura dela na ilha escondida\"}},{nl}"
+    f"}};",
+    f"    {{IslandPref::PetLineShift, L\"islandPetLineShift\", 0xE74B,{nl}"
+    f"     L\"Her height on the hidden island\", L\"Altura dela na ilha escondida\"}},{nl}"
+    f"    {{IslandPref::UltraGlass, L\"islandUltraGlass\", 0xE790,{nl}"
+    f"     L\"UltraGlass (uses global theme gradient, frost, tint & transparency)\",{nl}"
+    f"     L\"UltraGlass (usa gradiente, desfoque, cor e transparência globais)\"}},{nl}"
+    f"}};",
+    "kIslandPrefs_UltraGlass"
+)
+
+text = replace_exact(
+    text,
+    f"    {{IslandPref::PetLineShift, &IslandSettings::islandPetLineShift,{nl}"
+    f"     kPetLineShiftDefault, kPetLineShiftMax, kPetLineShiftMin}},{nl}"
+    f"}};",
+    f"    {{IslandPref::PetLineShift, &IslandSettings::islandPetLineShift,{nl}"
+    f"     kPetLineShiftDefault, kPetLineShiftMax, kPetLineShiftMin}},{nl}"
+    f"    {{IslandPref::UltraGlass, &IslandSettings::islandUltraGlass, 0}},{nl}"
+    f"}};",
+    "kPrefFields_UltraGlass"
+)
+
+text = replace_exact(
+    text,
+    f"            {{(int)SettingKind::Pref, (int)IslandPref::LiquidGlass,{nl}"
+    f"             kSectionGlass}},",
+    f"            {{(int)SettingKind::Pref, (int)IslandPref::LiquidGlass,{nl}"
+    f"             kSectionGlass}},{nl}"
+    f"            {{(int)SettingKind::Pref, (int)IslandPref::UltraGlass,{nl}"
+    f"             kSectionGlass}},",
+    "kSectionGlass_UltraGlass"
+)
+
+text = replace_exact(
+    text,
+    f"                {{IslandPref::LiquidGlass,{nl}"
+    f"                 L\"Blurred glass with a bright edge\",{nl}"
+    f"                 L\"Vidro desfocado com borda de luz\"}},",
+    f"                {{IslandPref::LiquidGlass,{nl}"
+    f"                 L\"Blurred glass with a bright edge\",{nl}"
+    f"                 L\"Vidro desfocado com borda de luz\"}},{nl}"
+    f"                {{IslandPref::UltraGlass,{nl}"
+    f"                 L\"UltraGlass\",{nl}"
+    f"                 L\"UltraGlass\"}},",
+    "kShortNames_UltraGlass"
+)
+
+text = replace_exact(
+    text,
+    f"        {{SettingKind::Pref, (int)IslandPref::LiquidGlass,{nl}"
+    f"         L\"See-through blurred pill with a bright edge, needs Windows \"{nl}"
+    f"         L\"transparency\",{nl}"
+    f"         L\"Pílula transparente e desfocada com borda de luz, precisa da \"{nl}"
+    f"         L\"transparência do Windows\"}},",
+    f"        {{SettingKind::Pref, (int)IslandPref::LiquidGlass,{nl}"
+    f"         L\"See-through blurred pill with a bright edge, needs Windows \"{nl}"
+    f"         L\"transparency\",{nl}"
+    f"         L\"Pílula transparente e desfocada com borda de luz, precisa da \"{nl}"
+    f"         L\"transparência do Windows\"}},{nl}"
+    f"        {{SettingKind::Pref, (int)IslandPref::UltraGlass,{nl}"
+    f"         L\"Synced UltraGlass gradient & optics on the island and panels \"{nl}"
+    f"         L\"(overrides blur, tint & frosted)\",{nl}"
+    f"         L\"UltraGlass sincronizado na ilha e painéis \"{nl}"
+    f"         L\"(substitui desfoque, cor e fosco)\"}},",
+    "kSettingTips_UltraGlass"
+)
+
+text = replace_exact(
+    text,
+    f"        {{SettingKind::Pref, (int)IslandPref::LiquidGlass,{nl}"
+    f"         L\"Needs Windows' transparency effects on\",{nl}"
+    f"         L\"Precisa da transparência do Windows ligada\"}},",
+    f"        {{SettingKind::Pref, (int)IslandPref::LiquidGlass,{nl}"
+    f"         L\"Needs Windows' transparency effects on\",{nl}"
+    f"         L\"Precisa da transparência do Windows ligada\"}},{nl}"
+    f"        {{SettingKind::Pref, (int)IslandPref::UltraGlass,{nl}"
+    f"         L\"Global UltraGlass theme; overrides blur & frosted\",{nl}"
+    f"         L\"Tema UltraGlass global; substitui desfoque e fosco\"}},",
+    "kSettingNotes_UltraGlass"
+)
+
+# Conflict-free disabling rules (non-destructive!)
+text = replace_exact(
+    text,
+    f"        case kChoiceNotchGlass:{nl}"
+    f"            // (The strip is kept only while the notches don't hide as{nl}"
+    f"            // their line.){nl}"
+    f"            return g_settings.islandBar || !g_settings.islandReserve ||{nl}"
+    f"                   NotchCountWanted() == 0 || g_settings.islandAutoHide ||{nl}"
+    f"                   !g_transparencyEffects || g_settings.islandLiquidGlass;",
+    f"        case kChoiceNotchGlass:{nl}"
+    f"            // (The strip is kept only while the notches don't hide as{nl}"
+    f"            // their line.){nl}"
+    f"            return g_settings.islandBar || !g_settings.islandReserve ||{nl}"
+    f"                   NotchCountWanted() == 0 || g_settings.islandAutoHide ||{nl}"
+    f"                   !g_transparencyEffects || g_settings.islandLiquidGlass ||{nl}"
+    f"                   g_settings.islandUltraGlass;",
+    "ChoiceDisabled_NotchGlass_Ug"
+)
+
+text = replace_exact(
+    text,
+    f"               (slider == 16 && !g_settings.islandLiquidGlass) ||",
+    f"               (slider == 16 && (!g_settings.islandLiquidGlass || g_settings.islandUltraGlass)) ||",
+    "SliderDisabled_16_Ug"
+)
+
+text = replace_exact(
+    text,
+    f"               (need >= 0 && !GetIslandPref((IslandPref)need)) ||",
+    f"               (need >= 0 && !GetIslandPref((IslandPref)need) &&{nl}"
+    f"                !(pref == IslandPref::GlassLight && g_settings.islandUltraGlass)) ||{nl}"
+    f"               (pref == IslandPref::GlassTranslucent && g_settings.islandUltraGlass) ||",
+    "PrefDisabled_Need_Ug"
+)
+
+text = replace_exact(
+    text,
+    f"               (pref == IslandPref::Frosted &&{nl}"
+    f"                (!g_transparencyEffects || g_settings.islandLiquidGlass)) ||{nl}"
+    f"               (pref == IslandPref::PanelFrosted &&{nl}"
+    f"                (!g_transparencyEffects || g_settings.islandLiquidGlass)) ||",
+    f"               (pref == IslandPref::Frosted &&{nl}"
+    f"                (!g_transparencyEffects || g_settings.islandLiquidGlass || g_settings.islandUltraGlass)) ||{nl}"
+    f"               (pref == IslandPref::PanelFrosted &&{nl}"
+    f"                (!g_transparencyEffects || g_settings.islandLiquidGlass || g_settings.islandUltraGlass)) ||",
+    "PrefDisabled_Frosted_Ug"
+)
+
+text = replace_exact(
+    text,
+    f"        case IslandPref::PanelFrosted:{nl}"
+    f"            return g_settings.islandLiquidGlass{nl}"
+    f"                       ? Tr(L\"The Glass blurs them already\",{nl}"
+    f"                            L\"O Vidro já os desfoca\")",
+    f"        case IslandPref::PanelFrosted:{nl}"
+    f"            return (g_settings.islandLiquidGlass || g_settings.islandUltraGlass){nl}"
+    f"                       ? Tr(L\"The Glass blurs them already\",{nl}"
+    f"                            L\"O Vidro já os desfoca\")",
+    "DisabledReason_PanelFrosted_Ug"
+)
+
+text = replace_exact(
+    text,
+    f"bool Island::BarClearOption() const {{{nl}"
+    f"    return m_bar && g_settings.islandBarClear && !g_settings.islandLiquidGlass;{nl}"
+    f"}}",
+    f"bool Island::BarClearOption() const {{{nl}"
+    f"    return m_bar && g_settings.islandBarClear && !g_settings.islandLiquidGlass && !g_settings.islandUltraGlass;{nl}"
+    f"}}",
+    "BarClearOption_Ug"
+)
+
+text = replace_exact(
+    text,
+    f"    const bool wanted = (m_notch < 0 ? g_settings.islandFrosted : notchGlass) &&{nl}"
+    f"                        !g_settings.islandLiquidGlass &&{nl}"
+    f"                        g_transparencyEffects && !m_away;",
+    f"    const bool wanted = (m_notch < 0 ? g_settings.islandFrosted : notchGlass) &&{nl}"
+    f"                        !g_settings.islandLiquidGlass && !g_settings.islandUltraGlass &&{nl}"
+    f"                        g_transparencyEffects && !m_away;",
+    "UpdateGlass_Ug"
+)
+
+text = replace_exact(
+    text,
+    f"    for (UINT message :{nl}"
+    f"         {{(UINT)WM_COPYDATA, WM_APP_PROGRESS, WM_APP_APPBAR, taskbarCreated}}) {{{nl}"
+    f"        if (message) {{{nl}"
+    f"            ChangeWindowMessageFilterEx(hwnd, message, MSGFLT_ALLOW, nullptr);{nl}"
+    f"        }}{nl}"
+    f"    }}",
+    f"    const UINT gradChanged = macui::GetGradientThemeChangedMessage();{nl}"
+    f"    for (UINT message :{nl}"
+    f"         {{(UINT)WM_COPYDATA, WM_APP_PROGRESS, WM_APP_APPBAR, taskbarCreated, gradChanged}}) {{{nl}"
+    f"        if (message) {{{nl}"
+    f"            ChangeWindowMessageFilterEx(hwnd, message, MSGFLT_ALLOW, nullptr);{nl}"
+    f"        }}{nl}"
+    f"    }}",
+    "AllowExplorerMessages_GradChanged"
+)
+
+text = replace_exact(
+    text,
+    f"    if (msg == WM_APP_SHORTCUT && wParam == 3) {{",
+    f"    if (msg == macui::GetGradientThemeChangedMessage()) {{{nl}"
+    f"        ReloadIslandUgTheme();{nl}"
+    f"        if (IslandUltraGlassOn()) {{{nl}"
+    f"            ForEachIsland(&Island::RenewGlass);{nl}"
+    f"        }}{nl}"
+    f"        return 0;{nl}"
+    f"    }}{nl}"
+    f"    if (msg == WM_APP_SHORTCUT && wParam == 3) {{",
+    "Island_HandleMessage_GradChanged"
+)
+
+text = replace_exact(
+    text,
+    f"bool FrostedNeedsOnlyTransparency() {{{nl}"
+    f"    return !g_transparencyEffects && !g_settings.islandLiquidGlass &&",
+    f"bool FrostedNeedsOnlyTransparency() {{{nl}"
+    f"    return !g_transparencyEffects && !g_settings.islandLiquidGlass && !g_settings.islandUltraGlass &&",
+    "FrostedNeedsOnlyTransparency_Ug"
+)
+
+text = replace_exact(
+    text,
+    f"        case kChoiceBarInnerCorners:{nl}"
+    f"            return !g_settings.islandBar || LiquidGlassOn() ||{nl}"
+    f"                   (g_settings.islandBarClear &&{nl}"
+    f"                    !g_settings.islandLiquidGlass &&",
+    f"        case kChoiceBarInnerCorners:{nl}"
+    f"            return !g_settings.islandBar || LiquidGlassOn() ||{nl}"
+    f"                   (g_settings.islandBarClear &&{nl}"
+    f"                    !g_settings.islandLiquidGlass && !g_settings.islandUltraGlass &&",
+    "ChoiceDisabled_BarInnerCorners_Ug"
+)
+
+text = replace_exact(
+    text,
+    f"                       : g_settings.islandLiquidGlass{nl}"
+    f"                           ? offWhile(IslandPref::LiquidGlass)",
+    f"                       : (g_settings.islandLiquidGlass || g_settings.islandUltraGlass){nl}"
+    f"                           ? offWhile(g_settings.islandUltraGlass ? IslandPref::UltraGlass : IslandPref::LiquidGlass)",
+    "DisabledReason_NotchGlass_Ug"
+)
+
 assert text.count('L"Mac Island & Dock " WH_MOD_VERSION') == 3, "version strings"
 text = text.replace('L"Mac Island & Dock " WH_MOD_VERSION', 'L"Mac Island & Dock " ISLANDSHELL_VERSION')
 text = (
+    '#include "mac_gradient_theme.h"' + nl +
     '#include "builtin_presets.h"' + nl +
     '#include "config_share.h"' + nl +
     '#include "island_notify_bubble.h"' + nl +

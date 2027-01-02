@@ -221,7 +221,7 @@ void FinderPreviewWing::SyncHyperGlass(bool forceParams) {
                     hyperglass::ApplyUltraGlassTuning(hp, m_theme);
                 }
                 hp.freezeUnfocused = m_theme.hgFreezeUnfocused;
-                hp.cornerRadiusPx = 11.0f * m_dpiScale;
+                hp.cornerRadiusPx = 8.0f * m_dpiScale;
                 m_hyperGlass.SetParams(hp);
             }
             const bool visible = IsWindowVisible(m_hwnd) && m_animState != AnimState::Hidden;

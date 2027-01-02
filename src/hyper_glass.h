@@ -29,7 +29,7 @@ struct HyperGlassParams {
     float tint = 0.35f;            // 0.0 .. 1.0 (dark/accent tint mix)
     float saturation = 1.18f;      // 0.5 .. 1.8 (color saturation boost)
     uint32_t tintRgb = 0x10131A;   // base tint RGB
-    float cornerRadiusPx = 12.0f;  // outer rounded-rect corner radius in px
+    float cornerRadiusPx = 8.0f;   // outer rounded-rect corner radius in px (matches Win11 DWMWCP_ROUND 8 DIP)
     bool freezeUnfocused = true;
     bool tintOnly = false;         // legacy compatibility flag (unused when sourceBlend drives UltraGlass)
     // UltraGlass source description: the glass pipeline (frost/refraction/tint/saturation) runs over

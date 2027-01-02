@@ -133,6 +133,7 @@ private:
     D2D1_RECT_F m_recentFilesToggleRect{};
     D2D1_RECT_F m_viewSegRects[3]{};
     D2D1_RECT_F m_cardCtxMenuRect{};
+    D2D1_RECT_F m_ctxBackdropSegRects[5]{};
     D2D1_RECT_F m_ctxXiaomiToggleRect{};
     D2D1_RECT_F m_cardUpdateRect{};
     D2D1_RECT_F m_btnCheckUpdateRect{};

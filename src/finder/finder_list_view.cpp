@@ -755,7 +755,24 @@ ID2D1Bitmap* FinderListView::GetOrCreateSysIcon(ID2D1DCRenderTarget* rt, int sys
     if (m_iconFailed.find(key) != m_iconFailed.end()) return nullptr;
 
     std::vector<uint8_t> bgra;
-    if (!macui::ExtractImageListIconBgra(il, sysIconIdx, pxSize, bgra)) {
+    bool extracted = false;
+    if (il == m_sysJumbo) {
+        HICON hJumbo = nullptr;
+        if (SUCCEEDED(il->GetIcon(sysIconIdx, ILD_TRANSPARENT, &hJumbo)) && hJumbo) {
+            if (!macui::IsTopLeftIconStubHicon(hJumbo, 0.45f)) {
+                extracted = macui::ExtractHiconBgraResized(hJumbo, pxSize, bgra);
+            }
+            DestroyIcon(hJumbo);
+        }
+        if (!extracted && m_sysLarge) {
+            HICON hLarge = nullptr;
+            if (SUCCEEDED(m_sysLarge->GetIcon(sysIconIdx, ILD_TRANSPARENT, &hLarge)) && hLarge) {
+                extracted = macui::ExtractHiconBgraResized(hLarge, pxSize, bgra);
+                DestroyIcon(hLarge);
+            }
+        }
+    }
+    if (!extracted && !macui::ExtractImageListIconBgra(il, sysIconIdx, pxSize, bgra)) {
         m_iconFailed[key] = true;
         return nullptr;
     }

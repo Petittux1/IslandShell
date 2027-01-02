@@ -10,6 +10,20 @@ This project maintains a clear separation between:
 
 ## Part 1 — IslandShell by Antoine (`Petittux`)
 
+### v4.5.4 — Full-Suite UltraGlass (Island, Dock, Alt+Tab & Context Menus), 8 DIP Glass Corners & Native Shell Icon Fix
+- **Island & Panels UltraGlass**:
+  - New native Windows 11 Composition **`UltraGlass`** toggle in *Island Settings → Appearance → Glass* (165 Hz, **0% extra CPU/GPU/VRAM**, no WGC) covering the pill, notches, bar, dropdown panels, banners, notification bubbles, and popped-out windowed panels (`Panel::RenderWindowed`).
+  - Non-destructive conflict suppression: enabling UltraGlass activates `GlassLayer` automatically, keeps `GlassLight` optics active, and overrides/grays out `islandGlassBlur`, `GlassTranslucent`, `Frosted`, `PanelFrosted`, `NotchGlass`, `BarClear`, and `ViceAmount()` without modifying saved settings. Syncs live via `GetGradientThemeChangedMessage()`.
+- **Dock & Alt+Tab UltraGlass + First-Open Fix**:
+  - Added `UltraGlass` mode to Dock (`Liquid Glass` → `HyperGlass` → `UltraGlass`) and Alt+Tab (`Acrylic` → `HyperGlass` → `UltraGlass`).
+  - Fixed the first Alt+Tab opening transparent without glass/colors (`Attach` + `Prewarm` before `CollectWindows`, `RevealNow`, and `HyperGlassHost::ReadyMessage()` handling in `AltTabSwitcher::WndProc`).
+- **Context Menu (`MacGlassMenu`) HyperGlass & UltraGlass**:
+  - Native 0 ms Acrylic + D2D rendering for Opaque, Acrylic, HyperGlass, and UltraGlass across the whole suite (including `MacSnip`), with a new `Auto / Opaque / Acrylic / HyperGlass / UltraGlass` selector in *Finder Settings → Context Menu* (`menuBackdropMode` in `theme_gradient.ini`).
+- **HyperGlass / UltraGlass 8 DIP Corner Alignment**:
+  - Matched `cornerRadiusPx` to Windows 11 `DWMWCP_ROUND` (`8.0f * dpiScale`, `0.0f` when maximized) across Finder, Monitor, Terminal, Alt+Tab, Preview Wing, and Quick Look to eliminate corner border gaps.
+- **Desktop & Finder Native `SHIL_JUMBO` Tiny-Icon Fix**:
+  - Replaced the clipped `IImageList::Draw` probe with native `HICON` pixel inspection (`ReadHiconNativeBgra` / `IsTopLeftIconStubHicon`) and clean bilinear resizing (`ExtractHiconBgraResized` / `ResizeHiconClean`) so legacy 48×48/32×32 icons inside 256×256 `SHIL_JUMBO` frames render full-size and crisp.
+
 ### v4.5.3 — UltraGlass, Composited Glass Open Animation, Collapsed Island Click-Through & App Mode Full Work Area
 - **UltraGlass & Theme Switching**:
   - New **UltraGlass** backdrop mode (`backdropMode = 3`) with GPU shader blending (`PSSourceGen`) and fully independent settings (`ugTransparency`, `ugFrost`, `ugRefraction`, `ugTint`, `ugSaturation`) that no longer affect Acrylic or HyperGlass.

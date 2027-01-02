@@ -233,12 +233,30 @@ bool AltTabSwitcher::Init(std::atomic<bool>* switchingFlag) {
         0, 0, 100, 100, nullptr, nullptr, hInst, this);
     if (!m_hwnd) return false;
 
-    macui::ApplyMacLiquidGlassBackdrop(m_hwnd, MARGINS{-1, -1, -1, -1}, !m_useHyperGlass, false, m_useHyperGlass);
+    macui::ApplyMacLiquidGlassBackdrop(m_hwnd, MARGINS{-1, -1, -1, -1}, !UsesGlassHost(), false, UsesGlassHost());
     COLORREF rim = RGB(78, 84, 98);
     DwmSetWindowAttribute(m_hwnd, static_cast<DWMWINDOWATTRIBUTE>(34), &rim, sizeof(rim));
     SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     return true;
+}
+
+hyperglass::HyperGlassParams AltTabSwitcher::BuildGlassParams(bool includeLens) const {
+    const auto& th = m_cachedHgTheme;
+    hyperglass::HyperGlassParams hp{};
+    hp.frost = th.hgFrost;
+    hp.refraction = th.hgRefraction;
+    hp.tint = th.hgTint;
+    hp.saturation = th.hgSaturation;
+    if (m_backdropMode == 2) {
+        hyperglass::ApplyUltraGlassTuning(hp, th);
+    }
+    hp.freezeUnfocused = false;
+    hp.cornerRadiusPx = 8.0f * m_dpiScale;
+    hp.hasLens = includeLens;
+    hp.lensRectPx = m_selGlassRect;
+    hp.lensRadiusPx = 10.0f * m_dpiScale;
+    return hp;
 }
 
 void AltTabSwitcher::Shutdown() {
@@ -396,7 +414,7 @@ void AltTabSwitcher::LayoutAndRegister() {
     // Temporarily clear WS_EX_NOACTIVATE so fullscreen games release ClipCursor on SetForegroundWindow
     LONG_PTR ex = GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE);
     SetWindowLongPtrW(m_hwnd, GWL_EXSTYLE, ex & ~WS_EX_NOACTIVATE);
-    macui::ApplyMacLiquidGlassBackdrop(m_hwnd, MARGINS{-1, -1, -1, -1}, !m_useHyperGlass, false, m_useHyperGlass);
+    macui::ApplyMacLiquidGlassBackdrop(m_hwnd, MARGINS{-1, -1, -1, -1}, !UsesGlassHost(), false, UsesGlassHost());
     COLORREF rim = RGB(78, 84, 98);
     DwmSetWindowAttribute(m_hwnd, static_cast<DWMWINDOWATTRIBUTE>(34), &rim, sizeof(rim));
     // Opening: stay cloaked until thumbnails and cards are drawn, or an empty/stale frame flashes.
@@ -484,8 +502,16 @@ void AltTabSwitcher::SelectCard(size_t idx) {
 void AltTabSwitcher::Step(bool backwards) {
     if (!m_hwnd) return;
     if (!m_open) {
-        m_useHyperGlass = (WhShim_GetSettingInt(L"alttab.backdropMode", 0) == 1);
-        if (m_useHyperGlass) m_hyperGlass.Prewarm();  // capture takes ~60 ms to start
+        m_backdropMode = std::clamp(WhShim_GetSettingInt(L"alttab.backdropMode", 0), 0, 2);
+        if (UsesGlassHost()) {
+            m_cachedHgTheme = macui::LoadGradientTheme();
+            if (m_hyperGlass.Attach(m_hwnd, false)) {
+                m_hyperGlass.SetParams(BuildGlassParams(false));
+                m_hyperGlass.Prewarm();  // capture takes ~60 ms to start
+            }
+        } else {
+            m_hyperGlass.Detach();
+        }
         CollectWindows();
         if (m_entries.empty()) {
             m_hyperGlass.SetCare(hyperglass::GlassCare::Hidden);
@@ -498,32 +524,13 @@ void AltTabSwitcher::Step(bool backwards) {
         m_sel = m_entries.size() > 1 ? (backwards ? m_entries.size() - 1 : 1) : 0;
         m_useSlidingGlass = (WhShim_GetSettingInt(L"alttab.slidingGlass", 1) != 0);
         m_hasSelGlassRect = false;
-        if (m_useHyperGlass) {
-            m_cachedHgTheme = macui::LoadGradientTheme();
-        }
         if (m_switchingFlag) m_switchingFlag->store(true, std::memory_order_release);
         LayoutAndRegister();
-        if (m_useHyperGlass) {
-            if (m_hyperGlass.Attach(m_hwnd, false)) {
-                const auto& th = m_cachedHgTheme;
-                hyperglass::HyperGlassParams hp{};
-                hp.frost = th.hgFrost;
-                hp.refraction = th.hgRefraction;
-                hp.tint = th.hgTint;
-                hp.saturation = th.hgSaturation;
-                hp.freezeUnfocused = false;
-                hp.cornerRadiusPx = 12.0f * m_dpiScale;
-                hp.hasLens = m_useSlidingGlass && m_hasSelGlassRect;
-                hp.lensRectPx = m_selGlassRect;
-                hp.lensRadiusPx = 10.0f * m_dpiScale;
-                m_hyperGlass.SetParams(hp);
-                // Behind = 10 captures/s, enough under a blur; 30/s takes frames from the sliding lens.
-                m_hyperGlass.SetCare(hyperglass::GlassCare::Behind);
-                m_hyperGlass.UpdateBounds();
-                m_hyperGlass.RenderNow();
-            }
-        } else {
-            m_hyperGlass.Detach();
+        if (UsesGlassHost() && m_hyperGlass.IsAttached()) {
+            m_hyperGlass.SetParams(BuildGlassParams(m_useSlidingGlass && m_hasSelGlassRect));
+            // Behind = 10 captures/s, enough under a blur; 30/s takes frames from the sliding lens.
+            m_hyperGlass.SetCare(hyperglass::GlassCare::Behind);
+            m_hyperGlass.RevealNow();
         }
         ForceActivateWindow(m_hwnd);
         ClipCursor(nullptr);
@@ -625,7 +632,10 @@ void AltTabSwitcher::Paint(HDC hdc, const RECT& dirty) {
     const float bigIcon = 44.0f;
 
     ComPtr<ID2D1SolidColorBrush> brush;
-    if (SUCCEEDED(rt->CreateSolidColorBrush(macui::D2DColor(0x0B0D13, m_useHyperGlass ? 0.06f : 0.52f), &brush)) && brush) {
+    const float scrimAlpha = (m_backdropMode == 2)
+        ? 0.26f * m_cachedHgTheme.UltraScrimScale()
+        : (m_backdropMode == 1 ? 0.06f : 0.52f);
+    if (SUCCEEDED(rt->CreateSolidColorBrush(macui::D2DColor(0x0B0D13, scrimAlpha), &brush)) && brush) {
         // Dark smoky Liquid Glass tint over Win11 Acrylic blur
         rt->FillRectangle(D2D1::RectF(0.0f, 0.0f, dipW, dipH), brush.Get());
 
@@ -747,6 +757,14 @@ LRESULT CALLBACK AltTabSwitcher::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
     }
     if (!self) return DefWindowProcW(hWnd, msg, wParam, lParam);
 
+    if (msg == hyperglass::HyperGlassHost::ReadyMessage()) {
+        if (self->m_open && self->UsesGlassHost() && self->m_hyperGlass.IsAttached()) {
+            self->m_hyperGlass.UpdateBounds();
+            InvalidateRect(hWnd, nullptr, FALSE);
+        }
+        return 0;
+    }
+
     switch (msg) {
         case WM_NCCALCSIZE:
             return 0;
@@ -791,19 +809,8 @@ LRESULT CALLBACK AltTabSwitcher::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
                 self->m_slidingActive = false;
                 self->m_slidePacer.Stop();
             }
-            if (self->m_useHyperGlass && self->m_hyperGlass.IsAttached()) {
-                const auto& th = self->m_cachedHgTheme;
-                hyperglass::HyperGlassParams hp{};
-                hp.frost = th.hgFrost;
-                hp.refraction = th.hgRefraction;
-                hp.tint = th.hgTint;
-                hp.saturation = th.hgSaturation;
-                hp.freezeUnfocused = false;
-                hp.cornerRadiusPx = 12.0f * self->m_dpiScale;
-                hp.hasLens = true;
-                hp.lensRectPx = self->m_selGlassRect;
-                hp.lensRadiusPx = 10.0f * self->m_dpiScale;
-                self->m_hyperGlass.SetParams(hp);
+            if (self->UsesGlassHost() && self->m_hyperGlass.IsAttached()) {
+                self->m_hyperGlass.SetParams(self->BuildGlassParams(true));
             }
             self->InvalidateSelGlass();  // where it is now
             UpdateWindow(hWnd);

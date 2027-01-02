@@ -25,6 +25,7 @@ struct GradientTheme {
     bool transparencyEnabled = true; // enable Acrylic glass transparency on window chrome
     float transparency = 0.55f;      // 0.0 (solid) .. 1.0 (maximum glass transparency)
     int backdropMode = 1;            // 0 = Opaque, 1 = Acrylic, 2 = HyperGlass, 3 = UltraGlass
+    int menuBackdropMode = -1;       // -1 = Auto (follow backdropMode), 0 = Opaque, 1 = Acrylic, 2 = HyperGlass, 3 = UltraGlass
     float hgFrost = 0.65f;           // 0.0 .. 1.0 (HyperGlass)
     float hgRefraction = 0.45f;      // 0.0 .. 1.0 (HyperGlass)
     float hgTint = 0.35f;            // 0.0 .. 1.0 (HyperGlass)
@@ -42,6 +43,11 @@ struct GradientTheme {
     int windowBtnOrder[3] = {0, 1, 2}; // action at [left, mid, right]: 0=Close, 1=Minimize, 2=Maximize
     // 1 = opaque UltraGlass chrome scrim, 0 = fully transparent (controlled by ugTransparency slider)
     float UltraScrimScale() const { return std::clamp(1.0f - ugTransparency, 0.0f, 1.0f); }
+    int EffectiveMenuBackdropMode() const {
+        return (menuBackdropMode >= 0 && menuBackdropMode <= 3)
+            ? menuBackdropMode
+            : std::clamp(backdropMode, 0, 3);
+    }
 };
 
 void NormalizeWindowBtnOrder(int order[3]);

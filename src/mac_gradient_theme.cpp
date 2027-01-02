@@ -216,6 +216,7 @@ GradientTheme ParseThemeText(const std::string& text) {
             else if (k == "transparencyEnabled") t.transparencyEnabled = (v == "1");
             else if (k == "transparency") t.transparency = ParseFloat(v, t.transparency, 0.0f, 1.0f);
             else if (k == "backdropMode") { t.backdropMode = std::clamp(std::atoi(v.c_str()), 0, 3); sawBackdropMode = true; }
+            else if (k == "menuBackdropMode") t.menuBackdropMode = std::clamp(std::atoi(v.c_str()), -1, 3);
             else if (k == "hgFrost") t.hgFrost = ParseFloat(v, t.hgFrost, 0.0f, 1.0f);
             else if (k == "hgRefraction") t.hgRefraction = ParseFloat(v, t.hgRefraction, 0.0f, 1.0f);
             else if (k == "hgTint") t.hgTint = ParseFloat(v, t.hgTint, 0.0f, 1.0f);
@@ -274,6 +275,7 @@ std::string FormatThemeText(const GradientTheme& t) {
         "transparencyEnabled=%d\n"
         "transparency=%.4f\n"
         "backdropMode=%d\n"
+        "menuBackdropMode=%d\n"
         "hgFrost=%.4f\n"
         "hgRefraction=%.4f\n"
         "hgTint=%.4f\n"
@@ -301,6 +303,7 @@ std::string FormatThemeText(const GradientTheme& t) {
         t.transparencyEnabled ? 1 : 0,
         std::clamp(t.transparency, 0.0f, 1.0f),
         std::clamp(t.backdropMode, 0, 3),
+        std::clamp(t.menuBackdropMode, -1, 3),
         std::clamp(t.hgFrost, 0.0f, 1.0f),
         std::clamp(t.hgRefraction, 0.0f, 1.0f),
         std::clamp(t.hgTint, 0.0f, 1.0f),

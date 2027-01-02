@@ -57,8 +57,11 @@ class AltTabSwitcher {
     hyperglass::HyperGlassHost m_hyperGlass;
     macui::HighResFramePacer m_slidePacer;
     macui::GradientTheme m_cachedHgTheme{};
+    bool UsesGlassHost() const { return m_backdropMode >= 1; }
+    hyperglass::HyperGlassParams BuildGlassParams(bool includeLens) const;
+
     bool m_slidingActive = false;
-    bool m_useHyperGlass = false;
+    int m_backdropMode = 0;  // 0 = Acrylic, 1 = HyperGlass, 2 = UltraGlass
     bool m_useSlidingGlass = true;
     D2D1_RECT_F m_selGlassRect{};
     bool m_hasSelGlassRect = false;

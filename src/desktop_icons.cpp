@@ -3,6 +3,7 @@
 #include "mac_gradient_theme.h"
 #include "mac_i18n.h"
 #include "mac_icon_pack.h"
+#include "mac_ui_theme.h"
 #include "shell_context_actions.h"
 #include "windhawk_shim.h"
 
@@ -737,6 +738,46 @@ void DesktopIcons::Resize() {
     PlaceItemsOnGrid();
 }
 
+namespace {
+
+HICON ExtractBestShellIcon(int sysIconIdx, int iconPx) {
+    HICON hIcon = nullptr;
+    if (iconPx >= 64) {
+        ComPtr<IImageList> jumboIl;
+        if (SUCCEEDED(SHGetImageList(0x4 /*SHIL_JUMBO*/, IID_PPV_ARGS(&jumboIl))) && jumboIl) {
+            if (SUCCEEDED(jumboIl->GetIcon(sysIconIdx, ILD_TRANSPARENT, &hIcon)) && hIcon) {
+                if (!macui::IsTopLeftIconStubHicon(hIcon, 0.45f)) {
+                    return hIcon;
+                }
+                DestroyIcon(hIcon);
+                hIcon = nullptr;
+            }
+        }
+    }
+    ComPtr<IImageList> xlIl;
+    if (SUCCEEDED(SHGetImageList(0x2 /*SHIL_EXTRALARGE*/, IID_PPV_ARGS(&xlIl))) && xlIl) {
+        if (SUCCEEDED(xlIl->GetIcon(sysIconIdx, ILD_TRANSPARENT, &hIcon)) && hIcon) {
+            if (!macui::IsTopLeftIconStubHicon(hIcon, 0.72f)) {
+                return macui::ResizeHiconClean(hIcon, iconPx);
+            }
+            DestroyIcon(hIcon);
+            hIcon = nullptr;
+        }
+    }
+    ComPtr<IImageList> largeIl;
+    if (SUCCEEDED(SHGetImageList(0x0 /*SHIL_LARGE*/, IID_PPV_ARGS(&largeIl))) && largeIl) {
+        if (SUCCEEDED(largeIl->GetIcon(sysIconIdx, ILD_TRANSPARENT, &hIcon)) && hIcon) {
+            return macui::ResizeHiconClean(hIcon, iconPx);
+        }
+    }
+    if (xlIl && SUCCEEDED(xlIl->GetIcon(sysIconIdx, ILD_TRANSPARENT, &hIcon)) && hIcon) {
+        return macui::ResizeHiconClean(hIcon, iconPx);
+    }
+    return nullptr;
+}
+
+}  // namespace
+
 int DesktopIcons::ExtractIconIndex(const DesktopItem& item) {
     if (!m_imageList) return -1;
 
@@ -801,11 +842,7 @@ int DesktopIcons::ExtractIconIndex(const DesktopItem& item) {
         if (SUCCEEDED(SHGetKnownFolderIDList(FOLDERID_RecycleBinFolder, 0, nullptr, &pidl)) && pidl) {
             if (SHGetFileInfoW(reinterpret_cast<LPCWSTR>(pidl), 0, &sfi, sizeof(sfi),
                                SHGFI_PIDL | SHGFI_SYSICONINDEX)) {
-                int shil = (m_iconPx >= 64) ? 0x4 /*SHIL_JUMBO*/ : 0x2 /*SHIL_EXTRALARGE*/;
-                ComPtr<IImageList> sysIl;
-                if (SUCCEEDED(SHGetImageList(shil, IID_PPV_ARGS(&sysIl))) && sysIl) {
-                    sysIl->GetIcon(sfi.iIcon, ILD_TRANSPARENT, &hIcon);
-                }
+                hIcon = ExtractBestShellIcon(sfi.iIcon, m_iconPx);
             }
             if (!hIcon && SHGetFileInfoW(reinterpret_cast<LPCWSTR>(pidl), 0, &sfi, sizeof(sfi),
                                          SHGFI_PIDL | SHGFI_ICON | SHGFI_LARGEICON)) {
@@ -816,11 +853,7 @@ int DesktopIcons::ExtractIconIndex(const DesktopItem& item) {
     } else {
         DWORD attr = item.isFolder ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
         if (SHGetFileInfoW(item.fullPath.c_str(), attr, &sfi, sizeof(sfi), SHGFI_SYSICONINDEX)) {
-            int shil = (m_iconPx >= 64) ? 0x4 /*SHIL_JUMBO*/ : 0x2 /*SHIL_EXTRALARGE*/;
-            ComPtr<IImageList> sysIl;
-            if (SUCCEEDED(SHGetImageList(shil, IID_PPV_ARGS(&sysIl))) && sysIl) {
-                sysIl->GetIcon(sfi.iIcon, ILD_TRANSPARENT, &hIcon);
-            }
+            hIcon = ExtractBestShellIcon(sfi.iIcon, m_iconPx);
         }
         if (!hIcon && SHGetFileInfoW(item.fullPath.c_str(), attr, &sfi, sizeof(sfi),
                                      SHGFI_ICON | SHGFI_LARGEICON)) {
