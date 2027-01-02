@@ -446,10 +446,12 @@ void D2DTableView::Paint(HDC targetDc) {
     ComPtr<ID2D1SolidColorBrush> br = m_brush;
     if (br) {
         const auto pal = GetThemeSurfacePalette(m_theme);
-        const bool isHg = (m_theme.backdropMode == 2);
-        const D2D1_COLOR_F canvasCol = ColorFromRef(pal.canvas, isHg ? 0.20f : 1.0f);
-        const D2D1_COLOR_F hdrCol = ColorFromRef(pal.header, isHg ? 0.30f : 1.0f);
-        const D2D1_COLOR_F hdrHotCol = ColorFromRef(pal.headerHot, isHg ? 0.42f : 1.0f);
+        const bool isHg = (m_theme.backdropMode >= 2);
+        const bool isTintHg = (m_theme.backdropMode == 3);
+        const float ugScale = isTintHg ? m_theme.UltraScrimScale() : 1.0f;
+        const D2D1_COLOR_F canvasCol = ColorFromRef(pal.canvas, isTintHg ? 0.68f * ugScale : (isHg ? 0.20f : 1.0f));
+        const D2D1_COLOR_F hdrCol = ColorFromRef(pal.header, isTintHg ? 0.64f * ugScale : (isHg ? 0.30f : 1.0f));
+        const D2D1_COLOR_F hdrHotCol = ColorFromRef(pal.headerHot, isTintHg ? 0.72f * ugScale : (isHg ? 0.42f : 1.0f));
         const D2D1_COLOR_F selFill = GetThemeSelectionFillD2D(m_theme);
         const D2D1_COLOR_F accent = GetThemeAccentD2D(m_theme, 0.42f);
 

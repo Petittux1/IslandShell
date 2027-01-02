@@ -225,6 +225,13 @@ inline void ApplyMacLiquidGlassBackdrop(HWND hwnd, const MARGINS& glassMargins,
     if (enableTransparentGlass) {
         SetPropW(hwnd, L"MacHgTransparent", reinterpret_cast<HANDLE>(1));
     }
+    // Tells the dock animator that this window only looks final once DWM composed its backdrop
+    // (HyperGlass underlay or Acrylic): its open animation uses a composited capture.
+    if (enableAcrylic || enableTransparentGlass) {
+        SetPropW(hwnd, L"MacAnim_CompositeOpen", reinterpret_cast<HANDLE>(1));
+    } else {
+        RemovePropW(hwnd, L"MacAnim_CompositeOpen");
+    }
     if (enableAcrylic && forceRefresh) {
         DWORD none = 1u;  // DWMSBT_NONE — forces DWM to rebuild Acrylic after DWMWA_CLOAK
         DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(38), &none, sizeof(none));
@@ -322,6 +329,40 @@ inline bool HandleOpenAnimUncloakMessage(HWND hwnd, UINT msg, WPARAM wParam) {
     return false;
 }
 
+// Glass windows (HyperGlass underlay or DWM Acrylic) have no opaque backing of their own: the
+// final look only exists once DWM composes them. For the open animation the dock uncloaks the
+// window for one composited capture while an opaque cover showing the desktop hides it, then
+// cloaks it again. Phases: 0 = before uncloak (make glass capturable), 1 = after uncloak,
+// 2 = before recloak, 3 = after recloak. Set by the app once its HyperGlass host is attached.
+inline std::function<void(int)>& GlassExposeHandler() {
+    static std::function<void(int)> handler;
+    return handler;
+}
+
+inline bool HandleGlassExposeMessage(HWND hwnd, UINT msg, WPARAM wParam) {
+    static const UINT s_msgExpose = RegisterWindowMessageW(kAnimHookGlassExposeMsg);
+    if (msg != s_msgExpose) return false;
+    const int phase = static_cast<int>(wParam);
+    auto& handler = GlassExposeHandler();
+    if (phase == 0 || phase == 2) {
+        if (handler) handler(phase);
+        return true;
+    }
+    const bool cloak = (phase == 3);
+    if (cloak && handler) {
+        // Hide the underlay immediately alongside cloaking the window so it never lingers a frame.
+        handler(phase);
+    }
+    BOOL c = cloak ? TRUE : FALSE;
+    DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &c, sizeof(c));
+    if (!cloak) {
+        RefreshSystemBackdropAfterUncloak(hwnd);
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+        if (handler) handler(phase);
+    }
+    return true;
+}
+
 inline void ShowWindowWithOpenAnim(HWND hwnd) {
     if (!hwnd || !IsWindow(hwnd)) return;
     HWND hostHwnd = nullptr;
@@ -351,6 +392,7 @@ inline void ShowWindowWithOpenAnim(HWND hwnd) {
     BOOL yes = TRUE;
     DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &yes, sizeof(yes));
     DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &yes, sizeof(yes));
+    DwmFlush();
 
     ShowWindow(hwnd, SW_SHOW);
     UpdateWindow(hwnd);

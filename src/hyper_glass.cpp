@@ -21,6 +21,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdarg>
+#include <cstdint>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -37,11 +39,12 @@ namespace hyperglass {
 namespace {
 
 constexpr uint32_t kShaderCacheMagic = 0x48475343u;  // 'HGSC'
-constexpr uint32_t kShaderCacheVersion = 4u;
+constexpr uint32_t kShaderCacheVersion = 5u;
 constexpr DWORD kWdaNone = 0u;
 constexpr DWORD kWdaExcludeFromCapture = 0x00000011u;
 constexpr DWORD kMaxLogBytes = 64u * 1024u;
 constexpr PCWSTR kHgOverlayClass = L"MacIslandDock_HyperGlassUnderlay";
+
 
 // Windows.Graphics.DirectX.Direct3D11 internal DXGI interop interface
 constexpr GUID kIidDirect3DDxgiInterfaceAccess = {
@@ -69,21 +72,6 @@ CreateDirect3D11DeviceFromDXGIDeviceFn GetCreateD3D11WinrtDeviceFn() {
                  : nullptr;
     }();
     return s_fn;
-}
-
-bool IsBorderlessWgcAllowed() {
-    static std::atomic<bool> s_allowed{false};  // only a grant is cached; a denial is re-checked
-    if (s_allowed.load(std::memory_order_relaxed)) return true;
-    try {
-        using winrt::Windows::Security::Authorization::AppCapabilityAccess::AppCapability;
-        using winrt::Windows::Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus;
-        auto cap = AppCapability::Create(L"graphicsCaptureWithoutBorder");
-        const bool ok = cap && cap.CheckAccess() == AppCapabilityAccessStatus::Allowed;
-        if (ok) s_allowed.store(true, std::memory_order_relaxed);
-        return ok;
-    } catch (...) {
-        return false;
-    }
 }
 
 uint64_t Fnv1a64(const char* data, size_t len) {
@@ -209,6 +197,11 @@ cbuffer GlassCB : register(b0) {
     float4 gLensRect;      // l, t, r, b in px
     float4 gLensParams;    // x=hasLens, y=lensRadiusPx, z=useClipRect, w=dpiScale
     float4 gClipRect;      // l, t, r, b in px
+    float4 gGradC0;        // UltraGlass source: gradient stop 0 color
+    float4 gGradC1;        // gradient stop 1 color
+    float4 gGradC2;        // gradient stop 2 color
+    float4 gGradMeta;      // x=stop count, y=intensity, z=angle radians, w=sidebar width in DIP
+    float4 gSourceMix;     // x=generated source blend over the live desktop (0..1)
 };
 
 // 13-tap Jimenez dual-filter downsample
@@ -339,6 +332,60 @@ float4 PSComposite(VSOut i) : SV_TARGET {
 
     return float4(saturate(col) * outerAlpha, outerAlpha);
 }
+
+// UltraGlass source generator: paints the theme gradient over the dark glass base exactly like
+// FillThemeGradientBackdrop does on the app side, plus a subtly highlighted sidebar band and fine
+// noise. Running the full glass pipeline (frost blur, refraction, saturation, tint) over this
+// source keeps every HyperGlass slider meaningful while the desktop stays completely hidden.
+float4 PSSourceGen(VSOut i) : SV_TARGET {
+    float2 px = i.uv * gSizePx;
+    const float3 kBase = float3(0.043, 0.051, 0.070);  // 0x0B0D12 dark glass base
+    int count = max(1, (int)gGradMeta.x);
+    float alpha = clamp(gGradMeta.y * 1.20, 0.14, 0.56);
+
+    // Linear gradient axis matching the app: center +/- dir, dir = (cos, sin) * size * 0.62.
+    float2 dir = float2(cos(gGradMeta.z), sin(gGradMeta.z)) * gSizePx * 0.62;
+    float len2 = max(dot(dir, dir), 1.0);
+    float t = saturate(0.5 + 0.5 * dot(px - gSizePx * 0.5, dir) / len2);
+
+    // Piecewise evaluation of the D2D gradient stops.
+    float3 stopCol;
+    float stopA;
+    if (count == 1) {
+        stopCol = lerp(gGradC0.rgb, kBase, t);
+        stopA = lerp(alpha, alpha * 0.25, t);
+    } else if (count == 2) {
+        stopCol = lerp(gGradC0.rgb, gGradC1.rgb, t);
+        stopA = alpha;
+    } else {
+        float t01 = saturate(t / 0.52);
+        float t12 = saturate((t - 0.52) / 0.48);
+        stopCol = (t < 0.52) ? lerp(gGradC0.rgb, gGradC1.rgb, t01)
+                             : lerp(gGradC1.rgb, gGradC2.rgb, t12);
+        stopA = (t < 0.52) ? lerp(alpha, alpha * 0.88, t01)
+                           : lerp(alpha * 0.88, alpha, t12);
+    }
+
+    float3 src = lerp(kBase, stopCol, stopA);
+
+    // Sidebar band: strongly pushed toward the second stop color (the vivid accent edge),
+    // fading out toward the card boundary so the glass keeps its depth gradient.
+    float sidebarPx = gGradMeta.w * gLensParams.w;
+    if (sidebarPx > 1.0) {
+        float3 sideCol = (count >= 2) ? gGradC1.rgb : gGradC0.rgb;
+        float fade = saturate((sidebarPx - px.x) / max(sidebarPx * 0.30, 12.0));
+        src = lerp(src, sideCol, 0.55 * fade);
+    }
+
+    // Fine static noise: after frost it melts away, so the Frost slider stays visible.
+    float n = frac(sin(dot(px, float2(12.9898, 78.233))) * 43758.5453);
+    src += (n - 0.5) * 0.046;
+    // UltraGlass transparency: blend the generated theme source over the live desktop capture.
+    // 0 -> pure frosted desktop, 1 -> opaque theme glass; the whole frost/tint pipeline below
+    // still runs on the result so every HyperGlass slider remains meaningful.
+    float3 desktop = gTex.Sample(gSamp, i.uv).rgb;
+    return float4(lerp(desktop, saturate(src), saturate(gSourceMix.x)), 1.0);
+}
 )HLSL";
 
 struct ShaderBlobs {
@@ -347,6 +394,7 @@ struct ShaderBlobs {
     std::vector<uint8_t> psUp;
     std::vector<uint8_t> psComp;
     std::vector<uint8_t> psDiff;
+    std::vector<uint8_t> psSrc;
 };
 
 struct alignas(16) GlassConstants {
@@ -357,6 +405,11 @@ struct alignas(16) GlassConstants {
     float lensRect[4];
     float lensParams[4];
     float clipRect[4];
+    float gradC0[4];
+    float gradC1[4];
+    float gradC2[4];
+    float gradMeta[4];
+    float sourceMix[4];
 };
 
 bool LoadShaderCache(uint64_t hash, ShaderBlobs& out) {
@@ -366,7 +419,7 @@ bool LoadShaderCache(uint64_t hash, ShaderBlobs& out) {
     if (hf == INVALID_HANDLE_VALUE) return false;
     DWORD magic = 0, ver = 0, got = 0;
     uint64_t fhash = 0;
-    uint32_t lens[5]{};
+    uint32_t lens[6]{};
     bool ok = ReadFile(hf, &magic, 4, &got, nullptr) && got == 4 && magic == kShaderCacheMagic &&
               ReadFile(hf, &ver, 4, &got, nullptr) && got == 4 && ver == kShaderCacheVersion &&
               ReadFile(hf, &fhash, 8, &got, nullptr) && got == 8 && fhash == hash &&
@@ -381,6 +434,7 @@ bool LoadShaderCache(uint64_t hash, ShaderBlobs& out) {
     rd(out.psUp, lens[2]);
     rd(out.psComp, lens[3]);
     rd(out.psDiff, lens[4]);
+    rd(out.psSrc, lens[5]);
     CloseHandle(hf);
     return ok;
 }
@@ -391,12 +445,13 @@ void SaveShaderCache(uint64_t hash, const ShaderBlobs& blobs) {
     HANDLE hf = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
     if (hf == INVALID_HANDLE_VALUE) return;
     DWORD wr = 0;
-    uint32_t lens[5] = {
+    uint32_t lens[6] = {
         static_cast<uint32_t>(blobs.vs.size()),
         static_cast<uint32_t>(blobs.psDown.size()),
         static_cast<uint32_t>(blobs.psUp.size()),
         static_cast<uint32_t>(blobs.psComp.size()),
         static_cast<uint32_t>(blobs.psDiff.size()),
+        static_cast<uint32_t>(blobs.psSrc.size()),
     };
     WriteFile(hf, &kShaderCacheMagic, 4, &wr, nullptr);
     WriteFile(hf, &kShaderCacheVersion, 4, &wr, nullptr);
@@ -407,6 +462,7 @@ void SaveShaderCache(uint64_t hash, const ShaderBlobs& blobs) {
     WriteFile(hf, blobs.psUp.data(), lens[2], &wr, nullptr);
     WriteFile(hf, blobs.psComp.data(), lens[3], &wr, nullptr);
     WriteFile(hf, blobs.psDiff.data(), lens[4], &wr, nullptr);
+    WriteFile(hf, blobs.psSrc.data(), lens[5], &wr, nullptr);
     CloseHandle(hf);
 }
 
@@ -442,7 +498,8 @@ bool CompileOrLoadShaders(ShaderBlobs& out) {
               compile("PSDownsample", "ps_5_0", out.psDown) &&
               compile("PSUpsample", "ps_5_0", out.psUp) &&
               compile("PSComposite", "ps_5_0", out.psComp) &&
-              compile("PSDiff", "ps_5_0", out.psDiff);
+              compile("PSDiff", "ps_5_0", out.psDiff) &&
+              compile("PSSourceGen", "ps_5_0", out.psSrc);
     if (ok) SaveShaderCache(hash, out);
     return ok;
 }
@@ -506,6 +563,11 @@ struct HyperGlassHost::Impl {
     HWND underlay = nullptr;
     bool useInlineTarget = false;
     std::atomic<bool> appliedWdaOnTarget{false};
+    std::atomic<bool> fallbackWdaActive{false};  // DXGI fallback (no WGC): WDA exclusion is in effect
+    std::atomic<bool> exposeLifted{false};       // open-animation composed capture: finder must be capturable
+    std::atomic<bool> selfCaptureAllowed{false}; // UltraGlass: glass re-captures itself on purpose
+    std::atomic<bool> exposeShown{false};     // underlay shown for the expose, even if DWM still reports cloaked
+    std::atomic<uint64_t> renderGen{0};       // bumped after every Present + DComp commit
     RECT lastUiRc{};
     bool lastUiVisible = false;
     bool lastUiTopmost = false;
@@ -544,6 +606,7 @@ struct HyperGlassHost::Impl {
     ComPtr<ID3D11PixelShader> psUp;
     ComPtr<ID3D11PixelShader> psComp;
     ComPtr<ID3D11PixelShader> psDiff;
+    ComPtr<ID3D11PixelShader> psSrc;   // UltraGlass theme source generator
     ComPtr<ID3D11Query> diffQuery;
     ComPtr<ID3D11SamplerState> samp;
     ComPtr<ID3D11Buffer> cb;
@@ -560,6 +623,10 @@ struct HyperGlassHost::Impl {
     int wgcPoolW = 0;
     int wgcPoolH = 0;
     int lastWgcIntervalMs = 33;
+    // Window set the active WGC session excludes (worker thread only): target/underlay when the
+    // glass must not see itself, plus every animation ghost window currently on screen.
+    bool wgcExclSelf = false;
+    std::vector<HWND> wgcExclGhosts;
 
     // DXGI Desktop Duplication fallback
     ComPtr<IDXGIOutputDuplication> dupl;
@@ -575,12 +642,16 @@ struct HyperGlassHost::Impl {
     int height = 0;
     ComPtr<ID3D11Texture2D> captureTex;
     ComPtr<ID3D11ShaderResourceView> captureSrv;
+    // UltraGlass (tintOnly) source: generated theme backdrop, refreshed before every redraw.
+    ComPtr<ID3D11Texture2D> sourceTex;
+    ComPtr<ID3D11ShaderResourceView> sourceSrv;
+    ComPtr<ID3D11RenderTargetView> sourceRtv;
     ComPtr<ID3D11Texture2D> renderedTex;  // backdrop used by the last Present
     ComPtr<ID3D11ShaderResourceView> renderedSrv;
     bool renderedValid = false;           // false = params/bounds changed since, must redraw
     bool visualNeedsBind = false;         // bind swapChain to dcompVisual only after first Present
 
-    static constexpr int kMipLevels = 5;
+    static constexpr int kMipLevels = 6;
     ComPtr<ID3D11Texture2D> mipTex[kMipLevels];
     ComPtr<ID3D11RenderTargetView> mipRtv[kMipLevels];
     ComPtr<ID3D11ShaderResourceView> mipSrv[kMipLevels];
@@ -599,6 +670,9 @@ struct HyperGlassHost::Impl {
         swapChain.Reset();
         captureSrv.Reset();
         captureTex.Reset();
+        sourceSrv.Reset();
+        sourceRtv.Reset();
+        sourceTex.Reset();
         renderedSrv.Reset();
         renderedTex.Reset();
         renderedValid = false;
@@ -660,6 +734,7 @@ struct HyperGlassHost::Impl {
         samp.Reset();
         psComp.Reset();
         psDiff.Reset();
+        psSrc.Reset();
         diffQuery.Reset();
         psUp.Reset();
         psDown.Reset();
@@ -682,7 +757,25 @@ struct HyperGlassHost::Impl {
         }
     }
 
+    // WGC per-session exclusion: only the glass's own target/underlay (unless UltraGlass wants to
+    // see itself) plus the open/close animation ghost windows, which show a snapshot of this very
+    // window on top of it (capturing them would freeze that "photo" into the backdrop). Everything
+    // else - and the target/underlay for BitBlt, screenshots, Snipping Tool, OBS - stays visible.
+    static void CollectAnimGhosts(std::vector<HWND>& out) {
+        out.clear();
+        for (HWND h = FindWindowExW(nullptr, nullptr, L"MacIslandDock_AnimGhost", nullptr); h;
+             h = FindWindowExW(nullptr, h, L"MacIslandDock_AnimGhost", nullptr)) {
+            if (IsWindow(h)) out.push_back(h);
+        }
+        std::sort(out.begin(), out.end());
+    }
+
+    // DXGI Desktop Duplication fallback only: it has no per-session exclusion, so the windows
+    // themselves must carry WDA_EXCLUDEFROMCAPTURE (which also hides them from screenshots).
     void EnsureFallbackWdaOnTarget() {
+        if (exposeLifted.load(std::memory_order_acquire)) return;
+        if (selfCaptureAllowed.load(std::memory_order_acquire)) return;
+        fallbackWdaActive.store(true, std::memory_order_release);
         if (!appliedWdaOnTarget.load(std::memory_order_acquire) && target && IsWindow(target)) {
             if (SetWindowDisplayAffinity(target, kWdaExcludeFromCapture)) {
                 appliedWdaOnTarget.store(true, std::memory_order_release);
@@ -690,6 +783,17 @@ struct HyperGlassHost::Impl {
         }
         if (underlay && IsWindow(underlay)) {
             SetWindowDisplayAffinity(underlay, kWdaExcludeFromCapture);
+        }
+    }
+
+    // WGC is usable: make sure the fallback's WDA is gone so screenshots see the window again.
+    void ClearFallbackWda() {
+        if (!fallbackWdaActive.exchange(false, std::memory_order_acq_rel)) return;
+        if (appliedWdaOnTarget.exchange(false, std::memory_order_acq_rel) && target && IsWindow(target)) {
+            SetWindowDisplayAffinity(target, kWdaNone);
+        }
+        if (underlay && IsWindow(underlay)) {
+            SetWindowDisplayAffinity(underlay, kWdaNone);
         }
     }
 
@@ -732,7 +836,8 @@ struct HyperGlassHost::Impl {
             FAILED(hr = device->CreatePixelShader(blobs.psDown.data(), blobs.psDown.size(), nullptr, &psDown)) ||
             FAILED(hr = device->CreatePixelShader(blobs.psUp.data(), blobs.psUp.size(), nullptr, &psUp)) ||
             FAILED(hr = device->CreatePixelShader(blobs.psComp.data(), blobs.psComp.size(), nullptr, &psComp)) ||
-            FAILED(hr = device->CreatePixelShader(blobs.psDiff.data(), blobs.psDiff.size(), nullptr, &psDiff))) {
+            FAILED(hr = device->CreatePixelShader(blobs.psDiff.data(), blobs.psDiff.size(), nullptr, &psDiff)) ||
+            FAILED(hr = device->CreatePixelShader(blobs.psSrc.data(), blobs.psSrc.size(), nullptr, &psSrc))) {
             LogHgHrOnce("CreateShader", hr, adapterName.c_str());
             return false;
         }
@@ -787,6 +892,9 @@ struct HyperGlassHost::Impl {
     bool ResizeAuxTextures(int w, int h) {
         captureSrv.Reset();
         captureTex.Reset();
+        sourceSrv.Reset();
+        sourceRtv.Reset();
+        sourceTex.Reset();
         renderedSrv.Reset();
         renderedTex.Reset();
         renderedValid = false;
@@ -812,6 +920,15 @@ struct HyperGlassHost::Impl {
             FAILED(hr = device->CreateTexture2D(&td, nullptr, &renderedTex)) ||
             FAILED(hr = device->CreateShaderResourceView(renderedTex.Get(), nullptr, &renderedSrv))) {
             LogHgHrOnce("CreateCaptureTex", hr, adapterName.c_str());
+            return false;
+        }
+
+        // UltraGlass theme source (render target so PSSourceGen can fill it, shader input for the pyramid).
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(hr = device->CreateTexture2D(&td, nullptr, &sourceTex)) ||
+            FAILED(hr = device->CreateShaderResourceView(sourceTex.Get(), nullptr, &sourceSrv)) ||
+            FAILED(hr = device->CreateRenderTargetView(sourceTex.Get(), nullptr, &sourceRtv))) {
+            LogHgHrOnce("CreateSourceTex", hr, adapterName.c_str());
             return false;
         }
 
@@ -900,7 +1017,7 @@ struct HyperGlassHost::Impl {
     }
 
     bool TryStartWgcForMonitor(HMONITOR mon, const RECT& expectedMonRc) {
-        if (wgcUnsupported || !device || !IsBorderlessWgcAllowed()) {
+        if (wgcUnsupported || !device) {
             return false;
         }
         auto createFn = GetCreateD3D11WinrtDeviceFn();
@@ -981,12 +1098,25 @@ struct HyperGlassHost::Impl {
 
             // Exclude our own target & underlay windows from THIS capture session ONLY
             // (they remain 100% visible to Snipping Tool, WeChat, Discord, OBS, etc.)
+            // Also exclude open/close animation ghost windows (MacIslandDock_AnimGhost): they are
+            // snapshots of this very window shown on top of it during the open animation, so
+            // capturing them would feed the window's own gradient back into the glass.
+            // UltraGlass (selfCapture) deliberately lifts the target/underlay exclusion: the glass
+            // is meant to re-capture itself and converge to the dense theme-coloured frost.
+            const bool self = selfCaptureAllowed.load(std::memory_order_acquire);
+            std::vector<HWND> ghosts;
+            CollectAnimGhosts(ghosts);
             auto excl = winrt::single_threaded_vector<winrt::Windows::UI::WindowId>();
-            if (target && IsWindow(target)) {
-                excl.Append(winrt::Windows::UI::WindowId{static_cast<uint64_t>(reinterpret_cast<uintptr_t>(target))});
+            if (!self) {
+                if (target && IsWindow(target)) {
+                    excl.Append(winrt::Windows::UI::WindowId{static_cast<uint64_t>(reinterpret_cast<uintptr_t>(target))});
+                }
+                if (underlay && IsWindow(underlay)) {
+                    excl.Append(winrt::Windows::UI::WindowId{static_cast<uint64_t>(reinterpret_cast<uintptr_t>(underlay))});
+                }
             }
-            if (underlay && IsWindow(underlay)) {
-                excl.Append(winrt::Windows::UI::WindowId{static_cast<uint64_t>(reinterpret_cast<uintptr_t>(underlay))});
+            for (HWND g : ghosts) {
+                excl.Append(winrt::Windows::UI::WindowId{static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g))});
             }
             auto iter = excl.as<winrt::Windows::Foundation::Collections::IIterable<winrt::Windows::UI::WindowId>>();
             uint64_t cfgIter = 0;
@@ -997,6 +1127,8 @@ struct HyperGlassHost::Impl {
                 ReleaseWgc();
                 return false;
             }
+            wgcExclSelf = self;
+            wgcExclGhosts = std::move(ghosts);
 
             wgcFrameToken = wgcPool.FrameArrived([wake = wakeEvent](auto&&, auto&&) {
                 if (wake) SetEvent(wake);
@@ -1010,6 +1142,8 @@ struct HyperGlassHost::Impl {
             monRc = expectedMonRc;
             duplBackoffMs = 0;
             nextDuplTryMs = 0;
+            // WGC no longer needs WDA on target/underlay: screenshots can see the glass again.
+            ClearFallbackWda();
             return true;
         } catch (const winrt::hresult_error& e) {
             LogHgHrOnce("WGC_Exception", static_cast<HRESULT>(e.code()), adapterName.c_str(), &expectedMonRc);
@@ -1235,8 +1369,54 @@ struct HyperGlassHost::Impl {
         return hr != S_OK || differs;
     }
 
+    // UltraGlass: fill the theme source texture (gradient + sidebar band + fine noise) so the
+    // full glass pipeline below runs over theme colors instead of a desktop capture.
+    void RenderSource(const HyperGlassParams& p, float dpiScale) {
+        if (!psSrc || !sourceRtv || !sourceSrv) return;
+        GlassConstants k{};
+        k.sizePx[0] = static_cast<float>(width);
+        k.sizePx[1] = static_cast<float>(height);
+        k.lensParams[3] = dpiScale;
+        auto putCol = [](float* dst, uint32_t rgb) {
+            dst[0] = static_cast<float>((rgb >> 16) & 0xFF) / 255.0f;
+            dst[1] = static_cast<float>((rgb >> 8) & 0xFF) / 255.0f;
+            dst[2] = static_cast<float>(rgb & 0xFF) / 255.0f;
+            dst[3] = 1.0f;
+        };
+        putCol(k.gradC0, p.gradColors[0]);
+        putCol(k.gradC1, p.gradColors[1]);
+        putCol(k.gradC2, p.gradColors[2]);
+        k.gradMeta[0] = static_cast<float>(std::clamp(p.gradColorCount, 1, 3));
+        k.gradMeta[1] = std::clamp(p.gradIntensity, 0.0f, 1.0f);
+        k.gradMeta[2] = p.gradAngleDeg * (3.14159265f / 180.0f);
+        k.gradMeta[3] = std::max(0.0f, p.sourceSidebarDip);
+        k.sourceMix[0] = p.tintOnly ? 1.0f : std::clamp(p.sourceBlend, 0.0f, 1.0f);
+        ctx->UpdateSubresource(cb.Get(), 0, nullptr, &k, 0, 0);
+        D3D11_VIEWPORT vp{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->IASetInputLayout(nullptr);
+        ctx->VSSetShader(vs.Get(), nullptr, 0);
+        ctx->PSSetSamplers(0, 1, samp.GetAddressOf());
+        ctx->PSSetConstantBuffers(0, 1, cb.GetAddressOf());
+        ctx->RSSetViewports(1, &vp);
+        ctx->OMSetRenderTargets(1, sourceRtv.GetAddressOf(), nullptr);
+        ctx->PSSetShader(psSrc.Get(), nullptr, 0);
+        ID3D11ShaderResourceView* desktopSrv = captureSrv.Get();
+        ctx->PSSetShaderResources(0, 1, &desktopSrv);
+        ctx->Draw(3, 0);
+        ID3D11ShaderResourceView* nullSrv = nullptr;
+        ctx->PSSetShaderResources(0, 1, &nullSrv);
+        // Unbind immediately: sourceSrv becomes a shader input in the pyramid below.
+        ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    }
+
     void RenderPass(const HyperGlassParams& p) {
-        if (!swapRtv || !captureSrv || !vs || !psDown || !psUp || !psComp) return;
+        // tintOnly (UltraGlass): no desktop capture; the glass pipeline (frost pyramid blur,
+        // refraction, saturation, tint) runs over a generated theme source at zero capture cost.
+        if (!swapRtv || !vs || !psDown || !psUp || !psComp) return;
+        if (!p.tintOnly && !captureSrv) return;
+        const bool useSource = (p.tintOnly || p.sourceBlend > 0.001f) && sourceSrv != nullptr;
+        if ((p.tintOnly || p.sourceBlend > 0.001f) && !sourceSrv) return;
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ctx->IASetInputLayout(nullptr);
         ctx->VSSetShader(vs.Get(), nullptr, 0);
@@ -1246,11 +1426,13 @@ struct HyperGlassHost::Impl {
         ID3D11ShaderResourceView* nullSrvs[2] = {nullptr, nullptr};
         // One more level per DPI doubling keeps the same blur radius in DIPs on every monitor.
         const float dpiScale = std::max(1.0f, GetDpiForWindow(target) / 96.0f);
-        const int depth = std::clamp(static_cast<int>(std::lround(1.0f + p.frost * 3.0f + std::log2(dpiScale))), 1, kMipLevels);
+        const int depth = std::clamp(static_cast<int>(std::lround(1.0f + p.frost * 3.0f + std::log2(dpiScale) + static_cast<float>(p.extraMips))), 1, kMipLevels);
 
-        // Downsample pyramid
-        ID3D11ShaderResourceView* curSrc = captureSrv.Get();
+        ID3D11ShaderResourceView* baseSrv = useSource ? sourceSrv.Get() : captureSrv.Get();
+        if (useSource) RenderSource(p, dpiScale);
+        ID3D11ShaderResourceView* curSrc = baseSrv;
         int srcW = width, srcH = height;
+        // Downsample pyramid
         ctx->PSSetShader(psDown.Get(), nullptr, 0);
         for (int i = 0; i < depth; i++) {
             GlassConstants k{};
@@ -1319,19 +1501,23 @@ struct HyperGlassHost::Impl {
         const float clr[4] = {0, 0, 0, 0};
         ctx->ClearRenderTargetView(swapRtv.Get(), clr);
         ctx->OMSetRenderTargets(1, swapRtv.GetAddressOf(), nullptr);
-        ID3D11ShaderResourceView* srvs[2] = {curSrc, captureSrv.Get()};
+        ID3D11ShaderResourceView* sharpSrv = baseSrv;
+        ID3D11ShaderResourceView* srvs[2] = {curSrc, sharpSrv};
         ctx->PSSetShader(psComp.Get(), nullptr, 0);
         ctx->PSSetShaderResources(0, 2, srvs);
         ctx->Draw(3, 0);
         ctx->PSSetShaderResources(0, 2, nullSrvs);
         swapChain->Present(0, 0);
-        ctx->CopyResource(renderedTex.Get(), captureTex.Get());
+        if (!p.tintOnly && renderedTex && captureTex) {
+            ctx->CopyResource(renderedTex.Get(), captureTex.Get());
+        }
         renderedValid = true;
         if (visualNeedsBind) {
             dcompVisual->SetContent(swapChain.Get());
             visualNeedsBind = false;
         }
         dcomp->Commit();
+        renderGen.fetch_add(1, std::memory_order_release);
         if (!presented.exchange(true, std::memory_order_acq_rel) && target && IsWindow(target)) {
             PostMessageW(target, HyperGlassHost::ReadyMessage(), 0, 0);
         }
@@ -1411,6 +1597,30 @@ struct HyperGlassHost::Impl {
             }
             if (dParams || dBounds || fRender) renderedValid = false;  // sticky until actually rendered
 
+            // WGC exclusion list is fixed per capture session. Restart the session when UltraGlass
+            // self-capture toggles, or when a NEW animation ghost appears (it would feed a snapshot
+            // of this window into the glass). Ghosts disappearing need no restart: the session's
+            // stale handle is harmless and restarting at the end of the open animation would
+            // stall the first glass frame right when the window uncloaks (dark flash).
+            if (usingWgc && device) {
+                std::vector<HWND> ghosts;
+                CollectAnimGhosts(ghosts);
+                bool newGhost = false;
+                for (HWND g : ghosts) {
+                    if (std::find(wgcExclGhosts.begin(), wgcExclGhosts.end(), g) == wgcExclGhosts.end()) {
+                        newGhost = true;
+                        break;
+                    }
+                }
+                if (selfCaptureAllowed.load(std::memory_order_acquire) != wgcExclSelf || newGhost) {
+                    ReleaseWgc();
+                    renderedValid = false;
+                    hasRenderedFrozenFrame = false;
+                } else {
+                    wgcExclGhosts = std::move(ghosts);
+                }
+            }
+
             if (c == GlassCare::Hidden) {
                 // This picture shows again until the first new frame: not with the lens on an old card.
                 if (p.hasLens && usingWgc && hasMirrorFrame && width > 0) {
@@ -1442,10 +1652,43 @@ struct HyperGlassHost::Impl {
             hiddenSinceTick = 0;
 
             const bool targetVisible = target && IsWindow(target) && IsWindowVisible(target) &&
-                                       !IsIconic(target) && !IsWindowCloaked(target);
+                                       !IsIconic(target) &&
+                                       (!IsWindowCloaked(target) ||
+                                        exposeShown.load(std::memory_order_acquire));
             if (!targetVisible) {
-                if (warm) EnsureCaptureForMonitor(MonitorFromRect(&sr, MONITOR_DEFAULTTONEAREST));
+                if (warm) {
+                    // Prewarm: start the capture AND render the first frame while the window is
+                    // still hidden/cloaked. The capture then contains the desktop WITHOUT our
+                    // window (the cleanest possible backdrop), and the first Present posts the
+                    // ready message, so UpdateBounds can show the underlay the moment the window
+                    // uncloaks — no black backing and no glass pop-in after the open animation.
+                    HMONITOR mon = MonitorFromRect(&sr, MONITOR_DEFAULTTONEAREST);
+                    const int w = sr.right - sr.left;
+                    const int h = sr.bottom - sr.top;
+                    if (EnsureCaptureForMonitor(mon) && w > 4 && h > 4 && EnsureSized(w, h)) {
+                        bool gotNew = false;
+                        if (UpdateMirror(mon, gotNew) && CropFromMirror(sr)) {
+                            RenderPass(p);
+                        }
+                    }
+                }
                 WaitForSingleObject(wakeEvent, 66u);
+                continue;
+            }
+
+            if (p.tintOnly) {
+                // Static tinted glass: render once per param/bounds change, no capture session.
+                // Free any capture session left over from a previous HyperGlass phase.
+                ReleaseDuplication();
+                ReleaseMirror();
+                if (sr.right > sr.left && sr.bottom > sr.top) {
+                    const int w = sr.right - sr.left;
+                    const int h = sr.bottom - sr.top;
+                    if (EnsureSized(w, h) && !renderedValid) {
+                        RenderPass(p);
+                    }
+                }
+                WaitForSingleObject(wakeEvent, INFINITE);
                 continue;
             }
 
@@ -1536,7 +1779,9 @@ struct HyperGlassHost::Impl {
         underlay = CreateWindowExW(ex, kHgOverlayClass, L"", WS_POPUP,
                                    0, 0, 16, 16, nullptr, nullptr, hInst, nullptr);
         if (!underlay) return false;
-        // Underlay itself is excluded only if fallback DXGI duplication runs (WGC excludes it per-session).
+        // No WDA_EXCLUDEFROMCAPTURE here: the underlay must stay visible to screenshots and
+        // BitBlt (open-animation capture). WGC excludes it from THIS session's capture only;
+        // the DXGI fallback applies WDA itself in EnsureFallbackWdaOnTarget().
         lastUiTopmost = isTopmost;
         lastUiRc = {};
         lastUiVisible = false;
@@ -1641,6 +1886,19 @@ UINT HyperGlassHost::ReadyMessage() {
 void HyperGlassHost::SetParams(const HyperGlassParams& params) {
     if (!m_impl) return;
     {
+        const bool selfCapture = params.selfCapture;
+        m_impl->selfCaptureAllowed.store(selfCapture, std::memory_order_release);
+        if (m_impl->fallbackWdaActive.load(std::memory_order_acquire)) {
+            const DWORD wda = selfCapture ? kWdaNone : kWdaExcludeFromCapture;
+            if (m_impl->underlay && IsWindow(m_impl->underlay)) {
+                SetWindowDisplayAffinity(m_impl->underlay, wda);
+            }
+            if (selfCapture && m_impl->appliedWdaOnTarget.load(std::memory_order_acquire) &&
+                m_impl->target && IsWindow(m_impl->target)) {
+                SetWindowDisplayAffinity(m_impl->target, kWdaNone);
+                m_impl->appliedWdaOnTarget.store(false, std::memory_order_release);
+            }
+        }
         std::lock_guard<std::mutex> lock(m_impl->mu);
         m_impl->params = params;
         m_impl->dirtyParams = true;
@@ -1681,16 +1939,23 @@ void HyperGlassHost::UpdateBounds() {
         curCare = m_impl->care;
     }
 
-    const bool targetShown = (curCare != GlassCare::Hidden) &&
-                             IsWindowVisible(m_impl->target) &&
-                             !IsIconic(m_impl->target) &&
-                             !IsWindowCloaked(m_impl->target);
-    if (!targetShown) {
+    // exposeShown: during the open-animation expose DWMWA_CLOAKED still reports the window as
+    // cloaked for a few frames after DWMWA_CLOAK=FALSE; the underlay must not wait for that.
+    const bool windowUp = (curCare != GlassCare::Hidden) && IsWindowVisible(m_impl->target) &&
+                          !IsIconic(m_impl->target);
+    if (!windowUp) m_impl->exposeShown.store(false, std::memory_order_release);
+    const bool targetShown = windowUp &&
+                             (m_impl->exposeShown.load(std::memory_order_acquire) || !IsWindowCloaked(m_impl->target));
+    // A freshly created underlay has an empty DirectComposition visual, which DWM paints opaque
+    // black. Keep it hidden until the first frame is presented (ready message wakes the target),
+    // so the window shows the desktop through its transparent glass instead of a black flash.
+    const bool underlayReady = m_impl->presented.load(std::memory_order_acquire);
+    if (!targetShown || !underlayReady) {
         if (!m_impl->useInlineTarget && m_impl->underlay && IsWindow(m_impl->underlay) && m_impl->lastUiVisible) {
             ShowWindow(m_impl->underlay, SW_HIDE);
             m_impl->lastUiVisible = false;
         }
-        return;
+        if (!targetShown) return;
     }
 
     RECT sr = GetVisibleWindowRect(m_impl->target);
@@ -1708,7 +1973,7 @@ void HyperGlassHost::UpdateBounds() {
         }
     }
 
-    if (!m_impl->useInlineTarget && m_impl->underlay && IsWindow(m_impl->underlay)) {
+    if (underlayReady && !m_impl->useInlineTarget && m_impl->underlay && IsWindow(m_impl->underlay)) {
         const bool isTopmost = (GetWindowLongPtrW(m_impl->target, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
         if (isTopmost != m_impl->lastUiTopmost) {
             LONG_PTR ex = GetWindowLongPtrW(m_impl->underlay, GWL_EXSTYLE);
@@ -1729,6 +1994,83 @@ void HyperGlassHost::UpdateBounds() {
     if (boundsChanged && m_impl->wakeEvent) {
         SetEvent(m_impl->wakeEvent);
     }
+}
+
+// Open-animation expose. In the WGC path the target/underlay are never hidden from captures
+// (the WGC session excludes only the glass's own windows), so nothing needs lifting: the
+// animator's BitBlt capture already sees the composed window. Only the DXGI fallback, which
+// relies on WDA_EXCLUDEFROMCAPTURE, has to lift/restore the exclusion around the capture.
+void HyperGlassHost::ExposeForCapture(int phase) {
+    if (!m_impl) return;
+    // 0 lifts the exclusion (window about to be uncloaked under the animator's cover), 1 keeps
+    // it lifted, 2 restores it while the window is still uncloaked (capture is done by then),
+    // 3 hides the underlay again after the window has been re-cloaked.
+    const bool lifted = (phase < 2);
+    m_impl->exposeLifted.store(lifted, std::memory_order_release);
+    if (m_impl->fallbackWdaActive.load(std::memory_order_acquire) &&
+        !m_impl->selfCaptureAllowed.load(std::memory_order_acquire)) {
+        const DWORD wda = lifted ? kWdaNone : kWdaExcludeFromCapture;
+        if (m_impl->underlay && IsWindow(m_impl->underlay)) {
+            SetWindowDisplayAffinity(m_impl->underlay, wda);
+        }
+        if (m_impl->appliedWdaOnTarget.load(std::memory_order_acquire) &&
+            m_impl->target && IsWindow(m_impl->target)) {
+            SetWindowDisplayAffinity(m_impl->target, wda);
+        }
+    }
+    if (phase == 1) {
+        m_impl->exposeShown.store(true, std::memory_order_release);
+        UpdateBounds();
+        // Wait (bounded) until the worker has presented + committed a glass frame rendered while
+        // the window is exposed: the animator's screen capture happens right after this returns,
+        // and taking it before the underlay shows its glass grabs a dark glass-less frame.
+        if (!m_impl->selfCaptureAllowed.load(std::memory_order_acquire)) {
+            {
+                std::lock_guard<std::mutex> lock(m_impl->mu);
+                m_impl->forceRender = true;
+            }
+            if (m_impl->wakeEvent) SetEvent(m_impl->wakeEvent);
+            const uint64_t gen0 = m_impl->renderGen.load(std::memory_order_acquire);
+            const ULONGLONG deadline = GetTickCount64() + 300;
+            while (m_impl->renderGen.load(std::memory_order_acquire) == gen0 &&
+                   GetTickCount64() < deadline) {
+                Sleep(1);
+            }
+            UpdateBounds();
+        }
+    } else if (phase == 3) {
+        // Target is being re-cloaked: hide the underlay now (DWM may still report it uncloaked
+        // for a frame); the window's own show path re-shows it on the real uncloak.
+        m_impl->exposeShown.store(false, std::memory_order_release);
+        if (!m_impl->useInlineTarget && m_impl->underlay && IsWindow(m_impl->underlay) && m_impl->lastUiVisible) {
+            ShowWindow(m_impl->underlay, SW_HIDE);
+            m_impl->lastUiVisible = false;
+        }
+    }
+}
+
+// Called right after the window uncloaks (end of its open animation): DWMWA_CLOAKED can keep
+// reporting "cloaked" for a few frames after DWMWA_CLOAK=FALSE, which would leave the underlay
+// hidden (unblurred window) until some later bounds update. Show the underlay now.
+void HyperGlassHost::RevealNow() {
+    if (!m_impl) return;
+    m_impl->exposeShown.store(true, std::memory_order_release);
+    UpdateBounds();
+    // The underlay was hidden during the open animation; re-showing it does not re-present its
+    // DComp visual. Wait (bounded) for a fresh frame presented after the reveal so the glass is
+    // on screen before the animator removes its animation ghost (otherwise a dark flash).
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mu);
+        m_impl->forceRender = true;
+    }
+    if (m_impl->wakeEvent) SetEvent(m_impl->wakeEvent);
+    const uint64_t gen0 = m_impl->renderGen.load(std::memory_order_acquire);
+    const ULONGLONG deadline = GetTickCount64() + 300;
+    while (m_impl->renderGen.load(std::memory_order_acquire) == gen0 &&
+           GetTickCount64() < deadline) {
+        Sleep(1);
+    }
+    UpdateBounds();
 }
 
 void HyperGlassHost::Prewarm() {

@@ -175,21 +175,23 @@ bool FinderPreviewWing::EnsureCreated() {
 
 void FinderPreviewWing::ApplyBackdrop(bool forceRefresh) {
     if (!m_hwnd || !IsWindow(m_hwnd)) return;
-    const bool wantHg = (m_theme.backdropMode == 2);
+    const bool wantHg = (m_theme.backdropMode >= 2);
+    const bool hadHg = (m_lastBackdropMode >= 2);
     const bool wantAcrylic = (m_theme.backdropMode == 1) && m_theme.transparency > 0.005f;
-    if (forceRefresh || wantAcrylic != m_lastAcrylicEnabled || m_theme.backdropMode != m_lastBackdropMode) {
-        if (wantHg && m_lastBackdropMode != 2 && !IsWindowVisible(m_hwnd)) {
+    if (!wantHg) {
+        m_needHgSurfaceBounce = false;
+        m_hyperGlass.Detach();
+    }
+    if (forceRefresh || wantHg != hadHg || wantAcrylic != m_lastAcrylicEnabled) {
+        if (wantHg && !hadHg && !IsWindowVisible(m_hwnd)) {
             m_needHgSurfaceBounce = true;
         }
-        if (!wantHg) {
-            m_needHgSurfaceBounce = false;
-        }
         m_lastAcrylicEnabled = wantAcrylic;
-        m_lastBackdropMode = m_theme.backdropMode;
         macui::ApplyMacLiquidGlassBackdrop(m_hwnd, MARGINS{-1, -1, -1, -1}, wantAcrylic, forceRefresh, wantHg);
         SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
+    m_lastBackdropMode = m_theme.backdropMode;
     DWORD cornerPref = 2;  // DWMWCP_ROUND
     DwmSetWindowAttribute(m_hwnd, static_cast<DWMWINDOWATTRIBUTE>(33), &cornerPref, sizeof(cornerPref));
     COLORREF rim = RGB(74, 80, 98);
@@ -206,7 +208,7 @@ void FinderPreviewWing::ApplyBackdrop(bool forceRefresh) {
 
 void FinderPreviewWing::SyncHyperGlass(bool forceParams) {
     if (!m_hwnd || !IsWindow(m_hwnd)) return;
-    if (m_theme.backdropMode == 2) {
+    if (m_theme.backdropMode >= 2) {
         const bool newlyAttached = !m_hyperGlass.IsAttached();
         if (m_hyperGlass.Attach(m_hwnd, false)) {
             if (newlyAttached || forceParams) {
@@ -215,6 +217,9 @@ void FinderPreviewWing::SyncHyperGlass(bool forceParams) {
                 hp.refraction = m_theme.hgRefraction;
                 hp.tint = m_theme.hgTint;
                 hp.saturation = m_theme.hgSaturation;
+                if (m_theme.backdropMode == 3) {
+                    hyperglass::ApplyUltraGlassTuning(hp, m_theme);
+                }
                 hp.freezeUnfocused = m_theme.hgFreezeUnfocused;
                 hp.cornerRadiusPx = 11.0f * m_dpiScale;
                 m_hyperGlass.SetParams(hp);
@@ -235,7 +240,7 @@ void FinderPreviewWing::SyncHyperGlass(bool forceParams) {
 }
 
 void FinderPreviewWing::BounceHgSurfaceIfNeeded() {
-    if (!m_needHgSurfaceBounce || m_theme.backdropMode != 2 || !m_hwnd || !IsWindowVisible(m_hwnd)) return;
+    if (!m_needHgSurfaceBounce || m_theme.backdropMode < 2 || !m_hwnd || !IsWindowVisible(m_hwnd)) return;
     m_needHgSurfaceBounce = false;
     RECT wr{};
     if (GetWindowRect(m_hwnd, &wr)) {
@@ -785,7 +790,7 @@ void FinderPreviewWing::Paint(HDC targetDc) {
         rt->CreateSolidColorBrush(macui::D2DColor(0xFFFFFF, 1.0f), &br);
         if (br) {
             const maci18n::UiLang lang = maci18n::GetUiLang();
-            const bool isHg = (m_theme.backdropMode == 2);
+            const bool isHg = (m_theme.backdropMode >= 2);
             const bool acrylicOn = (m_theme.backdropMode == 1) && m_theme.transparency > 0.005f;
             const D2D1_COLOR_F accent = macui::GetThemeAccentD2D(m_theme, 1.0f);
             const D2D1_RECT_F localRect = D2D1::RectF(0, 0, curDipW, wingH);
@@ -805,7 +810,10 @@ void FinderPreviewWing::Paint(HDC targetDc) {
             macui::FillThemeGradientBackdrop(rt, alignedOwnerRect, localRect, m_theme, 1.0f, true);
 
             // Exterior mode keeps glass airy; Overlay mode uses richer frosted scrim so Size column never bleeds through.
-            float veilAlpha = isHg
+            const bool isTintHg = (m_theme.backdropMode == 3);
+            float veilAlpha = isTintHg
+                ? (m_lastIsExterior ? 0.38f : 0.68f) * m_theme.UltraScrimScale()
+                : isHg
                 ? (m_lastIsExterior ? 0.08f : 0.36f)
                 : (m_lastIsExterior ? (acrylicOn ? 0.30f : 0.58f) : (acrylicOn ? 0.78f : 0.94f));
             br->SetColor(macui::D2DColor(0x0A0D14, veilAlpha));
@@ -1108,6 +1116,7 @@ LRESULT CALLBACK FinderPreviewWing::WndProc(HWND hwnd, UINT msg, WPARAM wParam, 
 
 LRESULT FinderPreviewWing::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == hyperglass::HyperGlassHost::ReadyMessage()) {
+        m_hyperGlass.UpdateBounds();
         if (IsWindowVisible(m_hwnd)) Paint();
         return 0;
     }

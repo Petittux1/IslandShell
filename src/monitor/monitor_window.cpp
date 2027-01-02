@@ -364,7 +364,7 @@ void MacMonitorWindow::CreateChildControls() {
         0, 0, 100, 20,
         m_hwnd, reinterpret_cast<HMENU>(2003), hInst, nullptr);
     RebuildEditFont();
-    macui::SetSearchCue(m_searchEdit, m_theme.backdropMode == 2, SearchPlaceholder());
+    macui::SetSearchCue(m_searchEdit, m_theme.backdropMode >= 2, SearchPlaceholder());
 
     SetWindowLongPtrW(m_searchEdit, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     m_origSearchProc = reinterpret_cast<WNDPROC>(
@@ -376,7 +376,7 @@ void MacMonitorWindow::RebuildEditFont() {
     int fontPx = -macui::DipToPx(13.0f, m_dpiScale);
     m_editFont = CreateFontW(fontPx, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                             m_theme.backdropMode == 2 ? ANTIALIASED_QUALITY : CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, macui::kFontUi);
+                             m_theme.backdropMode >= 2 ? ANTIALIASED_QUALITY : CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, macui::kFontUi);
     SendMessageW(m_searchEdit, WM_SETFONT, reinterpret_cast<WPARAM>(m_editFont), TRUE);
     if (old) DeleteObject(old);
 }
@@ -403,22 +403,32 @@ LRESULT CALLBACK MacMonitorWindow::SearchEditProc(HWND hwnd, UINT msg, WPARAM wP
 void MacMonitorWindow::ApplyTheme(const macui::GradientTheme& theme) {
     m_theme = theme;
     m_bgCacheValid = false;
+    const bool wantHg = (m_theme.backdropMode >= 2);
+    const bool hadHg = (m_lastBackdropMode >= 2);
     const bool wantAcrylic = (m_theme.backdropMode == 1) && m_theme.transparency > 0.005f;
-    if (m_hwnd && (wantAcrylic != m_lastAcrylicEnabled || m_theme.backdropMode != m_lastBackdropMode)) {
+    if (!wantHg) {
+        macui::GlassExposeHandler() = nullptr;
+        m_hyperGlass.Detach();
+    }
+    if (m_hwnd && (wantHg != hadHg || wantAcrylic != m_lastAcrylicEnabled)) {
         m_lastAcrylicEnabled = wantAcrylic;
-        m_lastBackdropMode = m_theme.backdropMode;
         UpdateLiquidGlassMargins();
         SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
-    macui::SyncEditGlassLayer(m_searchEdit, m_theme.backdropMode == 2, macui::GetThemeSurfacePalette(m_theme).surface);
-    if (m_hwnd && m_theme.backdropMode == 2) {
+    m_lastBackdropMode = m_theme.backdropMode;
+    macui::SyncEditGlassLayer(m_searchEdit, wantHg, macui::GetThemeSurfacePalette(m_theme).surface);
+    if (m_hwnd && wantHg) {
         if (m_hyperGlass.Attach(m_hwnd, false)) {
+            macui::GlassExposeHandler() = [this](int phase) { m_hyperGlass.ExposeForCapture(phase); };
             hyperglass::HyperGlassParams hp{};
             hp.frost = m_theme.hgFrost;
             hp.refraction = m_theme.hgRefraction;
             hp.tint = m_theme.hgTint;
             hp.saturation = m_theme.hgSaturation;
+            if (m_theme.backdropMode == 3) {
+                hyperglass::ApplyUltraGlassTuning(hp, m_theme);
+            }
             hp.freezeUnfocused = m_theme.hgFreezeUnfocused;
             hp.cornerRadiusPx = 12.0f * m_dpiScale;
             m_hyperGlass.SetParams(hp);
@@ -426,14 +436,12 @@ void MacMonitorWindow::ApplyTheme(const macui::GradientTheme& theme) {
                 : (m_theme.hgFreezeUnfocused ? hyperglass::GlassCare::Frozen : hyperglass::GlassCare::Behind));
             m_hyperGlass.RenderNow();
         }
-    } else {
-        m_hyperGlass.Detach();
     }
     const auto pal = macui::GetThemeSurfacePalette(m_theme);
     macui::SetDarkHeaderThemeColors(pal.header, pal.headerHot, pal.headerSep);
     if (m_searchEdit) {
         RebuildEditFont();
-        macui::SetSearchCue(m_searchEdit, m_theme.backdropMode == 2, SearchPlaceholder());
+        macui::SetSearchCue(m_searchEdit, m_theme.backdropMode >= 2, SearchPlaceholder());
     }
     if (m_editBgBrush) DeleteObject(m_editBgBrush);
     m_editBgBrush = CreateSolidBrush(pal.surface);
@@ -523,7 +531,7 @@ void MacMonitorWindow::LayoutChildren() {
 
 void MacMonitorWindow::UpdateLiquidGlassMargins(bool forceRefresh) {
     if (!m_hwnd) return;
-    const bool isHg = (m_theme.backdropMode == 2);
+    const bool isHg = (m_theme.backdropMode >= 2);
     MARGINS m = isHg
         ? MARGINS{-1, -1, -1, -1}
         : MARGINS{
@@ -624,10 +632,11 @@ void MacMonitorWindow::Render(HDC targetDc) {
     const uint32_t effAccentRgb = macui::GetEffectiveAccentRgb(m_theme);
     const D2D1_COLOR_F accentD2D = macui::GetThemeAccentD2D(m_theme);
     const auto pal = macui::GetThemeSurfacePalette(m_theme);
-    const bool isHg = (m_theme.backdropMode == 2);
+    const bool isHg = (m_theme.backdropMode >= 2);
+    const bool isTintHg = (m_theme.backdropMode == 3);
     const D2D1_COLOR_F canvasD2D = D2D1::ColorF(
         GetRValue(pal.canvas) / 255.0f, GetGValue(pal.canvas) / 255.0f, GetBValue(pal.canvas) / 255.0f,
-        isHg ? 0.20f : 1.0f);
+        isTintHg ? 0.68f * m_theme.UltraScrimScale() : (isHg ? 0.20f : 1.0f));
     const D2D1_COLOR_F surfaceD2D = D2D1::ColorF(
         GetRValue(pal.surface) / 255.0f, GetGValue(pal.surface) / 255.0f, GetBValue(pal.surface) / 255.0f, 1.0f);
 
@@ -880,7 +889,7 @@ void MacMonitorWindow::DrawAreaChart(const D2D1_RECT_F& rect, const float* value
     auto palPerf = macui::GetThemeSurfacePalette(m_theme);
     D2D1_COLOR_F cardPerfBg = D2D1::ColorF(
         GetRValue(palPerf.surface) / 255.0f, GetGValue(palPerf.surface) / 255.0f, GetBValue(palPerf.surface) / 255.0f,
-        (m_theme.backdropMode == 2) ? 0.36f : 0.72f);
+        (m_theme.backdropMode == 3) ? 0.60f * m_theme.UltraScrimScale() : ((m_theme.backdropMode == 2) ? 0.36f : 0.72f));
     m_rt->CreateSolidColorBrush(cardPerfBg, &brush);
     if (!brush) return;
 
@@ -1762,15 +1771,23 @@ LRESULT CALLBACK MacMonitorWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, L
 }
 
 LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (macui::HandleGlassExposeMessage(m_hwnd, msg, wParam)) return 0;
     if (macui::HandleOpenAnimUncloakMessage(m_hwnd, msg, wParam)) {
         UpdateLiquidGlassMargins(true);
         SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         if (m_hyperGlass.IsAttached()) {
-            m_hyperGlass.UpdateBounds();
+            m_hyperGlass.RevealNow();
             m_hyperGlass.RenderNow();
         }
         Render();
+        return 0;
+    }
+    if (msg == hyperglass::HyperGlassHost::ReadyMessage()) {
+        if (m_hyperGlass.IsAttached()) {
+            m_hyperGlass.UpdateBounds();
+            Render();
+        }
         return 0;
     }
     if (msg == macui::GetGradientThemeChangedMessage()) {
@@ -1793,7 +1810,7 @@ LRESULT MacMonitorWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
         }
         if (m_searchEdit) {
-            macui::SetSearchCue(m_searchEdit, m_theme.backdropMode == 2, SearchPlaceholder());
+            macui::SetSearchCue(m_searchEdit, m_theme.backdropMode >= 2, SearchPlaceholder());
 
         }
         if (m_procTable) {

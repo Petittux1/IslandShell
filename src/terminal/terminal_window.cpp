@@ -219,17 +219,32 @@ bool MacTerminalWindow::Create(const std::wstring& initialCwd, ShellKind initial
 
 void MacTerminalWindow::ApplyTheme(const macui::GradientTheme& th) {
     m_theme = th;
-    bool wantAcrylic = (m_theme.backdropMode == 1);
-    m_lastAcrylic = wantAcrylic;
-    MARGINS m{-1, -1, -1, -1};
-    macui::ApplyMacLiquidGlassBackdrop(m_hwnd, m, wantAcrylic, false, m_theme.backdropMode == 2);
-    if (m_theme.backdropMode == 2) {
+    const bool wantHg = (m_theme.backdropMode >= 2);
+    const bool hadHg = (m_lastBackdropMode >= 2);
+    const bool wantAcrylic = (m_theme.backdropMode == 1) && m_theme.transparency > 0.005f;
+    if (!wantHg) {
+        macui::GlassExposeHandler() = nullptr;
+        m_hyperGlass.Detach();
+    }
+    if (m_hwnd && (m_lastBackdropMode < 0 || wantHg != hadHg || wantAcrylic != m_lastAcrylic)) {
+        m_lastAcrylic = wantAcrylic;
+        MARGINS m{-1, -1, -1, -1};
+        macui::ApplyMacLiquidGlassBackdrop(m_hwnd, m, wantAcrylic, false, wantHg);
+        SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+    m_lastBackdropMode = m_theme.backdropMode;
+    if (m_hwnd && wantHg) {
         if (m_hyperGlass.Attach(m_hwnd, false)) {
+            macui::GlassExposeHandler() = [this](int phase) { m_hyperGlass.ExposeForCapture(phase); };
             hyperglass::HyperGlassParams hp{};
             hp.frost = m_theme.hgFrost;
             hp.refraction = m_theme.hgRefraction;
             hp.tint = m_theme.hgTint;
             hp.saturation = m_theme.hgSaturation;
+            if (m_theme.backdropMode == 3) {
+                hyperglass::ApplyUltraGlassTuning(hp, m_theme);
+            }
             hp.freezeUnfocused = m_theme.hgFreezeUnfocused;
             hp.cornerRadiusPx = 12.0f * m_dpiScale;
             m_hyperGlass.SetParams(hp);
@@ -237,8 +252,6 @@ void MacTerminalWindow::ApplyTheme(const macui::GradientTheme& th) {
                 : (m_theme.hgFreezeUnfocused ? hyperglass::GlassCare::Frozen : hyperglass::GlassCare::Behind));
             m_hyperGlass.RenderNow();
         }
-    } else {
-        m_hyperGlass.Detach();
     }
     Render();
 }
@@ -556,6 +569,7 @@ void MacTerminalWindow::ShowSettingsMenu() {
         mk(30, maci18n::T(L"Opaque", L"Opaque", L"\u4e0d\u900f\u660e"), m_theme.backdropMode == 0),
         mk(31, maci18n::T(L"Acrylic", L"Acrylique", L"\u4e9a\u514b\u529b"), m_theme.backdropMode == 1),
         mk(32, L"HyperGlass", m_theme.backdropMode == 2),
+        mk(33, L"UltraGlass", m_theme.backdropMode == 3),
     };
     macui::GlassMenuItem cuMenu{}; cuMenu.label = maci18n::T(L"Cursor Style", L"Style du curseur", L"\u5149\u6807\u6837\u5f0f"); cuMenu.iconGlyph = L'\uE70F';
     cuMenu.children = {
@@ -565,11 +579,30 @@ void MacTerminalWindow::ShowSettingsMenu() {
     };
 
     std::vector<macui::GlassMenuItem> items = {shMenu, szMenu, bgMenu, cuMenu};
-    // HyperGlass presets: ids 100+ (10 per setting), values in percent.
-    float* const hgFields[4] = {&m_theme.hgFrost, &m_theme.hgRefraction, &m_theme.hgTint, &m_theme.hgSaturation};
+    // HyperGlass / UltraGlass presets: ids 100+ (10 per setting), values in percent.
+    const bool isUgMenu = (m_theme.backdropMode == 3);
+    float* const hgFields[4] = {
+        isUgMenu ? &m_theme.ugFrost : &m_theme.hgFrost,
+        isUgMenu ? &m_theme.ugRefraction : &m_theme.hgRefraction,
+        isUgMenu ? &m_theme.ugTint : &m_theme.hgTint,
+        isUgMenu ? &m_theme.ugSaturation : &m_theme.hgSaturation,
+    };
     static const int kPresets[4][5] = {{0, 25, 45, 65, 90}, {0, 25, 45, 65, 90}, {0, 20, 35, 55, 80}, {80, 100, 118, 140, 170}};
+    static const int kUgTrPresets[5] = {0, 25, 45, 65, 85};
     std::wstring presetText[4][5];
-    if (m_theme.backdropMode == 2) {
+    std::wstring ugTrText[5];
+    if (m_theme.backdropMode >= 2) {
+        if (isUgMenu) {
+            macui::GlassMenuItem trMenu{};
+            trMenu.label = maci18n::T(L"UltraGlass Transparency", L"Transparence UltraGlass", L"UltraGlass \u900f\u660e\u5ea6");
+            trMenu.iconGlyph = L'\uE790';
+            for (int i = 0; i < 5; i++) {
+                ugTrText[i] = std::to_wstring(kUgTrPresets[i]) + L"%";
+                trMenu.children.push_back(mk(160 + i, ugTrText[i].c_str(),
+                                             std::lround(m_theme.ugTransparency * 100.0f) == kUgTrPresets[i]));
+            }
+            items.push_back(trMenu);
+        }
         const PCWSTR names[4] = {
             maci18n::T(L"Frost (Blur)", L"Givre (Flou)", L"\u78e8\u7802 (\u6a21\u7cca)"), maci18n::T(L"Refraction", L"R\u00e9fraction", L"\u6298\u5c04"),
             maci18n::T(L"Tint", L"Teinte", L"\u7740\u8272"), maci18n::T(L"Saturation", L"Saturation", L"\u9971\u548c\u5ea6")};
@@ -592,9 +625,13 @@ void MacTerminalWindow::ShowSettingsMenu() {
         SaveSettings();
         RebuildFonts();
         ResizeAllPtys();
-    } else if (cmd >= 30 && cmd <= 32) {
+    } else if (cmd >= 30 && cmd <= 33) {
         m_theme.backdropMode = cmd - 30;
         m_theme.transparencyEnabled = (m_theme.backdropMode != 0);
+        macui::SaveAndBroadcastGradientTheme(m_theme);
+        ApplyTheme(m_theme);
+    } else if (cmd >= 160 && cmd < 165) {
+        m_theme.ugTransparency = kUgTrPresets[cmd - 160] / 100.0f;
         macui::SaveAndBroadcastGradientTheme(m_theme);
         ApplyTheme(m_theme);
     } else if ((cmd >= 100 && cmd < 140) || cmd == 150) {
@@ -638,7 +675,8 @@ void MacTerminalWindow::Render(HDC targetDc) {
     rt->CreateSolidColorBrush(macui::kCanvasD2D(), &br);
     if (br) {
         const D2D1_RECT_F fullR = D2D1::RectF(0, 0, winW, winH);
-        const float bgAlpha = (m_theme.backdropMode == 0) ? 1.0f : (m_theme.backdropMode == 2 ? 0.12f : 0.78f);
+        const float bgAlpha = (m_theme.backdropMode == 0) ? 1.0f
+            : (m_theme.backdropMode == 2 ? 0.12f : (m_theme.backdropMode == 3 ? 0.68f * m_theme.UltraScrimScale() : 0.78f));
         macui::FillThemeGradientBackdrop(rt, fullR, fullR, m_theme, bgAlpha, m_theme.backdropMode != 0);
 
         const uint32_t effAccent = macui::GetEffectiveAccentRgb(m_theme);
@@ -683,7 +721,8 @@ void MacTerminalWindow::Render(HDC targetDc) {
                 const Pane& pane = *tab->panes[pi];
                 const bool focusedPane = (static_cast<int>(pi) == tab->activePane);
                 D2D1_ROUNDED_RECT prr = D2D1::RoundedRect(pane.rect, 10.0f, 10.0f);
-                br->SetColor(RgbColor(0x0E1017, m_theme.backdropMode == 0 ? 0.96f : (m_theme.backdropMode == 2 ? 0.18f : 0.72f)));
+                br->SetColor(RgbColor(0x0E1017, m_theme.backdropMode == 0 ? 0.96f
+                    : (m_theme.backdropMode == 2 ? 0.18f : (m_theme.backdropMode == 3 ? 0.68f * m_theme.UltraScrimScale() : 0.72f))));
                 rt->FillRoundedRectangle(prr, br.Get());
                 br->SetColor(focusedPane && tab->panes.size() > 1 ? accent : RgbColor(0xFFFFFF, 0.09f));
                 rt->DrawRoundedRectangle(prr, br.Get(), focusedPane && tab->panes.size() > 1 ? 1.5f : 1.0f);
@@ -794,11 +833,19 @@ LRESULT CALLBACK MacTerminalWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPAR
 }
 
 LRESULT MacTerminalWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
+    if (macui::HandleGlassExposeMessage(m_hwnd, msg, wp)) return 0;
     if (macui::HandleOpenAnimUncloakMessage(m_hwnd, msg, wp)) {
         ApplyTheme(m_theme);
         if (m_hyperGlass.IsAttached()) {
-            m_hyperGlass.UpdateBounds();
+            m_hyperGlass.RevealNow();
             m_hyperGlass.RenderNow();
+        }
+        return 0;
+    }
+    if (msg == hyperglass::HyperGlassHost::ReadyMessage()) {
+        if (m_hyperGlass.IsAttached()) {
+            m_hyperGlass.UpdateBounds();
+            Render();
         }
         return 0;
     }

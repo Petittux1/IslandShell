@@ -184,6 +184,7 @@ GradientTheme ParseThemeText(const std::string& text) {
     GradientTheme t;
     size_t pos = 0;
     bool sawBackdropMode = false;
+    bool legacyTintOnly = false;
     while (pos < text.size()) {
         size_t eol = text.find('\n', pos);
         if (eol == std::string::npos) eol = text.size();
@@ -214,12 +215,18 @@ GradientTheme ParseThemeText(const std::string& text) {
             else if (k == "accentRgb") t.accentRgb = ParseHexRgb(v, t.accentRgb);
             else if (k == "transparencyEnabled") t.transparencyEnabled = (v == "1");
             else if (k == "transparency") t.transparency = ParseFloat(v, t.transparency, 0.0f, 1.0f);
-            else if (k == "backdropMode") { t.backdropMode = std::clamp(std::atoi(v.c_str()), 0, 2); sawBackdropMode = true; }
+            else if (k == "backdropMode") { t.backdropMode = std::clamp(std::atoi(v.c_str()), 0, 3); sawBackdropMode = true; }
             else if (k == "hgFrost") t.hgFrost = ParseFloat(v, t.hgFrost, 0.0f, 1.0f);
             else if (k == "hgRefraction") t.hgRefraction = ParseFloat(v, t.hgRefraction, 0.0f, 1.0f);
             else if (k == "hgTint") t.hgTint = ParseFloat(v, t.hgTint, 0.0f, 1.0f);
             else if (k == "hgSaturation") t.hgSaturation = ParseFloat(v, t.hgSaturation, 0.5f, 1.8f);
+            else if (k == "ugTransparency") t.ugTransparency = ParseFloat(v, t.ugTransparency, 0.0f, 1.0f);
+            else if (k == "ugFrost") t.ugFrost = ParseFloat(v, t.ugFrost, 0.0f, 1.0f);
+            else if (k == "ugRefraction") t.ugRefraction = ParseFloat(v, t.ugRefraction, 0.0f, 1.0f);
+            else if (k == "ugTint") t.ugTint = ParseFloat(v, t.ugTint, 0.0f, 1.0f);
+            else if (k == "ugSaturation") t.ugSaturation = ParseFloat(v, t.ugSaturation, 0.5f, 1.8f);
             else if (k == "hgFreezeUnfocused") t.hgFreezeUnfocused = (v == "1");
+            else if (k == "hgTintOnly") legacyTintOnly = (v == "1");
             else if (k == "macosIconsFinder") t.macosIconsFinder = (v == "1");
             else if (k == "macosIconsDesktop") t.macosIconsDesktop = (v == "1");
             else if (k == "macosFolderTint") t.macosFolderTint = (v == "1");
@@ -241,6 +248,8 @@ GradientTheme ParseThemeText(const std::string& text) {
     } else {
         t.transparencyEnabled = (t.backdropMode != 0);
     }
+    // Backward compatibility: the old HyperGlass "tinted glass" flag is now the UltraGlass mode.
+    if (legacyTintOnly && t.backdropMode == 2) t.backdropMode = 3;
     return t;
 }
 
@@ -269,6 +278,11 @@ std::string FormatThemeText(const GradientTheme& t) {
         "hgRefraction=%.4f\n"
         "hgTint=%.4f\n"
         "hgSaturation=%.4f\n"
+        "ugTransparency=%.4f\n"
+        "ugFrost=%.4f\n"
+        "ugRefraction=%.4f\n"
+        "ugTint=%.4f\n"
+        "ugSaturation=%.4f\n"
         "hgFreezeUnfocused=%d\n"
         "macosIconsFinder=%d\n"
         "macosIconsDesktop=%d\n"
@@ -286,11 +300,16 @@ std::string FormatThemeText(const GradientTheme& t) {
         t.accentRgb & 0xFFFFFF,
         t.transparencyEnabled ? 1 : 0,
         std::clamp(t.transparency, 0.0f, 1.0f),
-        std::clamp(t.backdropMode, 0, 2),
+        std::clamp(t.backdropMode, 0, 3),
         std::clamp(t.hgFrost, 0.0f, 1.0f),
         std::clamp(t.hgRefraction, 0.0f, 1.0f),
         std::clamp(t.hgTint, 0.0f, 1.0f),
         std::clamp(t.hgSaturation, 0.5f, 1.8f),
+        std::clamp(t.ugTransparency, 0.0f, 1.0f),
+        std::clamp(t.ugFrost, 0.0f, 1.0f),
+        std::clamp(t.ugRefraction, 0.0f, 1.0f),
+        std::clamp(t.ugTint, 0.0f, 1.0f),
+        std::clamp(t.ugSaturation, 0.5f, 1.8f),
         t.hgFreezeUnfocused ? 1 : 0,
         t.macosIconsFinder ? 1 : 0,
         t.macosIconsDesktop ? 1 : 0,
@@ -1129,11 +1148,27 @@ void FillThemeGradientBackdrop(ID2D1RenderTarget* rt,
 
     ComPtr<ID2D1SolidColorBrush> base;
     ThemeSurfacePalette pal = GetThemeSurfacePalette(theme);
-    const bool isHg = isGlassRegion && (theme.backdropMode == 2);
+    const bool isHg = isGlassRegion && (theme.backdropMode >= 2);
+    const bool isTintHg = isGlassRegion && (theme.backdropMode == 3);
     const bool useGlass = isGlassRegion && theme.transparencyEnabled && theme.transparency > 0.005f;
     const float tr = std::clamp(theme.transparency, 0.0f, 1.0f);
-    if (isHg) {
-        // Leave alpha = 0 so the optical HyperGlass underlay shines through at full clarity.
+    if (isTintHg) {
+        // UltraGlass (backdropMode 3): the underlay already mixes the generated theme source
+        // with the live desktop according to the transparency slider. Only a neutral scrim
+        // scaled by the same slider is added here for text contrast, never a second gradient.
+        const float veil = std::clamp(0.40f * theme.UltraScrimScale() / std::max(0.05f, surfaceAlphaScale),
+                                      0.0f, 0.60f);
+        if (veil > 0.004f && SUCCEEDED(rt->CreateSolidColorBrush(D2DColor(0x0B0D12, veil), &base)) && base) {
+            rt->FillRectangle(targetRect, base.Get());
+        }
+    } else if (isHg) {
+        // HyperGlass: only a neutral scrim here. The underlay supplies all color/blur; stacking
+        // a second D2D gradient on top makes theme gradients fight the desktop behind the glass
+        // (colored patches and legible underlying text on the sidebar/sides).
+        const float veil = std::clamp(0.18f / std::max(0.05f, surfaceAlphaScale), 0.0f, 0.28f);
+        if (SUCCEEDED(rt->CreateSolidColorBrush(D2DColor(0x0B0D12, veil), &base)) && base) {
+            rt->FillRectangle(targetRect, base.Get());
+        }
     } else if (useGlass) {
         const float baseAlpha = std::clamp(0.78f * (1.0f - tr) * surfaceAlphaScale, 0.0f, 1.0f);
         if (baseAlpha > 0.004f && SUCCEEDED(rt->CreateSolidColorBrush(D2DColor(0x0B0D12, baseAlpha), &base)) && base) {
@@ -1148,7 +1183,9 @@ void FillThemeGradientBackdrop(ID2D1RenderTarget* rt,
         }
     }
 
-    if (theme.enabled) {
+    // HyperGlass / UltraGlass: no D2D gradient/glow overlay — the optical glass underlay
+    // is the single source of color, so theme gradients never fight the desktop behind it.
+    if (theme.enabled && !isHg && !isTintHg) {
         float winW = std::max(1.0f, windowRect.right - windowRect.left);
         float winH = std::max(1.0f, windowRect.bottom - windowRect.top);
         float cx = windowRect.left + winW * 0.5f;
@@ -1156,11 +1193,9 @@ void FillThemeGradientBackdrop(ID2D1RenderTarget* rt,
         float rad = theme.angleDeg * (kPi / 180.0f);
         float dx = std::cos(rad) * winW * 0.62f;
         float dy = std::sin(rad) * winH * 0.62f;
-        float alpha = isHg
-            ? std::clamp(theme.intensity * 0.56f * surfaceAlphaScale * 0.30f, 0.03f, 0.22f)
-            : (useGlass
-                ? std::clamp(theme.intensity * (0.56f - tr * 0.28f) * surfaceAlphaScale, 0.08f, 0.56f)
-                : std::clamp(theme.intensity * 0.56f * surfaceAlphaScale, 0.06f, 0.60f));
+        float alpha = useGlass
+            ? std::clamp(theme.intensity * (0.56f - tr * 0.28f) * surfaceAlphaScale, 0.08f, 0.56f)
+            : std::clamp(theme.intensity * 0.56f * surfaceAlphaScale, 0.06f, 0.60f);
 
         int count = std::clamp(theme.colorCount, 1, 3);
         D2D1_GRADIENT_STOP stops[3]{};

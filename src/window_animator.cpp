@@ -1480,7 +1480,8 @@ void WindowAnimator::RestoreWindowAfterAnim(HWND hWnd) {
                           (GetPropW(hWnd, L"MacAnim_AlphaCloaked") != nullptr));
     if ((wasHookCloaked || hasProp) && IsWindow(hWnd) && m_msgUncloak != 0) {
         DWORD_PTR res = 0;
-        SendMessageTimeoutW(hWnd, m_msgUncloak, 0, 0, SMTO_NORMAL, 250, &res);
+        // The app may spend up to ~200 ms revealing its glass underlay inside this handler.
+        SendMessageTimeoutW(hWnd, m_msgUncloak, 0, 0, SMTO_NORMAL, 450, &res);
         DWORD cloaked = 0;
         const bool stillCloaked =
             IsWindow(hWnd) &&
@@ -2110,6 +2111,184 @@ void WindowAnimator::EndAnim(HWND hWnd) {
     }
 }
 
+namespace {
+// True when the composed capture differs from the bare desktop by more than a few pixels.
+bool PixelsDiffer(const uint8_t* a, const uint8_t* b, size_t total) {
+    if (!a || !b) return true;
+    const size_t step = std::max<size_t>(1, total / 4096);
+    size_t diff = 0, n = 0;
+    for (size_t i = 0; i < total; i += step, n++) {
+        uint32_t x, y;
+        memcpy(&x, a + i * 4, 4);
+        memcpy(&y, b + i * 4, 4);
+        const uint32_t m = x ^ y;
+        if ((m & 0xFF) > 8 || ((m >> 8) & 0xFF) > 8 || ((m >> 16) & 0xFF) > 8) diff++;
+    }
+    return diff * 200 > n;  // > 0.5 %
+}
+}  // namespace
+
+// Glass windows (HyperGlass underlay, DWM Acrylic) have no opaque backing of their own: the final
+// look exists only once DWM composes them, so PrintWindow yields the chrome over black and the
+// open animation plays on a black card. While the window is cloaked for its open animation:
+// cover its rect with an opaque, capture-excluded window showing the desktop, uncloak the real
+// window for a few frames beneath that cover, capture the composed screen rect (the cover is
+// invisible to captures, the finished window is not), cloak it again. The ghost then animates
+// the exact pixels the window will have when it appears.
+bool WindowAnimator::CaptureCompositedGlass(HWND hWnd, const RECT& extRc, Snapshot& outSnap) {
+    static const UINT kExposeMsg = RegisterWindowMessageW(kAnimHookGlassExposeMsg);
+    if (!kExposeMsg) return false;
+    const double start = QpcSeconds();
+    // Cover the FULL GetWindowRect plus a DPI-scaled DWM drop-shadow margin, not just the visible
+    // frame bounds: on Win11 (especially 150%+ DPI), DWM paints a wide translucent shadow/border
+    // halo outside DWMWA_EXTENDED_FRAME_BOUNDS that would flash before the animation starts.
+    RECT winRc{};
+    if (!GetWindowRect(hWnd, &winRc)) return false;
+    RECT padRc = winRc;
+    const UINT winDpi = GetDpiForWindow(hWnd);
+    const float dpiScale = (winDpi > 0) ? (static_cast<float>(winDpi) / 96.0f) : 1.0f;
+    const int kPad = std::max(80, static_cast<int>(std::lround(80.0f * dpiScale)));
+    padRc.left -= kPad;
+    padRc.top -= kPad;
+    padRc.right += kPad;
+    padRc.bottom += kPad;
+    MONITORINFO mi{sizeof(mi)};
+    if (GetMonitorInfoW(MonitorFromRect(&winRc, MONITOR_DEFAULTTONEAREST), &mi)) {
+        padRc.left = std::max(padRc.left, mi.rcMonitor.left);
+        padRc.top = std::max(padRc.top, mi.rcMonitor.top);
+        padRc.right = std::min(padRc.right, mi.rcMonitor.right);
+        padRc.bottom = std::min(padRc.bottom, mi.rcMonitor.bottom);
+    }
+    Snapshot coverSnap;
+    if (!CaptureScreenRectBgra(hWnd, padRc, coverSnap)) return false;
+    const int cw = coverSnap.width;
+    const int ch = coverSnap.height;
+    const int w = extRc.right - extRc.left;
+    const int h = extRc.bottom - extRc.top;
+    const int offX = extRc.left - padRc.left;
+    const int offY = extRc.top - padRc.top;
+    if (w < 64 || h < 64 || offX < 0 || offY < 0 || offX + w > cw || offY + h > ch) return false;
+
+    EnsureGhostClassRegistered();
+    HWND cover = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED,
+        kGhostClass, L"", WS_POPUP, padRc.left, padRc.top, cw, ch, nullptr, nullptr,
+        GetModuleHandleW(nullptr), nullptr);
+    bool coverShown = false;
+    HDC screenDc = GetDC(nullptr);
+    HDC memDc = cover ? CreateCompatibleDC(screenDc) : nullptr;
+    void* bits = nullptr;
+    HBITMAP bmp = nullptr;
+    HBITMAP oldBmp = nullptr;
+    if (memDc) {
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = cw;
+        bmi.bmiHeader.biHeight = -ch;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        bmp = CreateDIBSection(memDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (bmp && bits) {
+            memcpy(bits, coverSnap.bgra.data(), coverSnap.bgra.size());
+            oldBmp = static_cast<HBITMAP>(SelectObject(memDc, bmp));
+        }
+    }
+    if (bmp && bits) {
+        SetWindowDisplayAffinity(cover, WDA_EXCLUDEFROMCAPTURE);
+        POINT pt{padRc.left, padRc.top};
+        SIZE sz{cw, ch};
+        POINT src{0, 0};
+        BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, 0};
+        coverShown = UpdateLayeredWindow(cover, screenDc, &pt, &sz, memDc, &src, 0, &bf, ULW_OPAQUE) != FALSE;
+    }
+    if (oldBmp) SelectObject(memDc, oldBmp);
+    if (bmp) DeleteObject(bmp);
+    if (memDc) DeleteDC(memDc);
+    ReleaseDC(nullptr, screenDc);
+    if (!coverShown) {
+        if (cover) DestroyWindow(cover);
+        return false;
+    }
+    BOOL noTrans = TRUE;
+    DwmSetWindowAttribute(cover, DWMWA_TRANSITIONS_FORCEDISABLED, &noTrans, sizeof(noTrans));
+    DWORD noRound = 1;  // DWMWCP_DONOTROUND
+    DwmSetWindowAttribute(cover, static_cast<DWMWINDOWATTRIBUTE>(33), &noRound, sizeof(noRound));
+    ShowWindow(cover, SW_SHOWNOACTIVATE);
+    DwmFlush();
+    DwmFlush();
+
+    auto send = [&](int phase) {
+        DWORD_PTR res = 0;
+        return SendMessageTimeoutW(hWnd, kExposeMsg, static_cast<WPARAM>(phase), 0, SMTO_NORMAL, 400, &res) != 0;
+    };
+    bool ok = false;
+    if (send(0) && send(1)) {
+        // HyperGlass: the blurred backdrop lives in the app's underlay window; phase 1 does not
+        // return until the worker has presented + committed a glass frame while exposed, so the
+        // underlay is on screen and current as soon as send(1) returns.
+        if (GetPropW(hWnd, L"MacHgTransparent") != nullptr) {
+            DWORD targetPid = 0;
+            GetWindowThreadProcessId(hWnd, &targetPid);
+            struct Finder { DWORD pid; bool seen; } finder{targetPid, false};
+            const double underlayDeadline = QpcSeconds() + 0.40;
+            while (!finder.seen && QpcSeconds() < underlayDeadline) {
+                EnumWindows([](HWND w, LPARAM lp) -> BOOL {
+                    auto* f = reinterpret_cast<Finder*>(lp);
+                    WCHAR cls[64]{};
+                    DWORD wPid = 0;
+                    GetWindowThreadProcessId(w, &wPid);
+                    if (GetClassNameW(w, cls, 64) && wcscmp(cls, L"MacIslandDock_HyperGlassUnderlay") == 0 &&
+                        wPid == f->pid && IsWindowVisible(w)) {
+                        f->seen = true;
+                        return FALSE;
+                    }
+                    return TRUE;
+                }, reinterpret_cast<LPARAM>(&finder));
+                if (!finder.seen) { DwmFlush(); Sleep(1); }
+            }
+            // A freshly shown DComp underlay can take two DWM compositions to appear; one flush
+            // is not enough and the snapshot would catch the uncloaked window without its glass.
+            DwmFlush();
+            Sleep(10);
+            DwmFlush();
+        }
+        DwmFlush();
+        const double deadline = QpcSeconds() + 0.35;
+        const size_t total = static_cast<size_t>(cw) * ch;
+        while (QpcSeconds() < deadline) {
+            DwmFlush();
+            Snapshot s;
+            if (CaptureScreenRectBgra(hWnd, padRc, s) && s.width == cw && s.height == ch &&
+                PixelsDiffer(coverSnap.bgra.data(), s.bgra.data(), total)) {
+                // The animator needs the visible frame bounds only; crop it out of the padded capture.
+                outSnap.hwnd = hWnd;
+                outSnap.rect = extRc;
+                outSnap.width = w;
+                outSnap.height = h;
+                outSnap.bgra.resize(static_cast<size_t>(w) * h * 4);
+                for (int y = 0; y < h; ++y) {
+                    memcpy(outSnap.bgra.data() + static_cast<size_t>(y) * w * 4,
+                           s.bgra.data() + (static_cast<size_t>(y + offY) * cw + offX) * 4,
+                           static_cast<size_t>(w) * 4);
+                }
+                outSnap.capturedTick = s.capturedTick;
+                ok = true;
+                break;
+            }
+            Sleep(1);
+        }
+    }
+    send(2);
+    send(3);
+    DwmFlush();
+    DwmFlush();
+    DestroyWindow(cover);
+    TraceAnim(ok ? "glass_cap_ok" : "glass_cap_fail", hWnd,
+              static_cast<int>((QpcSeconds() - start) * 1000.0));
+    return ok;
+}
+
 bool WindowAnimator::CaptureWindowBgra(HWND hWnd, Snapshot& outSnap, bool allowFallbackBitBlt) {
     if (!hWnd || !IsWindow(hWnd) || IsIconic(hWnd)) return false;
     RECT winRc{};
@@ -2134,6 +2313,17 @@ bool WindowAnimator::CaptureWindowBgra(HWND hWnd, Snapshot& outSnap, bool allowF
         extRc = winRc;
         cropW = rawW;
         cropH = rawH;
+    }
+
+    // Open animation of a glass/acrylic window (cloaked, prop set by ApplyMacLiquidGlassBackdrop):
+    // take one composed capture of the finished window under a desktop-colored cover.
+    DWORD cloakedState = 0;
+    const bool isCloaked =
+        SUCCEEDED(DwmGetWindowAttribute(hWnd, DWMWA_CLOAKED, &cloakedState, sizeof(cloakedState))) &&
+        cloakedState != 0;
+    if (isCloaked && GetPropW(hWnd, L"MacAnim_CompositeOpen") != nullptr &&
+        CaptureCompositedGlass(hWnd, extRc, outSnap)) {
+        return true;
     }
 
     HDC screenDc = GetDC(nullptr);
@@ -2669,6 +2859,11 @@ void WindowAnimator::SpawnGpuRectAnim(HWND hWnd, int kind, const RECT& targetRec
             kGhostClass, L"", WS_POPUP,
             gx, gy, gw, gh, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (!hGhost) return;
+        // Keep animation ghosts out of every capture (WGC desktop mirror, screenshots, OBS).
+        // A HyperGlass session started before the ghost was created cannot exclude it via
+        // SetWindowExclusionList, and a captured ghost feeds the window's own gradient back
+        // into the glass (frozen blue/indigo tint until the window is focused again).
+        SetWindowDisplayAffinity(hGhost, WDA_EXCLUDEFROMCAPTURE);
 
         ComPtr<ID3D11Texture2D> srcTex;
         ComPtr<ID3D11ShaderResourceView> srv;
@@ -2928,6 +3123,10 @@ void WindowAnimator::SpawnGpuRectAnim(HWND hWnd, int kind, const RECT& targetRec
             guard.ReleaseOpenCount();
             RestoreWindowAfterAnim(hWnd);
             guard.restored = true;
+            // Let the re-revealed glass underlay be composited (two frames) before the ghost goes
+            // away, otherwise one dark glass-less frame flashes at the end of the animation.
+            DwmFlush();
+            Sleep(8);
             DwmFlush();
             StoreCloseSnapshot(std::move(snap));
             CleanupAnimResources(gpu, dcompTarget, dcompVisual, swapChain, rtv, backBuf, srv, srcTex);
@@ -3055,6 +3254,11 @@ void WindowAnimator::SpawnGenieAnim(HWND hWnd, bool minimize, const RECT& iconRe
             kGhostClass, L"", WS_POPUP,
             gx, gy, gw, gh, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (!hGhost) return;
+        // Keep animation ghosts out of every capture (WGC desktop mirror, screenshots, OBS).
+        // A HyperGlass session started before the ghost was created cannot exclude it via
+        // SetWindowExclusionList, and a captured ghost feeds the window's own gradient back
+        // into the glass (frozen blue/indigo tint until the window is focused again).
+        SetWindowDisplayAffinity(hGhost, WDA_EXCLUDEFROMCAPTURE);
 
         ComPtr<ID3D11Texture2D> srcTex;
         ComPtr<ID3D11ShaderResourceView> srv;
@@ -3226,6 +3430,10 @@ void WindowAnimator::SpawnGenieAnim(HWND hWnd, bool minimize, const RECT& iconRe
             guard.ReleaseOpenCount();
             RestoreWindowAfterAnim(hWnd);
             guard.restored = true;
+            // Let the re-revealed glass underlay be composited (two frames) before the ghost goes
+            // away, otherwise one dark glass-less frame flashes at the end of the animation.
+            DwmFlush();
+            Sleep(8);
             DwmFlush();
             StoreCloseSnapshot(std::move(snap));
             CleanupAnimResources(gpu, dcompTarget, dcompVisual, swapChain, rtv, backBuf, srv, srcTex);
@@ -3326,6 +3534,11 @@ void WindowAnimator::SpawnFoldAnim(HWND hWnd, bool minimize, const RECT& iconRec
             kGhostClass, L"", WS_POPUP,
             gx, gy, gw, gh, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (!hGhost) return;
+        // Keep animation ghosts out of every capture (WGC desktop mirror, screenshots, OBS).
+        // A HyperGlass session started before the ghost was created cannot exclude it via
+        // SetWindowExclusionList, and a captured ghost feeds the window's own gradient back
+        // into the glass (frozen blue/indigo tint until the window is focused again).
+        SetWindowDisplayAffinity(hGhost, WDA_EXCLUDEFROMCAPTURE);
 
         ComPtr<ID3D11Texture2D> srcTex;
         ComPtr<ID3D11ShaderResourceView> srv;
@@ -3563,6 +3776,11 @@ void WindowAnimator::SpawnCloseGpuAnim(Snapshot&& snap, CloseAnimStyle style, in
             kGhostClass, L"", WS_POPUP,
             gx, gy, gw, gh, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (!hGhost) return;
+        // Keep animation ghosts out of every capture (WGC desktop mirror, screenshots, OBS).
+        // A HyperGlass session started before the ghost was created cannot exclude it via
+        // SetWindowExclusionList, and a captured ghost feeds the window's own gradient back
+        // into the glass (frozen blue/indigo tint until the window is focused again).
+        SetWindowDisplayAffinity(hGhost, WDA_EXCLUDEFROMCAPTURE);
 
         ComPtr<ID3D11Texture2D> srcTex;
         ComPtr<ID3D11ShaderResourceView> srv;

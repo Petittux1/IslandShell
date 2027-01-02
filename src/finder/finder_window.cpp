@@ -482,7 +482,7 @@ bool MacFinderWindow::Create(const std::wstring& initialPath, const std::wstring
     m_lastAcrylicEnabled = (m_theme.backdropMode == 1) && m_theme.transparency > 0.005f;
     m_lastBackdropMode = m_theme.backdropMode;
     m_dpiScale = macui::GetWindowDpiScale(m_hwnd);
-    MARGINS glassMargins = (m_theme.backdropMode == 2)
+    MARGINS glassMargins = (m_theme.backdropMode >= 2)
         ? MARGINS{-1, -1, -1, -1}
         : MARGINS{
             macui::DipToPx(kSidebarW + kCardRadius, m_dpiScale),
@@ -490,7 +490,7 @@ bool MacFinderWindow::Create(const std::wstring& initialPath, const std::wstring
             macui::DipToPx(kTitlebarH + kCardRadius, m_dpiScale),
             macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale)
         };
-    macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, m_lastAcrylicEnabled, false, m_theme.backdropMode == 2);
+    macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, m_lastAcrylicEnabled, false, m_theme.backdropMode >= 2);
     SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
 
@@ -530,6 +530,10 @@ bool MacFinderWindow::Create(const std::wstring& initialPath, const std::wstring
 
     LayoutChildren();
     InvalidateRect(m_hwnd, nullptr, FALSE);
+    // Render the first glass frame while the window is still hidden: the prewarm capture
+    // contains the desktop without our window, so the underlay is ready the moment the open
+    // animation uncloaks the window (no black backing, no glass pop-in).
+    m_hyperGlass.Prewarm();
     macui::ShowWindowWithOpenAnim(m_hwnd);
     if (m_panes[0].listView && m_panes[0].listView->Hwnd()) SetFocus(m_panes[0].listView->Hwnd());
     return true;
@@ -676,7 +680,7 @@ void MacFinderWindow::CreateChildControls() {
         0, 0, 100, 20,
         m_hwnd, reinterpret_cast<HMENU>(1006), hInst, nullptr);
     RebuildEditFont();
-    macui::SetSearchCue(m_searchEdit, m_theme.backdropMode == 2, SearchPlaceholder());
+    macui::SetSearchCue(m_searchEdit, m_theme.backdropMode >= 2, SearchPlaceholder());
 
     SetWindowLongPtrW(m_searchEdit, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     m_origSearchProc = reinterpret_cast<WNDPROC>(
@@ -688,7 +692,7 @@ void MacFinderWindow::RebuildEditFont() {
     int fontPx = -macui::DipToPx(13.0f, m_dpiScale);
     m_editFont = CreateFontW(fontPx, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                             m_theme.backdropMode == 2 ? ANTIALIASED_QUALITY : CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, macui::kFontUi);
+                             m_theme.backdropMode >= 2 ? ANTIALIASED_QUALITY : CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, macui::kFontUi);
     SendMessageW(m_addressEdit, WM_SETFONT, reinterpret_cast<WPARAM>(m_editFont), TRUE);
     SendMessageW(m_searchEdit, WM_SETFONT, reinterpret_cast<WPARAM>(m_editFont), TRUE);
     if (old) DeleteObject(old);
@@ -721,11 +725,18 @@ void MacFinderWindow::EnsureGridImageList() {
 void MacFinderWindow::ApplyTheme(const macui::GradientTheme& theme) {
     m_theme = theme;
     m_bgCacheValid = false;
+    const bool wantHg = (m_theme.backdropMode >= 2);
+    const bool hadHg = (m_lastBackdropMode >= 2);
     const bool wantAcrylic = (m_theme.backdropMode == 1) && m_theme.transparency > 0.005f;
-    if (m_hwnd && (wantAcrylic != m_lastAcrylicEnabled || m_theme.backdropMode != m_lastBackdropMode)) {
+    // Detach the HyperGlass underlay BEFORE DWM transitions back to Acrylic/Opaque
+    // so the old DComp surface never overlaps the new backdrop during DwmFlush().
+    if (!wantHg) {
+        macui::GlassExposeHandler() = nullptr;
+        m_hyperGlass.Detach();
+    }
+    if (m_hwnd && (wantHg != hadHg || wantAcrylic != m_lastAcrylicEnabled)) {
         m_lastAcrylicEnabled = wantAcrylic;
-        m_lastBackdropMode = m_theme.backdropMode;
-        MARGINS glassMargins = (m_theme.backdropMode == 2)
+        MARGINS glassMargins = wantHg
             ? MARGINS{-1, -1, -1, -1}
             : MARGINS{
                 macui::DipToPx(kSidebarW + kCardRadius, m_dpiScale),
@@ -733,24 +744,29 @@ void MacFinderWindow::ApplyTheme(const macui::GradientTheme& theme) {
                 macui::DipToPx(kTitlebarH + kCardRadius, m_dpiScale),
                 macui::DipToPx(kFrameInset + kCardRadius, m_dpiScale)
             };
-        macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, wantAcrylic, false, m_theme.backdropMode == 2);
+        macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, wantAcrylic, false, wantHg);
         SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
+    m_lastBackdropMode = m_theme.backdropMode;
     macui::SetGlassMenuAccentColor(macui::GetEffectiveAccentRgb(m_theme));
     const auto pal = macui::GetThemeSurfacePalette(m_theme);
     macui::SetDarkHeaderThemeColors(pal.header, pal.headerHot, pal.headerSep);
     if (m_editBgBrush) DeleteObject(m_editBgBrush);
     m_editBgBrush = CreateSolidBrush(pal.surface);
-    macui::SyncEditGlassLayer(m_searchEdit, m_theme.backdropMode == 2, pal.surface);
-    macui::SyncEditGlassLayer(m_addressEdit, m_theme.backdropMode == 2, pal.surface);
-    if (m_hwnd && m_theme.backdropMode == 2) {
+    macui::SyncEditGlassLayer(m_searchEdit, wantHg, pal.surface);
+    macui::SyncEditGlassLayer(m_addressEdit, wantHg, pal.surface);
+    if (m_hwnd && wantHg) {
         if (m_hyperGlass.Attach(m_hwnd, false)) {
+            macui::GlassExposeHandler() = [this](int phase) { m_hyperGlass.ExposeForCapture(phase); };
             hyperglass::HyperGlassParams hp{};
             hp.frost = m_theme.hgFrost;
             hp.refraction = m_theme.hgRefraction;
             hp.tint = m_theme.hgTint;
             hp.saturation = m_theme.hgSaturation;
+            if (m_theme.backdropMode == 3) {
+                hyperglass::ApplyUltraGlassTuning(hp, m_theme, 220.0f);
+            }
             hp.freezeUnfocused = m_theme.hgFreezeUnfocused;
             hp.cornerRadiusPx = 12.0f * m_dpiScale;
             m_hyperGlass.SetParams(hp);
@@ -758,13 +774,11 @@ void MacFinderWindow::ApplyTheme(const macui::GradientTheme& theme) {
                 : (m_theme.hgFreezeUnfocused ? hyperglass::GlassCare::Frozen : hyperglass::GlassCare::Behind));
             m_hyperGlass.RenderNow();
         }
-    } else {
-        m_hyperGlass.Detach();
     }
 
     if (m_searchEdit) {
         RebuildEditFont();
-        macui::SetSearchCue(m_searchEdit, m_theme.backdropMode == 2, SearchPlaceholder());
+        macui::SetSearchCue(m_searchEdit, m_theme.backdropMode >= 2, SearchPlaceholder());
         RedrawWindow(m_searchEdit, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_UPDATENOW);
     }
     if (m_addressEdit) {
@@ -1151,7 +1165,7 @@ void MacFinderWindow::LayoutChildren() {
         int sw = std::max<int>(40, macui::DipToPx(m_searchRect.right - m_searchRect.left - 54.0f, m_dpiScale));
         int sh = macui::DipToPx(18.0f, m_dpiScale);
         SetWindowPos(m_searchEdit, nullptr, sx, sy, sw, sh, SWP_NOZORDER | SWP_NOACTIVATE);
-        if (m_theme.backdropMode == 2) {
+        if (m_theme.backdropMode >= 2) {
             RedrawWindow(m_searchEdit, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_UPDATENOW);
         }
     }
@@ -1470,10 +1484,11 @@ void MacFinderWindow::RenderChrome(HDC targetDc) {
     const D2D1_COLOR_F selFillD2D = macui::GetThemeSelectionFillD2D(m_theme);
     macui::SetGlassMenuAccentColor(macui::GetEffectiveAccentRgb(m_theme));
     const auto pal = macui::GetThemeSurfacePalette(m_theme);
-    const bool isHg = (m_theme.backdropMode == 2);
+    const bool isHg = (m_theme.backdropMode >= 2);
+    const bool isTintHg = (m_theme.backdropMode == 3);
     const D2D1_COLOR_F canvasD2D = D2D1::ColorF(
         GetRValue(pal.canvas) / 255.0f, GetGValue(pal.canvas) / 255.0f, GetBValue(pal.canvas) / 255.0f,
-        isHg ? 0.20f : 1.0f);
+        isTintHg ? 0.68f * m_theme.UltraScrimScale() : (isHg ? 0.20f : 1.0f));
     const D2D1_COLOR_F surfaceD2D = D2D1::ColorF(
         GetRValue(pal.surface) / 255.0f, GetGValue(pal.surface) / 255.0f, GetBValue(pal.surface) / 255.0f, 1.0f);
 
@@ -5155,8 +5170,9 @@ LRESULT CALLBACK MacFinderWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LP
 }
 
 LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (macui::HandleGlassExposeMessage(m_hwnd, msg, wParam)) return 0;
     if (macui::HandleOpenAnimUncloakMessage(m_hwnd, msg, wParam)) {
-        MARGINS glassMargins = (m_theme.backdropMode == 2)
+        MARGINS glassMargins = (m_theme.backdropMode >= 2)
             ? MARGINS{-1, -1, -1, -1}
             : MARGINS{
                 macui::DipToPx(kSidebarW + kCardRadius, m_dpiScale),
@@ -5166,14 +5182,22 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             };
         m_lastAcrylicEnabled = (m_theme.backdropMode == 1) && m_theme.transparency > 0.005f;
         m_lastBackdropMode = m_theme.backdropMode;
-        macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, m_lastAcrylicEnabled, true, m_theme.backdropMode == 2);
+        macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, m_lastAcrylicEnabled, true, m_theme.backdropMode >= 2);
         SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         if (m_hyperGlass.IsAttached()) {
-            m_hyperGlass.UpdateBounds();
+            m_hyperGlass.RevealNow();
             m_hyperGlass.RenderNow();
         }
         RenderChrome();
+        return 0;
+    }
+    if (msg == hyperglass::HyperGlassHost::ReadyMessage()) {
+        // First present done: the underlay now has a real frame and can be shown.
+        if (m_hyperGlass.IsAttached()) {
+            m_hyperGlass.UpdateBounds();
+            RenderChrome();
+        }
         return 0;
     }
     if (msg == macui::GetGradientThemeChangedMessage()) {
@@ -5184,7 +5208,7 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         SetWindowTextW(m_hwnd, maci18n::T(
             L"Finder - File Manager", L"Finder - Fichiers", L"\u8bbf\u8fbe - \u6587\u4ef6\u7ba1\u7406"));
         if (m_searchEdit) {
-            macui::SetSearchCue(m_searchEdit, m_theme.backdropMode == 2, SearchPlaceholder());
+            macui::SetSearchCue(m_searchEdit, m_theme.backdropMode >= 2, SearchPlaceholder());
 
         }
         m_places = GetSidebarPlaces();
@@ -5292,7 +5316,7 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             m_dpiScale = static_cast<float>(HIWORD(wParam)) / 96.0f;
             DiscardD2D();
             ApplyDetailsZoom();
-            MARGINS glassMargins = (m_theme.backdropMode == 2)
+            MARGINS glassMargins = (m_theme.backdropMode >= 2)
                 ? MARGINS{-1, -1, -1, -1}
                 : MARGINS{
                     macui::DipToPx(kSidebarW + kCardRadius, m_dpiScale),
@@ -5302,7 +5326,7 @@ LRESULT MacFinderWindow::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 };
             m_lastAcrylicEnabled = (m_theme.backdropMode == 1) && m_theme.transparency > 0.005f;
             m_lastBackdropMode = m_theme.backdropMode;
-            macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, m_lastAcrylicEnabled, false, m_theme.backdropMode == 2);
+            macui::ApplyMacLiquidGlassBackdrop(m_hwnd, glassMargins, m_lastAcrylicEnabled, false, m_theme.backdropMode >= 2);
             for (auto& p : m_panes) {
                 if (p.listView) p.listView->SetDpiScale(m_dpiScale);
                 if (p.photosView) p.photosView->SetDpiScale(m_dpiScale);

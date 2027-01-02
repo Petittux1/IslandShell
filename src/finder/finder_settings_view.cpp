@@ -262,33 +262,46 @@ void FinderSettingsView::ComputeLayout(float viewW) {
         m_swatchRects[i] = D2D1::RectF(cx - 13.0f, swY - 13.0f, cx + 13.0f, swY + 13.0f);
     }
 
-    // Card 2.5: Glass & Backdrop (Opaque | Acrylic | HyperGlass)
+    // Card 2.5: Glass & Backdrop (Opaque | Acrylic | HyperGlass | UltraGlass)
     y = m_cardAccentRect.bottom + 12.0f;
     const bool isHg = (m_theme.backdropMode == 2);
+    const bool isUg = (m_theme.backdropMode == 3);
+    const bool isAnyHg = (m_theme.backdropMode >= 2);
     const bool showSysWarn = m_sysTransp.HasBlocker();
-    m_cardTranspRect = D2D1::RectF(left, y, right, y + (isHg ? 214.0f : 112.0f) + (showSysWarn ? 48.0f : 0.0f));
+    const float baseCardH = (m_theme.backdropMode == 0) ? 74.0f
+                          : (m_theme.backdropMode == 1) ? 124.0f
+                          : isHg                        ? 202.0f
+                                                        : 250.0f;
+    m_cardTranspRect = D2D1::RectF(left, y, right, y + baseCardH + (showSysWarn ? 48.0f : 0.0f));
     m_transpToggleRect = D2D1::RectF(0, 0, 0, 0);
     {
-        float bSegW = 246.0f;
+        float bSegW = 320.0f;
         float bSegX = right - 18.0f - bSegW;
-        float oneB = bSegW / 3.0f;
-        for (int i = 0; i < 3; i++) {
+        float oneB = bSegW / 4.0f;
+        for (int i = 0; i < 4; i++) {
             m_backdropSegRects[i] = D2D1::RectF(bSegX + i * oneB, y + 14.0f, bSegX + (i + 1) * oneB, y + 40.0f);
         }
     }
-    m_sldTranspRect = D2D1::RectF(left + 18.0f, y + 78.0f, right - 18.0f, y + 94.0f);
-    if (isHg) {
+    m_sldTranspRect = D2D1::RectF(0, 0, 0, 0);
+    m_sldUgTranspRect = D2D1::RectF(0, 0, 0, 0);
+    m_sldHgFrostRect = m_sldHgRefractRect = m_sldHgTintRect = m_sldHgSatRect = D2D1::RectF(0, 0, 0, 0);
+    m_hgFreezeToggleRect = D2D1::RectF(0, 0, 0, 0);
+    if (m_theme.backdropMode == 1) {
+        m_sldTranspRect = D2D1::RectF(left + 18.0f, y + 78.0f, right - 18.0f, y + 98.0f);
+    } else if (isAnyHg) {
         float halfW = (containerW - 52.0f) * 0.5f;
         float lCol = left + 18.0f;
         float rCol = lCol + halfW + 16.0f;
-        m_sldHgFrostRect = D2D1::RectF(lCol, y + 78.0f, lCol + halfW, y + 94.0f);
-        m_sldHgRefractRect = D2D1::RectF(rCol, y + 78.0f, rCol + halfW, y + 94.0f);
-        m_sldHgTintRect = D2D1::RectF(lCol, y + 126.0f, lCol + halfW, y + 142.0f);
-        m_sldHgSatRect = D2D1::RectF(rCol, y + 126.0f, rCol + halfW, y + 142.0f);
-        m_hgFreezeToggleRect = D2D1::RectF(right - 66.0f, y + 170.0f, right - 18.0f, y + 192.0f);
-    } else {
-        m_sldHgFrostRect = m_sldHgRefractRect = m_sldHgTintRect = m_sldHgSatRect = D2D1::RectF(0, 0, 0, 0);
-        m_hgFreezeToggleRect = D2D1::RectF(0, 0, 0, 0);
+        float rowY = y + 78.0f;
+        if (isUg) {
+            m_sldUgTranspRect = D2D1::RectF(left + 18.0f, rowY, right - 18.0f, rowY + 20.0f);
+            rowY += 48.0f;
+        }
+        m_sldHgFrostRect = D2D1::RectF(lCol, rowY, lCol + halfW, rowY + 20.0f);
+        m_sldHgRefractRect = D2D1::RectF(rCol, rowY, rCol + halfW, rowY + 20.0f);
+        m_sldHgTintRect = D2D1::RectF(lCol, rowY + 48.0f, lCol + halfW, rowY + 68.0f);
+        m_sldHgSatRect = D2D1::RectF(rCol, rowY + 48.0f, rCol + halfW, rowY + 68.0f);
+        m_hgFreezeToggleRect = D2D1::RectF(right - 66.0f, rowY + 92.0f, right - 18.0f, rowY + 114.0f);
     }
     if (showSysWarn) {
         m_sysTranspBannerRect = D2D1::RectF(left + 16.0f, m_cardTranspRect.bottom - 44.0f, right - 16.0f, m_cardTranspRect.bottom - 10.0f);
@@ -429,13 +442,17 @@ void FinderSettingsView::Paint(HDC targetDc) {
     ComPtr<ID2D1SolidColorBrush> br;
     rt->CreateSolidColorBrush(macui::kCanvasD2D(), &br);
     if (br) {
-        const bool isHg = (m_theme.backdropMode == 2);
+        const bool isHg = (m_theme.backdropMode >= 2);
+        const bool isTintHg = (m_theme.backdropMode == 3);
         COLORREF cRef = macui::GetThemeCanvasColorRef(m_theme);
-        br->SetColor(D2D1::ColorF(GetRValue(cRef) / 255.0f, GetGValue(cRef) / 255.0f, GetBValue(cRef) / 255.0f, isHg ? 0.16f : 1.0f));
+        br->SetColor(D2D1::ColorF(GetRValue(cRef) / 255.0f, GetGValue(cRef) / 255.0f, GetBValue(cRef) / 255.0f,
+                                  isTintHg ? 0.68f * m_theme.UltraScrimScale() : (isHg ? 0.16f : 1.0f)));
         rt->FillRectangle(D2D1::RectF(0, 0, viewW, viewH), br.Get());
 
-        if (m_theme.enabled && !isHg) {
-            macui::FillThemeGradientBackdrop(rt, D2D1::RectF(0, 0, viewW, viewH), D2D1::RectF(0, 0, viewW, viewH), m_theme, 0.22f, false);
+        if (m_theme.enabled && m_theme.backdropMode != 2) {
+            if (m_theme.backdropMode != 3) {
+                macui::FillThemeGradientBackdrop(rt, D2D1::RectF(0, 0, viewW, viewH), D2D1::RectF(0, 0, viewW, viewH), m_theme, 0.22f, false);
+            }
         }
 
         rt->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, -m_scrollY));
@@ -660,15 +677,16 @@ void FinderSettingsView::Paint(HDC targetDc) {
         rt->DrawTextW(trSub, static_cast<UINT32>(wcslen(trSub)), m_fontSmall.Get(),
                       D2D1::RectF(m_cardTranspRect.left + 18.0f, m_cardTranspRect.top + 30.0f, m_backdropSegRects[0].left - 10.0f, m_cardTranspRect.top + 48.0f), br.Get());
 
-        D2D1_RECT_F fullBSeg = D2D1::RectF(m_backdropSegRects[0].left, m_backdropSegRects[0].top, m_backdropSegRects[2].right, m_backdropSegRects[2].bottom);
+        D2D1_RECT_F fullBSeg = D2D1::RectF(m_backdropSegRects[0].left, m_backdropSegRects[0].top, m_backdropSegRects[3].right, m_backdropSegRects[3].bottom);
         macui::DrawLiquidGlassPill(rt, br.Get(), fullBSeg, 7.0f, false, false, effAccentRgb);
-        PCWSTR bmLabels[3] = {
+        PCWSTR bmLabels[4] = {
             maci18n::Pick(lang, L"Opaque", L"Opaque", L"\u4e0d\u900f\u660e"),
             maci18n::Pick(lang, L"Acrylic", L"Acrylique", L"\u4e9a\u514b\u529b"),
             L"HyperGlass",
+            L"UltraGlass",
         };
-        for (int i = 0; i < 3; i++) {
-            bool act = (m_theme.backdropMode == i);
+        for (int i = 0; i < 4; i++) {
+            bool act = (i < 3) ? (m_theme.backdropMode == i) : (m_theme.backdropMode == 3);
             if (act) {
                 br->SetColor(macui::GetThemeSelectionFillD2D(m_theme));
                 rt->FillRoundedRectangle(D2D1::RoundedRect(m_backdropSegRects[i], 6.0f, 6.0f), br.Get());
@@ -679,27 +697,37 @@ void FinderSettingsView::Paint(HDC targetDc) {
             m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         }
 
-        if (m_theme.backdropMode == 2) {
+        if (m_theme.backdropMode >= 2) {
+            const bool isUg = (m_theme.backdropMode == 3);
             auto pctStr = [](float v) { return std::to_wstring(static_cast<int>(v * 100.0f + 0.5f)) + L"%"; };
-            drawSlider(m_sldHgFrostRect, maci18n::Pick(lang, L"Frost (Blur)", L"Givre (Flou)", L"\u78e8\u7802 (\u6a21\u7cca)"), m_theme.hgFrost, pctStr(m_theme.hgFrost));
-            drawSlider(m_sldHgRefractRect, maci18n::Pick(lang, L"Refraction", L"R\u00e9fraction", L"\u6298\u5c04"), m_theme.hgRefraction, pctStr(m_theme.hgRefraction));
-            drawSlider(m_sldHgTintRect, maci18n::Pick(lang, L"Tint", L"Teinte", L"\u7740\u8272"), m_theme.hgTint, pctStr(m_theme.hgTint));
-            float satNorm = std::clamp((m_theme.hgSaturation - 0.5f) / 1.3f, 0.0f, 1.0f);
-            drawSlider(m_sldHgSatRect, maci18n::Pick(lang, L"Saturation", L"Saturation", L"\u9971\u548c\u5ea6"), satNorm, pctStr(m_theme.hgSaturation));
+            if (isUg) {
+                const int trPct = static_cast<int>(std::clamp(m_theme.ugTransparency, 0.0f, 1.0f) * 100.0f + 0.5f);
+                drawSlider(m_sldUgTranspRect,
+                           maci18n::Pick(lang, L"UltraGlass Transparency", L"Transparence UltraGlass", L"UltraGlass \u900f\u660e\u5ea6"),
+                           m_theme.ugTransparency,
+                           std::to_wstring(trPct) + L"%");
+            }
+            const float fVal = isUg ? m_theme.ugFrost : m_theme.hgFrost;
+            const float rVal = isUg ? m_theme.ugRefraction : m_theme.hgRefraction;
+            const float tVal = isUg ? m_theme.ugTint : m_theme.hgTint;
+            const float sVal = isUg ? m_theme.ugSaturation : m_theme.hgSaturation;
+            drawSlider(m_sldHgFrostRect, maci18n::Pick(lang, L"Frost (Blur)", L"Givre (Flou)", L"\u78e8\u7802 (\u6a21\u7cca)"), fVal, pctStr(fVal));
+            drawSlider(m_sldHgRefractRect, maci18n::Pick(lang, L"Refraction", L"R\u00e9fraction", L"\u6298\u5c04"), rVal, pctStr(rVal));
+            drawSlider(m_sldHgTintRect, maci18n::Pick(lang, L"Tint", L"Teinte", L"\u7740\u8272"), tVal, pctStr(tVal));
+            float satNorm = std::clamp((sVal - 0.5f) / 1.3f, 0.0f, 1.0f);
+            drawSlider(m_sldHgSatRect, maci18n::Pick(lang, L"Saturation", L"Saturation", L"\u9971\u548c\u5ea6"), satNorm, pctStr(sVal));
             br->SetColor(macui::kTextPrimaryD2D());
             PCWSTR frzLbl = maci18n::Pick(lang, L"Freeze unfocused (0% GPU/CPU)", L"Geler en arri\u00e8re-plan (0% GPU/CPU)", L"\u5931\u7126\u51bb\u7ed3 (0% GPU/CPU)");
             rt->DrawTextW(frzLbl, static_cast<UINT32>(wcslen(frzLbl)), m_fontLabel.Get(),
-                          D2D1::RectF(m_cardTranspRect.left + 18.0f, m_cardTranspRect.top + 166.0f, m_hgFreezeToggleRect.left - 12.0f, m_cardTranspRect.top + 196.0f), br.Get());
+                          D2D1::RectF(m_cardTranspRect.left + 18.0f, m_hgFreezeToggleRect.top - 4.0f,
+                                      m_hgFreezeToggleRect.left - 12.0f, m_hgFreezeToggleRect.bottom + 4.0f), br.Get());
             drawToggle(m_hgFreezeToggleRect, m_theme.hgFreezeUnfocused);
-        } else {
+        } else if (m_theme.backdropMode == 1) {
             const int trPct = static_cast<int>(std::clamp(m_theme.transparency, 0.0f, 1.0f) * 100.0f + 0.5f);
-            const std::wstring trValStr = (m_theme.backdropMode == 1)
-                ? (std::to_wstring(trPct) + L"%")
-                : std::wstring(maci18n::Pick(lang, L"Off", L"D\u00e9sactiv\u00e9", L"\u5173\u95ed"));
             drawSlider(m_sldTranspRect,
                        maci18n::Pick(lang, L"Glass Transparency", L"Transparence du verre", L"\u73bb\u7483\u900f\u660e\u5ea6"),
-                       (m_theme.backdropMode == 1) ? m_theme.transparency : 0.0f,
-                       trValStr);
+                       m_theme.transparency,
+                       std::to_wstring(trPct) + L"%");
         }
 
         if (m_sysTransp.HasBlocker()) {
@@ -1141,8 +1169,8 @@ void FinderSettingsView::Paint(HDC targetDc) {
 int FinderSettingsView::HitId(float x, float y) const {
     if (PtIn(m_backBtnRect, x, y)) return 100;
     if (PtIn(m_gradToggleRect, x, y)) return 98;
-    for (int i = 0; i < 3; i++) if (PtIn(m_backdropSegRects[i], x, y)) return 92 + i;
-    if (m_theme.backdropMode == 2 && PtIn(m_hgFreezeToggleRect, x, y)) return 95;
+    for (int i = 0; i < 4; i++) if (PtIn(m_backdropSegRects[i], x, y)) return 92 + i;
+    if (m_theme.backdropMode >= 2 && PtIn(m_hgFreezeToggleRect, x, y)) return 99;
     if (m_sysTransp.HasBlocker() && PtIn(m_sysTranspBtnRect, x, y)) return 97;
     if (PtIn(m_transpToggleRect, x, y)) return 96;
     if (PtIn(m_btnAddRect, x, y)) return 1;
@@ -1323,10 +1351,20 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 UpdateDotFromPad(dx, dy);
                 return 0;
             }
-            auto applySlider = [&](int mode, const D2D1_RECT_F& r) {
-                m_dragMode = mode;
-                SetCapture(m_hwnd);
-                float t = std::clamp((dx - r.left) / (r.right - r.left), 0.0f, 1.0f);
+            auto applySliderValue = [&](int mode, float mx) {
+                const D2D1_RECT_F& r =
+                    (mode == 2)  ? m_sldLightRect :
+                    (mode == 3)  ? m_sldIntRect :
+                    (mode == 4)  ? m_sldAngleRect :
+                    (mode == 5)  ? m_sldTranspRect :
+                    (mode == 6)  ? m_sldHgFrostRect :
+                    (mode == 7)  ? m_sldHgRefractRect :
+                    (mode == 8)  ? m_sldHgTintRect :
+                    (mode == 9)  ? m_sldHgSatRect :
+                                   m_sldUgTranspRect;
+                const float denom = std::max(1.0f, r.right - r.left);
+                const float t = std::clamp((mx - r.left) / denom, 0.0f, 1.0f);
+                const bool isUg = (m_theme.backdropMode == 3);
                 if (mode == 2) {
                     m_theme.dotLightness[m_selectedDot] = 0.12f + t * (0.85f - 0.12f);
                     float h = m_theme.dotX[m_selectedDot] * 360.0f;
@@ -1338,29 +1376,39 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 } else if (mode == 4) {
                     m_theme.angleDeg = t * 360.0f;
                 } else if (mode == 5) {
-                    m_theme.transparencyEnabled = true;
-                    m_theme.backdropMode = 1;
                     m_theme.transparency = t;
                 } else if (mode == 6) {
-                    m_theme.hgFrost = t;
+                    (isUg ? m_theme.ugFrost : m_theme.hgFrost) = t;
                 } else if (mode == 7) {
-                    m_theme.hgRefraction = t;
+                    (isUg ? m_theme.ugRefraction : m_theme.hgRefraction) = t;
                 } else if (mode == 8) {
-                    m_theme.hgTint = t;
+                    (isUg ? m_theme.ugTint : m_theme.hgTint) = t;
                 } else if (mode == 9) {
-                    m_theme.hgSaturation = 0.5f + t * 1.3f;
+                    (isUg ? m_theme.ugSaturation : m_theme.hgSaturation) = 0.5f + t * 1.3f;
+                } else if (mode == 10) {
+                    m_theme.ugTransparency = t;
                 }
                 NotifyTheme(false);
             };
-            if (PtIn(m_sldLightRect, dx, dy)) { applySlider(2, m_sldLightRect); return 0; }
-            if (PtIn(m_sldIntRect, dx, dy)) { applySlider(3, m_sldIntRect); return 0; }
-            if (PtIn(m_sldAngleRect, dx, dy)) { applySlider(4, m_sldAngleRect); return 0; }
-            if (m_theme.backdropMode != 2 && PtIn(m_sldTranspRect, dx, dy)) { applySlider(5, m_sldTranspRect); return 0; }
-            if (m_theme.backdropMode == 2) {
-                if (PtIn(m_sldHgFrostRect, dx, dy)) { applySlider(6, m_sldHgFrostRect); return 0; }
-                if (PtIn(m_sldHgRefractRect, dx, dy)) { applySlider(7, m_sldHgRefractRect); return 0; }
-                if (PtIn(m_sldHgTintRect, dx, dy)) { applySlider(8, m_sldHgTintRect); return 0; }
-                if (PtIn(m_sldHgSatRect, dx, dy)) { applySlider(9, m_sldHgSatRect); return 0; }
+            auto beginSlider = [&](int mode) {
+                m_dragMode = mode;
+                SetCapture(m_hwnd);
+                applySliderValue(mode, dx);
+            };
+            if (PtIn(m_sldLightRect, dx, dy)) { beginSlider(2); return 0; }
+            if (PtIn(m_sldIntRect, dx, dy)) { beginSlider(3); return 0; }
+            if (PtIn(m_sldAngleRect, dx, dy)) { beginSlider(4); return 0; }
+            if (m_theme.backdropMode == 1 && PtIn(m_sldTranspRect, dx, dy)) {
+                beginSlider(5); return 0;
+            }
+            if (m_theme.backdropMode == 3 && PtIn(m_sldUgTranspRect, dx, dy)) {
+                beginSlider(10); return 0;
+            }
+            if (m_theme.backdropMode >= 2) {
+                if (PtIn(m_sldHgFrostRect, dx, dy)) { beginSlider(6); return 0; }
+                if (PtIn(m_sldHgRefractRect, dx, dy)) { beginSlider(7); return 0; }
+                if (PtIn(m_sldHgTintRect, dx, dy)) { beginSlider(8); return 0; }
+                if (PtIn(m_sldHgSatRect, dx, dy)) { beginSlider(9); return 0; }
             }
             return 0;
         }
@@ -1372,32 +1420,43 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             float dx = macui::PxToDip(GET_X_LPARAM(lParam), m_dpiScale);
             float dy = macui::PxToDip(GET_Y_LPARAM(lParam), m_dpiScale) + m_scrollY;
             if (m_dragMode == 1) { UpdateDotFromPad(dx, dy); return 0; }
-            if (m_dragMode == 2) {
-                float t = std::clamp((dx - m_sldLightRect.left) / (m_sldLightRect.right - m_sldLightRect.left), 0.0f, 1.0f);
-                m_theme.dotLightness[m_selectedDot] = 0.12f + t * (0.85f - 0.12f);
-                float h = m_theme.dotX[m_selectedDot] * 360.0f;
-                float s = std::clamp(1.0f - m_theme.dotY[m_selectedDot] * 0.88f, 0.12f, 1.0f);
-                float v = std::clamp(0.32f + m_theme.dotLightness[m_selectedDot] * 0.90f, 0.35f, 1.0f);
-                m_theme.colors[m_selectedDot] = macui::RgbFromHsv(h, s, v);
-                NotifyTheme(false);
-                return 0;
-            }
-            if (m_dragMode == 3) {
-                float t = std::clamp((dx - m_sldIntRect.left) / (m_sldIntRect.right - m_sldIntRect.left), 0.0f, 1.0f);
-                m_theme.intensity = 0.15f + t * (0.90f - 0.15f);
-                NotifyTheme(false);
-                return 0;
-            }
-            if (m_dragMode == 4) {
-                float t = std::clamp((dx - m_sldAngleRect.left) / (m_sldAngleRect.right - m_sldAngleRect.left), 0.0f, 1.0f);
-                m_theme.angleDeg = t * 360.0f;
-                NotifyTheme(false);
-                return 0;
-            }
-            if (m_dragMode == 5) {
-                float t = std::clamp((dx - m_sldTranspRect.left) / (m_sldTranspRect.right - m_sldTranspRect.left), 0.0f, 1.0f);
-                m_theme.transparencyEnabled = true;
-                m_theme.transparency = t;
+            if (m_dragMode >= 2 && m_dragMode <= 10) {
+                const D2D1_RECT_F& r =
+                    (m_dragMode == 2)  ? m_sldLightRect :
+                    (m_dragMode == 3)  ? m_sldIntRect :
+                    (m_dragMode == 4)  ? m_sldAngleRect :
+                    (m_dragMode == 5)  ? m_sldTranspRect :
+                    (m_dragMode == 6)  ? m_sldHgFrostRect :
+                    (m_dragMode == 7)  ? m_sldHgRefractRect :
+                    (m_dragMode == 8)  ? m_sldHgTintRect :
+                    (m_dragMode == 9)  ? m_sldHgSatRect :
+                                         m_sldUgTranspRect;
+                const float denom = std::max(1.0f, r.right - r.left);
+                const float t = std::clamp((dx - r.left) / denom, 0.0f, 1.0f);
+                const bool isUg = (m_theme.backdropMode == 3);
+                if (m_dragMode == 2) {
+                    m_theme.dotLightness[m_selectedDot] = 0.12f + t * (0.85f - 0.12f);
+                    float h = m_theme.dotX[m_selectedDot] * 360.0f;
+                    float s = std::clamp(1.0f - m_theme.dotY[m_selectedDot] * 0.88f, 0.12f, 1.0f);
+                    float v = std::clamp(0.32f + m_theme.dotLightness[m_selectedDot] * 0.90f, 0.35f, 1.0f);
+                    m_theme.colors[m_selectedDot] = macui::RgbFromHsv(h, s, v);
+                } else if (m_dragMode == 3) {
+                    m_theme.intensity = 0.15f + t * (0.90f - 0.15f);
+                } else if (m_dragMode == 4) {
+                    m_theme.angleDeg = t * 360.0f;
+                } else if (m_dragMode == 5) {
+                    m_theme.transparency = t;
+                } else if (m_dragMode == 6) {
+                    (isUg ? m_theme.ugFrost : m_theme.hgFrost) = t;
+                } else if (m_dragMode == 7) {
+                    (isUg ? m_theme.ugRefraction : m_theme.hgRefraction) = t;
+                } else if (m_dragMode == 8) {
+                    (isUg ? m_theme.ugTint : m_theme.hgTint) = t;
+                } else if (m_dragMode == 9) {
+                    (isUg ? m_theme.ugSaturation : m_theme.hgSaturation) = 0.5f + t * 1.3f;
+                } else if (m_dragMode == 10) {
+                    m_theme.ugTransparency = t;
+                }
                 NotifyTheme(false);
                 return 0;
             }
@@ -1447,11 +1506,12 @@ LRESULT FinderSettingsView::OnMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             } else if (id == 98) {
                 m_theme.enabled = !m_theme.enabled;
                 NotifyTheme(true);
-            } else if (id >= 92 && id <= 94) {
-                m_theme.backdropMode = id - 92;
+            } else if (id >= 92 && id <= 95) {
+                const int sel = id - 92;
+                m_theme.backdropMode = (sel == 3) ? 3 : sel;
                 m_theme.transparencyEnabled = (m_theme.backdropMode != 0);
                 NotifyTheme(true);
-            } else if (id == 95) {
+            } else if (id == 99) {
                 m_theme.hgFreezeUnfocused = !m_theme.hgFreezeUnfocused;
                 NotifyTheme(true);
             } else if (id == 96) {

@@ -511,8 +511,20 @@ void DesktopIcons::SavePositions() const {
 
 void DesktopIcons::ApplyDesktopLimitSetting() {
     const bool full = (WhShim_GetSettingInt(L"desktop.removeBottomLimit", 0) != 0);
-    if (full == m_removeBottomLimit) return;
+    const int spacing = std::clamp(WhShim_GetSettingInt(L"desktop.iconSpacing", 0), -24, 40);
+    if (full == m_removeBottomLimit && spacing == m_iconSpacing) return;
+    const bool spacingChanged = spacing != m_iconSpacing;
     m_removeBottomLimit = full;
+    m_iconSpacing = spacing;
+    if (spacingChanged) {
+        m_cellH = static_cast<int>(std::lround((92.0f + m_iconSpacing) * m_dpiScale));
+        if (m_list) ListView_SetIconSpacing(m_list, m_cellW, m_cellH);
+        // Auto-arranged icons follow the new grid; user-placed icons keep their spot.
+        for (auto it = m_savedPos.begin(); it != m_savedPos.end();) {
+            if (it->second.isAuto) it = m_savedPos.erase(it);
+            else ++it;
+        }
+    }
     Resize();
 }
 
@@ -551,7 +563,7 @@ void DesktopIcons::CreateFontAndImageList() {
     DestroyFontAndImageList();
     m_iconPx = std::clamp(static_cast<int>(std::lround(44.0f * m_dpiScale)), 24, 128);
     m_cellW = static_cast<int>(std::lround(88.0f * m_dpiScale));
-    m_cellH = static_cast<int>(std::lround(92.0f * m_dpiScale));
+    m_cellH = static_cast<int>(std::lround((92.0f + m_iconSpacing) * m_dpiScale));
 
     m_imageList = ImageList_Create(m_iconPx, m_iconPx, ILC_COLOR32 | ILC_MASK, 64, 32);
     int fontPx = -static_cast<int>(std::lround(12.0f * m_dpiScale));
@@ -586,6 +598,7 @@ bool DesktopIcons::Attach(HWND parentWallpaperWnd, float dpiScale) {
     m_iconsHidden = (WhShim_GetSettingInt(L"desktop.hideIcons", 0) != 0);
     m_snapToGrid = (WhShim_GetSettingInt(L"desktop.snapToGrid", 0) != 0);
     m_removeBottomLimit = (WhShim_GetSettingInt(L"desktop.removeBottomLimit", 0) != 0);
+    m_iconSpacing = std::clamp(WhShim_GetSettingInt(L"desktop.iconSpacing", 0), -24, 40);
 
     LoadSavedPositions();
     CreateFontAndImageList();
@@ -1819,7 +1832,7 @@ void DesktopIcons::ApplyInternalDrop(POINT dropPt) {
     int extraRight = static_cast<int>(std::lround(8.0f * m_dpiScale));
     int extraBottom = static_cast<int>(std::lround((m_removeBottomLimit ? 0.0f : 16.0f) * m_dpiScale));
     int maxX = std::max(padX, listW - m_cellW - extraRight);
-    int maxY = std::max(padY, listH - m_cellH - extraBottom);
+    int maxY = std::max(padY, listH - RowStepPx() - extraBottom);
 
     int dx = dropPt.x - m_dragStartClient.x;
     int dy = dropPt.y - m_dragStartClient.y;
@@ -1839,7 +1852,7 @@ void DesktopIcons::ApplyInternalDrop(POINT dropPt) {
         int usableW = std::max(m_cellW, listW - padX - extraRight);
         int usableH = std::max(m_cellH, listH - padY - extraBottom);
         int maxCols = std::max(1, usableW / m_cellW);
-        int maxRows = std::max(1, usableH / RowStepPx());
+        int maxRows = std::max(1, usableH / m_cellH);
 
         std::set<int> dragSet(m_dragIndices.begin(), m_dragIndices.end());
         std::set<std::pair<int, int>> occupied;
@@ -2123,7 +2136,7 @@ bool DesktopIcons::HandleExternalDrop(IDataObject* dataObj, POINT dropScreenPt, 
     int extraRight = static_cast<int>(std::lround(8.0f * m_dpiScale));
     int extraBottom = static_cast<int>(std::lround((m_removeBottomLimit ? 0.0f : 16.0f) * m_dpiScale));
     int maxX = std::max(padX, listW - m_cellW - extraRight);
-    int maxY = std::max(padY, listH - m_cellH - extraBottom);
+    int maxY = std::max(padY, listH - RowStepPx() - extraBottom);
 
     int cascade = 0;
     for (const auto& p : filtered) {

@@ -80,7 +80,7 @@ private:
     int m_selectedDot = 0;
     int m_selectedBtnSlot = -1;
     int m_previewHoverAct = -1;
-    int m_dragMode = 0;  // 0=none, 1=padDot, 2=light, 3=intensity, 4=angle, 5=transparency
+    int m_dragMode = 0;  // 0=none, 1=padDot, 2=light, 3=intensity, 4=angle, 5=acrylicTransp, 6=frost, 7=refract, 8=tint, 9=sat, 10=ugTransp
     int m_hoverId = 0;
     bool m_trackingMouse = false;
 
@@ -102,8 +102,9 @@ private:
     D2D1_RECT_F m_swatchRects[9]{};
     D2D1_RECT_F m_cardTranspRect{};
     D2D1_RECT_F m_transpToggleRect{};
-    D2D1_RECT_F m_backdropSegRects[3]{};
+    D2D1_RECT_F m_backdropSegRects[4]{};
     D2D1_RECT_F m_sldTranspRect{};
+    D2D1_RECT_F m_sldUgTranspRect{};
     D2D1_RECT_F m_sldHgFrostRect{};
     D2D1_RECT_F m_sldHgRefractRect{};
     D2D1_RECT_F m_sldHgTintRect{};

@@ -779,7 +779,7 @@ void PhotosViewControl::Paint(HDC targetDc) {
     if (br) {
         // Background harmonized with theme canvas
         COLORREF cRef = macui::GetThemeCanvasColorRef(m_theme);
-        const float bgAlpha = (m_theme.backdropMode == 2) ? 0.20f : 1.0f;
+        const float bgAlpha = (m_theme.backdropMode == 3) ? 0.62f * m_theme.UltraScrimScale() : ((m_theme.backdropMode == 2) ? 0.20f : 1.0f);
         rt->Clear(D2D1::ColorF(GetRValue(cRef) / 255.0f, GetGValue(cRef) / 255.0f, GetBValue(cRef) / 255.0f, bgAlpha));
 
         const D2D1_COLOR_F accent = macui::GetThemeAccentD2D(m_theme);

@@ -2018,7 +2018,7 @@ old_size_row_decl = (
 )
 new_size_row_decl = (
     f"    static constexpr int kDockToggleCount = 24;{nl}"
-    f"    static constexpr int kDockSliderCount = 17;{nl}"
+    f"    static constexpr int kDockSliderCount = 18;{nl}"
     f"    static constexpr int kAnimSliderCount = 3;{nl}"
     f"    static constexpr int kDragDockSlider = -500;{nl}"
     f"    static constexpr int kDragAnimSlider = -600;{nl}"
@@ -2221,6 +2221,8 @@ new_size_row_decl = (
     f"         L\"Color tint of the glass\", L\"\\u73bb\\u7483\\u7740\\u8272\\u5f3a\\u5ea6\", L\"Intensit\\u00e9 de la teinte du verre\"}},{nl}"
     f"        {{L\"theme.hgSaturation\", 50, 180, 118, 5, L\"%\", 0xE790, L\"HyperGlass saturation\", L\"HyperGlass \\u9971\\u548c\\u5ea6\", L\"Saturation HyperGlass\",{nl}"
     f"         L\"Color saturation behind the glass\", L\"\\u73bb\\u7483\\u540e\\u65b9\\u7684\\u8272\\u5f69\\u9971\\u548c\\u5ea6\", L\"Saturation des couleurs derri\\u00e8re le verre\"}},{nl}"
+    f"        {{L\"desktop.iconSpacing\", -24, 40, 0, 2, L\" px\", 0xE8CB, L\"Desktop icon spacing\", L\"\\u684c\\u9762\\u56fe\\u6807\\u95f4\\u8ddd\", L\"Espacement des ic\\u00f4nes du bureau\",{nl}"
+    f"         L\"Reduce or increase the vertical spacing between desktop icons\", L\"\\u8c03\\u6574\\u684c\\u9762\\u56fe\\u6807\\u4e4b\\u95f4\\u7684\\u5782\\u76f4\\u95f4\\u8ddd\", L\"R\\u00e9duit ou augmente l'\\u00e9cart vertical entre les ic\\u00f4nes du bureau\"}},{nl}"
     f"    }};{nl}"
     f"    static inline bool GetDockToggleValue(int idx) {{{nl}"
     f"        if (idx < 0 || idx >= kDockToggleCount) return false;{nl}"
@@ -2475,6 +2477,7 @@ new_dock_spec = (
     f"            {{(int)SettingKind::Dock, 116, kSectionDock}},{nl}"
     f"            {{(int)SettingKind::Dock, 22, kSectionDock}},{nl}"
     f"            {{(int)SettingKind::Dock, 23, kSectionDock}},{nl}"
+    f"            {{(int)SettingKind::Dock, 117, kSectionDock}},{nl}"
     f"            {{(int)SettingKind::Dock, 100, kSectionDock}},{nl}"
     f"            {{(int)SettingKind::Dock, 101, kSectionDock}},{nl}"
     f"            {{(int)SettingKind::Dock, 102, kSectionDock}},{nl}"
@@ -3142,9 +3145,9 @@ _dock_helpers = r'''    static inline int g_dockScreenCount = -1;
 '''
 text = replace_exact(
     text,
-    "    static constexpr int kDockSliderCount = 17;",
-    "    static constexpr int kDockSliderCount = 17;" + nl +
-    "    static constexpr int kDockSliderMaxCount = 25;",
+    "    static constexpr int kDockSliderCount = 18;",
+    "    static constexpr int kDockSliderCount = 18;" + nl +
+    "    static constexpr int kDockSliderMaxCount = 26;",
     "Dock_SliderMaxCount"
 )
 text = replace_exact(
@@ -9119,6 +9122,16 @@ _share_sub(
     "    }\n"
     "    if (m_main) {",
     "ShowBanner_KeepSyntheticToasts",
+)
+
+# SortFolderItems already breaks ties by name (a total order), so in-place std::sort
+# replaces std::stable_sort's heap temporary buffer. The temporary-buffer instantiation
+# triggers an OOM in clang 20 -O2 and bad memmove under -O0 on this generated TU.
+text = replace_exact(
+    text,
+    "    std::stable_sort(\n        items.begin(), items.end(),\n",
+    "    std::sort(\n        items.begin(), items.end(),\n",
+    "SortFolderItems_InPlaceSort"
 )
 
 assert text.count('L"Mac Island & Dock " WH_MOD_VERSION') == 3, "version strings"

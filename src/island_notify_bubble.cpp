@@ -573,7 +573,7 @@ struct NotifyBubbleHost::Impl {
         if (!forceRefresh && !modeChanged) return;
         appliedBackdropMode = mode;
 
-        if (mode == 2) {
+        if (mode >= 2) {
             if (cb.onUpdateGlass) cb.onUpdateGlass(hwnd, winPos, winSize, {}, 0, 0, false);
             if (!hyperGlass.IsAttached()) {
                 hyperGlass.Attach(hwnd, true);
@@ -598,7 +598,7 @@ struct NotifyBubbleHost::Impl {
         };
         const float radPx = kCornerRadiusDip * dpiScale;
 
-        if (mode == 2 && hyperGlass.IsAttached()) {
+        if (mode >= 2 && hyperGlass.IsAttached()) {
             if (std::fabs(cardPx.left - lastHgClipPx.left) > 0.5f ||
                 std::fabs(cardPx.top - lastHgClipPx.top) > 0.5f ||
                 std::fabs(cardPx.right - lastHgClipPx.right) > 0.5f ||
@@ -609,6 +609,9 @@ struct NotifyBubbleHost::Impl {
                 hp.refraction = theme.hgRefraction;
                 hp.tint = theme.hgTint;
                 hp.saturation = theme.hgSaturation;
+                if (theme.backdropMode == 3) {
+                    hyperglass::ApplyUltraGlassTuning(hp, theme);
+                }
                 const DWORD c = macui::GetThemeCanvasColorRef(theme);
                 hp.tintRgb = ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF);
                 hp.cornerRadiusPx = radPx;
@@ -1071,7 +1074,7 @@ struct NotifyBubbleHost::Impl {
         const float alpha = static_cast<float>(std::clamp(animProgress, 0.0, 1.0));
         const float hovA = static_cast<float>(std::clamp(hoverAlpha, 0.0, 1.0));
         const int mode = theme.transparencyEnabled ? theme.backdropMode : 0;
-        const bool isHg = (mode == 2 && hyperGlass.IsAttached());
+        const bool isHg = (mode >= 2 && hyperGlass.IsAttached());
         const bool isAcrylic = (mode == 1);
 
         SyncGlassUnderlay(rcCard, alpha);
@@ -1090,7 +1093,7 @@ struct NotifyBubbleHost::Impl {
                                                     D2D1::IdentityMatrix(), alpha), nullptr);
             if (isHg) {
                 macui::GradientTheme glaze = theme;
-                glaze.backdropMode = 2;
+                glaze.backdropMode = (theme.backdropMode == 3) ? 3 : 2;
                 const float glazeAlpha = hyperGlass.IsReady() ? 0.36f : 0.72f;
                 macui::FillThemeGradientBackdrop(d2dCtx.Get(), rcCard, rcCard, glaze, glazeAlpha, true);
             } else if (isAcrylic) {
@@ -1437,6 +1440,7 @@ struct NotifyBubbleHost::Impl {
 
         if (msg == self->themeMsg || msg == self->langMsg) {
             self->theme = macui::LoadGradientTheme();
+            self->lastHgClipPx = {};
             if (self->visible) {
                 self->ApplyBackdrop(true);
                 self->Render();

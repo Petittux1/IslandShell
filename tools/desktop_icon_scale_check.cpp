@@ -107,6 +107,12 @@ int main() {
         Expect(Same(fhBefore, PlaceIcons(f96, fullHeightIcons, 96, false)), "full height: round trip");
     }
 
+    // Desktop icon spacing slider: tighter/wider base cells give more/fewer rows, still spread full height.
+    auto fullWithCell = [](int cellH) { return MakeGrid(2560 - 16, 1440, 88, cellH, 1.0f, true); };
+    const Grid tight = fullWithCell(76), normal = fullWithCell(92), wide = fullWithCell(112);
+    Expect(tight.rows > normal.rows && normal.rows > wide.rows, "spacing changes row count");
+    Expect(tight.cellH < normal.cellH && normal.cellH < wide.cellH, "spacing changes row step");
+
     std::printf(bad ? "%d problems\n" : "OK\n", bad);
     return bad != 0;
 }

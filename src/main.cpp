@@ -69,6 +69,26 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep) {
     swprintf_s(buf, L"Unhandled exception code=0x%08X addr=0x%p rva=0x%llX",
                static_cast<unsigned>(code), addr, rva);
     LogCrashLine(buf);
+    void* frames[16]{};
+    const USHORT n = RtlCaptureStackBackTrace(1, 16, frames, nullptr);
+    for (USHORT i = 0; i < n; ++i) {
+        HMODULE fm = nullptr;
+        if (frames[i] && GetModuleHandleExW(
+                             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                 GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                             reinterpret_cast<LPCWSTR>(frames[i]), &fm) &&
+            fm) {
+            WCHAR fpath[MAX_PATH]{};
+            GetModuleFileNameW(fm, fpath, MAX_PATH);
+            const WCHAR* base = wcsrchr(fpath, L'\\');
+            base = base ? base + 1 : fpath;
+            WCHAR fl[288]{};
+            swprintf_s(fl, L"  frame %u: %s+0x%llX", static_cast<unsigned>(i), base,
+                       static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(frames[i]) -
+                                                       reinterpret_cast<uintptr_t>(fm)));
+            LogCrashLine(fl);
+        }
+    }
     return EXCEPTION_EXECUTE_HANDLER;
 }
 

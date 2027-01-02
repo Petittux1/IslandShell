@@ -103,6 +103,7 @@ class DesktopIcons {
     bool m_iconsHidden = false;
     bool m_snapToGrid = false;
     bool m_removeBottomLimit = false;
+    int m_iconSpacing = 0;
 
     std::vector<DesktopItem> m_items;
     std::unordered_map<std::wstring, desktoplayout::SavedPos> m_savedPos;

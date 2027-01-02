@@ -94,6 +94,7 @@ private:
     macui::GradientTheme m_theme;
     hyperglass::HyperGlassHost m_hyperGlass;
     bool m_lastAcrylic = true;
+    int m_lastBackdropMode = -1;
 
     std::wstring m_defaultCwd;
     std::vector<Tab> m_tabs;

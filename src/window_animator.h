@@ -125,6 +125,7 @@ class WindowAnimator {
 
     bool CaptureWindowBgra(HWND hWnd, Snapshot& outSnap, bool allowFallbackBitBlt);
     bool CaptureScreenRectBgra(HWND hWnd, const RECT& extRc, Snapshot& outSnap);
+    bool CaptureCompositedGlass(HWND hWnd, const RECT& extRc, Snapshot& outSnap);
     void StoreCloseSnapshot(Snapshot&& snap);
     bool TakeCloseSnapshot(HWND hWnd, Snapshot& outSnap, bool requireFreshIfNoLiveRect);
     bool PeekCloseSnapshot(HWND hWnd, Snapshot& outSnap);
